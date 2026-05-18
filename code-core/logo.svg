@@ -6,12 +6,12 @@
       <rdf:Description rdf:about="">
         <dc:title>Official Logo for Mission Vishwakarma</dc:title>
         <dc:creator>Ram Shanker</dc:creator>
-        <dc:description>A Bolt camoflouged in Indian Tri-colors.</dc:description>
+        <dc:description>A Bolt camouflaged in Indian Tri-colors.</dc:description>
         <dc:rights>©2024 Ram Shanker. All rights reserved.</dc:rights>
       </rdf:Description>
     </rdf:RDF>
   </metadata>
-  <!-- Define the gradient. We use only vertical gradient. Horizontly color remains same.-->
+  <!-- Define the gradient. We use only vertical gradient. Horizontally color remains same.-->
   <defs>
     <!--From Top Face to Bottom Face crossing center in-between.-->
     <linearGradient id="OrangeToGreen" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -21,9 +21,9 @@
     </linearGradient>
   </defs>
   <!--
-  Our logo is a combination of Bolt camoflauged in Indian Tri-Colour. 
+  Our logo is a combination of Bolt camouflaged in Indian Tri-Color. 
   Center of the bolt is located at Co-ordinate (128,128).
-  Colour is picked from the Indian Pallatte on https://flatuicolors.com/palette/in
+  Color is picked from the Indian Pallette on https://flatuicolors.com/palette/in
   Each side of the Hexagon from one vertex to another is of length = S = 112 Unit.
   (256 x 7 / 8 ) / 2 = 112. i.e Cover 87.5% of the available screen.
   Smoothening offset is 4 Units from perfect hexagonal corner.
@@ -66,7 +66,7 @@
            Z" fill="#58B19F" stroke="#58B19F"  stroke-width="1"/>
   <!-- Circle with radius 64 pixels (128 px diameter) centered at (128, 128) -->
   <circle cx="128" cy="128" r="64" fill="#1B9CFC" stroke="#1B9CFC" />
-  <!--TODO: Impliment edge smoothening using the concept of Squircle
+  <!--TODO: Implement edge smoothening using the concept of Squircle
   https://www.figma.com/blog/desperately-seeking-squircles/
   -->
 </svg>
