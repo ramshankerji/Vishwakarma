@@ -45,7 +45,8 @@ if ([string]::IsNullOrWhiteSpace($resolvedProtocPath)) {
 
 $ProtocPath = $resolvedProtocPath
 
-$protoFiles = Get-ChildItem -LiteralPath $protoSourceDir -Filter "DataStorage_*.proto" |
+$protoFiles = @(Get-ChildItem -LiteralPath $protoSourceDir -Filter "DataStorage_*.proto") +
+    @(Get-ChildItem -LiteralPath $protoSourceDir -Filter "ExtensionIPC.proto") |
     Sort-Object Name |
     ForEach-Object { $_.FullName }
 
