@@ -25,7 +25,6 @@
 #include "Shader2D_CurvePixel.h"
 #include "Shader2D_TextVertex.h"
 #include "Shader2D_TextPixel.h"
-#include "..\build\NotoSansMSDF_Compiled.h"
 
 extern शंकर gpu;
 extern std::atomic<uint64_t> atlasFence;
@@ -43,8 +42,8 @@ struct Cad2DObjectSpan {
     uint32_t count = 0;
 };
 
-/* One container's page content, already in GPU form. The expansion writes straight into these
-while holding cpuRecordsMutex - the CPU records are read in place and never copied. */
+/* One container's page content, already in GPU parametric form (received directly from the
+engineering thread through CommandToCopyThread2D - no CPU record access, no mutexes). */
 struct Cad2DContainerGpu {
     std::vector<Cad2DLineGPURecord> lines;
     std::vector<Cad2DCurveGPURecord> curves;
@@ -53,13 +52,6 @@ struct Cad2DContainerGpu {
     std::vector<Cad2DObjectSpan> lineSpans;
     std::vector<Cad2DObjectSpan> curveSpans;
 };
-
-constexpr uint32_t kMinPolygonLineSegmentCount = 3;
-constexpr uint32_t kMaxPolygonLineSegmentCount = 16;
-constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
-constexpr uint32_t kCurveTypeCircle = 0;
-constexpr uint32_t kCurveTypeEllipse = 1;
-constexpr uint32_t kCurveTypeArc = 2;
 
 uint32_t TopUIHeightPx(int monitorId, const DX12ResourcesPerWindow& winRes) {
     if (winRes.contentOnly) return 0; // Extracted view windows render content edge to edge.
@@ -116,240 +108,6 @@ fresh UPLOAD resource for every vector - up to six per container page, times eve
 every batch - which is precisely the per-object staging allocation the ring exists to delete. Their
 replacement lives inside ProcessCad2DCopyBatch as ring-backed lambdas, because it needs to be able
 to FLUSH the recording when the ring fills, and only that function owns the command list. */
-
-Cad2DLineGPURecord ToGpuLineRecord(const Cad2DLineRecordCPU& line) {
-    Cad2DLineGPURecord gpuLine{};
-    gpuLine.x1 = static_cast<float>(line.x1);
-    gpuLine.y1 = static_cast<float>(line.y1);
-    gpuLine.x2 = static_cast<float>(line.x2);
-    gpuLine.y2 = static_cast<float>(line.y2);
-    gpuLine.lineWeight = line.lineWeight;
-    gpuLine.lineWeightMode = static_cast<uint32_t>(line.lineWeightMode);
-    gpuLine.colorABGR = line.colorABGR;
-    return gpuLine;
-}
-
-void AppendPolylineLineRecords(const Cad2DPolylineRecordCPU& polyline,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    if (polyline.points.size() < 2) return;
-
-    for (size_t i = 1; i < polyline.points.size(); ++i) {
-        Cad2DLineGPURecord gpuLine{};
-        gpuLine.x1 = static_cast<float>(polyline.points[i - 1].x);
-        gpuLine.y1 = static_cast<float>(polyline.points[i - 1].y);
-        gpuLine.x2 = static_cast<float>(polyline.points[i].x);
-        gpuLine.y2 = static_cast<float>(polyline.points[i].y);
-        gpuLine.lineWeight = polyline.lineWeight;
-        gpuLine.lineWeightMode = static_cast<uint32_t>(polyline.lineWeightMode);
-        gpuLine.colorABGR = polyline.colorABGR;
-        gpuLines.push_back(gpuLine);
-    }
-}
-
-uint32_t ClampedPolygonLineSegmentCount(uint32_t lineSegmentCount) {
-    return std::clamp(lineSegmentCount, kMinPolygonLineSegmentCount, kMaxPolygonLineSegmentCount);
-}
-
-void AppendPolygonLineRecords(const Cad2DPolygonRecordCPU& polygon,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    if (polygon.radius <= 0.0) return;
-
-    const uint32_t lineSegmentCount = ClampedPolygonLineSegmentCount(polygon.lineSegmentCount);
-    const double angleStep = 360.0 / static_cast<double>(lineSegmentCount);
-    for (uint32_t i = 0; i < lineSegmentCount; ++i) {
-        const double angle0 = (polygon.rotationDegrees + angleStep * static_cast<double>(i)) * kDegreesToRadians;
-        const double angle1 = (polygon.rotationDegrees + angleStep * static_cast<double>((i + 1) % lineSegmentCount)) *
-            kDegreesToRadians;
-
-        Cad2DLineGPURecord gpuLine{};
-        gpuLine.x1 = static_cast<float>(polygon.centerX + std::sin(angle0) * polygon.radius);
-        gpuLine.y1 = static_cast<float>(polygon.centerY + std::cos(angle0) * polygon.radius);
-        gpuLine.x2 = static_cast<float>(polygon.centerX + std::sin(angle1) * polygon.radius);
-        gpuLine.y2 = static_cast<float>(polygon.centerY + std::cos(angle1) * polygon.radius);
-        gpuLine.lineWeight = polygon.lineWeight;
-        gpuLine.lineWeightMode = static_cast<uint32_t>(polygon.lineWeightMode);
-        gpuLine.colorABGR = polygon.colorABGR;
-        gpuLines.push_back(gpuLine);
-    }
-}
-
-Cad2DCurveGPURecord ToGpuCircleRecord(const Cad2DCircleRecordCPU& circle) {
-    Cad2DCurveGPURecord gpuCurve{};
-    gpuCurve.centerX = static_cast<float>(circle.centerX);
-    gpuCurve.centerY = static_cast<float>(circle.centerY);
-    gpuCurve.radiusX = static_cast<float>(circle.radius);
-    gpuCurve.radiusY = static_cast<float>(circle.radius);
-    gpuCurve.startX = gpuCurve.centerX + gpuCurve.radiusX;
-    gpuCurve.startY = gpuCurve.centerY;
-    gpuCurve.endX = gpuCurve.startX;
-    gpuCurve.endY = gpuCurve.startY;
-    gpuCurve.lineWeight = circle.lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(circle.lineWeightMode);
-    gpuCurve.colorABGR = circle.colorABGR;
-    gpuCurve.curveType = kCurveTypeCircle;
-    return gpuCurve;
-}
-
-Cad2DCurveGPURecord ToGpuEllipseRecord(const Cad2DEllipseRecordCPU& ellipse) {
-    Cad2DCurveGPURecord gpuCurve{};
-    gpuCurve.centerX = static_cast<float>(ellipse.centerX);
-    gpuCurve.centerY = static_cast<float>(ellipse.centerY);
-    gpuCurve.radiusX = static_cast<float>(ellipse.radiusX);
-    gpuCurve.radiusY = static_cast<float>(ellipse.radiusY);
-    gpuCurve.startX = gpuCurve.centerX + gpuCurve.radiusX;
-    gpuCurve.startY = gpuCurve.centerY;
-    gpuCurve.endX = gpuCurve.startX;
-    gpuCurve.endY = gpuCurve.startY;
-    gpuCurve.lineWeight = ellipse.lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(ellipse.lineWeightMode);
-    gpuCurve.colorABGR = ellipse.colorABGR;
-    gpuCurve.curveType = kCurveTypeEllipse;
-    gpuCurve.rotationRadians = static_cast<float>(ellipse.rotationRadians);
-    return gpuCurve;
-}
-
-Cad2DCurveGPURecord ToGpuArcRecord(const Cad2DArcRecordCPU& arc) {
-    Cad2DCurveGPURecord gpuCurve{};
-    gpuCurve.centerX = static_cast<float>(arc.centerX);
-    gpuCurve.centerY = static_cast<float>(arc.centerY);
-    gpuCurve.radiusX = static_cast<float>(arc.radiusX);
-    gpuCurve.radiusY = static_cast<float>(arc.radiusY);
-    gpuCurve.startX = static_cast<float>(arc.startX);
-    gpuCurve.startY = static_cast<float>(arc.startY);
-    gpuCurve.endX = static_cast<float>(arc.endX);
-    gpuCurve.endY = static_cast<float>(arc.endY);
-    gpuCurve.lineWeight = arc.lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(arc.lineWeightMode);
-    gpuCurve.colorABGR = arc.colorABGR;
-    gpuCurve.curveType = kCurveTypeArc;
-    gpuCurve.rotationRadians = static_cast<float>(arc.rotationRadians);
-    return gpuCurve;
-}
-
-struct PendingGlyphQuad {
-    float x0 = 0.0f;
-    float y0 = 0.0f;
-    float x1 = 0.0f;
-    float y1 = 0.0f;
-    float u0 = 0.0f;
-    float v0 = 0.0f;
-    float u1 = 0.0f;
-    float v1 = 0.0f;
-    uint32_t colorABGR = 0xFF000000u;
-};
-
-void AppendTextRecordGeometry(const Cad2DTextRecordCPU& text,
-    std::vector<Cad2DTextVertex>& vertices, std::vector<uint32_t>& indices) {
-    if (text.text.empty() || text.textHeightCU <= 0.0f || text.font != 0) return;
-
-    const float scale = text.textHeightCU / NotoSansMSDF_Size;
-    std::vector<PendingGlyphQuad> quads;
-    quads.reserve(text.text.size());
-
-    float cursorX = 0.0f;
-    float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
-    for (unsigned char c : text.text) {
-        if (c > 0x7F) continue;
-        const auto glyphIt = glyphLookup.find(static_cast<char32_t>(c));
-        if (glyphIt == glyphLookup.end()) continue;
-
-        const Glyph& glyph = glyphIt->second;
-        if (glyph.width <= 0 || glyph.height <= 0) {
-            cursorX += static_cast<float>(glyph.advanceX) * scale;
-            continue;
-        }
-
-        const float x0 = cursorX + static_cast<float>(glyph.bearingX) * scale;
-        const float topDown = -static_cast<float>(glyph.bearingY) * scale;
-        const float bottomDown = topDown + static_cast<float>(glyph.height) * scale;
-        const float x1 = x0 + static_cast<float>(glyph.width) * scale;
-        const float y0 = -bottomDown;
-        const float y1 = -topDown;
-
-        quads.push_back({ x0, y0, x1, y1, glyph.uvMinX, glyph.uvMinY,
-            glyph.uvMaxX, glyph.uvMaxY, text.colorABGR });
-
-        minX = (std::min)(minX, x0);
-        minY = (std::min)(minY, y0);
-        maxX = (std::max)(maxX, x1);
-        maxY = (std::max)(maxY, y1);
-        cursorX += static_cast<float>(glyph.advanceX) * scale;
-    }
-
-    if (quads.empty()) return;
-
-    float alignX = 0.0f;
-    float alignY = 0.0f;
-    switch (text.justification) {
-    case Cad2DTextJustification::TopLeft:
-    case Cad2DTextJustification::MiddleLeft:
-    case Cad2DTextJustification::BottomLeft:
-        alignX = -minX;
-        break;
-    case Cad2DTextJustification::TopMiddle:
-    case Cad2DTextJustification::Center:
-    case Cad2DTextJustification::BottomCenter:
-        alignX = -(minX + maxX) * 0.5f;
-        break;
-    case Cad2DTextJustification::TopRight:
-    case Cad2DTextJustification::MiddleRight:
-    case Cad2DTextJustification::BottomRight:
-        alignX = -maxX;
-        break;
-    }
-
-    switch (text.justification) {
-    case Cad2DTextJustification::TopLeft:
-    case Cad2DTextJustification::TopMiddle:
-    case Cad2DTextJustification::TopRight:
-        alignY = -maxY;
-        break;
-    case Cad2DTextJustification::MiddleLeft:
-    case Cad2DTextJustification::Center:
-    case Cad2DTextJustification::MiddleRight:
-        alignY = -(minY + maxY) * 0.5f;
-        break;
-    case Cad2DTextJustification::BottomLeft:
-    case Cad2DTextJustification::BottomCenter:
-    case Cad2DTextJustification::BottomRight:
-        alignY = -minY;
-        break;
-    }
-
-    const float cosA = std::cos(text.rotationRadians);
-    const float sinA = std::sin(text.rotationRadians);
-    const float originX = static_cast<float>(text.x) + text.xOffsetCU;
-    const float originY = static_cast<float>(text.y) + text.yOffsetCU;
-
-    auto transformPoint = [&](float localX, float localY) -> DirectX::XMFLOAT2 {
-        localX += alignX;
-        localY += alignY;
-        return {
-            originX + localX * cosA - localY * sinA,
-            originY + localX * sinA + localY * cosA
-        };
-    };
-
-    for (const PendingGlyphQuad& quad : quads) {
-        const uint32_t baseVertex = static_cast<uint32_t>(vertices.size());
-        const DirectX::XMFLOAT2 p0 = transformPoint(quad.x0, quad.y0);
-        const DirectX::XMFLOAT2 p1 = transformPoint(quad.x1, quad.y0);
-        const DirectX::XMFLOAT2 p2 = transformPoint(quad.x1, quad.y1);
-        const DirectX::XMFLOAT2 p3 = transformPoint(quad.x0, quad.y1);
-
-        vertices.push_back({ p0.x, p0.y, quad.u0, quad.v1, quad.colorABGR, UI_ENGLISH_ATLAS_SLOT });
-        vertices.push_back({ p1.x, p1.y, quad.u1, quad.v1, quad.colorABGR, UI_ENGLISH_ATLAS_SLOT });
-        vertices.push_back({ p2.x, p2.y, quad.u1, quad.v0, quad.colorABGR, UI_ENGLISH_ATLAS_SLOT });
-        vertices.push_back({ p3.x, p3.y, quad.u0, quad.v0, quad.colorABGR, UI_ENGLISH_ATLAS_SLOT });
-
-        indices.push_back(baseVertex + 0);
-        indices.push_back(baseVertex + 1);
-        indices.push_back(baseVertex + 2);
-        indices.push_back(baseVertex + 0);
-        indices.push_back(baseVertex + 2);
-        indices.push_back(baseVertex + 3);
-    }
-}
 
 /* Publish activePages as a new immutable snapshot. It retires NOTHING: pages are retired by
 whoever replaces them (a container rebuild), so a batch that only appended into existing pages
@@ -550,11 +308,6 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.gpuLocation.clear();
     storage.stampedSelection.clear();
 
-    for (int i = 0; i < MV_MAX_SUBTABS; ++i) {
-        storage.gridGpu[i].Release();
-        storage.gridStates[i].Clear();
-    }
-
     storage.dx.lineCommandSignature.Reset();
     storage.dx.linePSO.Reset();
     storage.dx.lineRootSignature.Reset();
@@ -564,22 +317,19 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.dx.textPSO.Reset();
     storage.dx.textRootSignature.Reset();
 
-    std::lock_guard<std::mutex> lock(storage.cpuRecordsMutex);
-    storage.lineRecords.clear();
-    storage.polylineRecords.clear();
-    storage.polygonRecords.clear();
-    storage.circleRecords.clear();
-    storage.ellipseRecords.clear();
-    storage.arcRecords.clear();
-    storage.textRecords.clear();
-    /* The two asset vectors used to survive this - a leftover from before the index existed, and
-    harmless only while nothing looked a record up by id. It is not harmless now: tab slots are
-    recycled and this storage is not destroyed with the tab, so a cleared index beside a populated
-    vector would make the next load of an existing asset id APPEND a duplicate rather than update
-    in place. They also had no business outliving the drawing they belong to. */
-    storage.assetDefinitionRecords.clear();
-    storage.assetInsertRecords.clear();
-    storage.recordIndex.clear(); // Positions into the vectors just emptied.
+    // Release RCU preview buffers (render threads have already passed the tab close fence).
+    Cad2DPreviewGpu* livePreview = storage.activePreview.exchange(nullptr, std::memory_order_acq_rel);
+    delete livePreview;
+    for (auto& retired : storage.retiredPreviews) delete retired.preview;
+    storage.retiredPreviews.clear();
+    for (Cad2DPreviewGpu* freeBuf : storage.freePreviews) delete freeBuf;
+    storage.freePreviews.clear();
+
+    {
+        std::lock_guard<std::mutex> selLock(storage.selection2DMutex);
+        storage.selectedObjectIds.clear();
+    }
+    std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
     storage.demoLineCounter.store(0, std::memory_order_release);
     storage.demoTextQueued.store(false, std::memory_order_release);
     storage.bulkLineCounter.store(0, std::memory_order_release);
@@ -619,14 +369,6 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.transform2DP1YCU.store(0.0, std::memory_order_release);
     storage.transform2DP2XCU.store(0.0, std::memory_order_release);
     storage.transform2DP2YCU.store(0.0, std::memory_order_release);
-    // Tab slots are recycled: a preview left here would be drawn over the next drawing loaded
-    // into this slot, in a view that never armed a tool.
-    storage.previewActive.store(false, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> previewLock(storage.previewMutex);
-        storage.preview.Clear();
-    }
-    storage.previewScratch.Clear();
 }
 
 // Creates this window's Page2D view constant buffer on first use. Per window (not per tab) so two
@@ -688,65 +430,42 @@ static void EnsureWindowCad2DPreviewBuffers(DX12ResourcesPerWindow& winRes) {
         reinterpret_cast<void**>(&winRes.pCad2DPreviewTextIndexDataBegin)));
 }
 
+/* Fixed-capacity per-window upload buffer for Page2D snap-grid lines (kCad2DGridMaxLines x
+FRAMES_PER_RENDERTARGETS = 128 KB). Created once on first grid draw and released only in
+CleanupWindowResources after the GPU drains, so zooming or toggling grid snap never final-releases
+a resource still referenced by an in-flight frame. */
+static void EnsureWindowCad2DGridBuffer(DX12ResourcesPerWindow& winRes) {
+    if (winRes.cad2dGridLineBuffer) return;
+    CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_UPLOAD);
+    CD3DX12_RANGE readRange(0, 0);
+    auto desc = CD3DX12_RESOURCE_DESC::Buffer(
+        (UINT64)kCad2DGridMaxLines * FRAMES_PER_RENDERTARGETS * sizeof(Cad2DLineGPURecord));
+    ThrowIfFailed(gpu.device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE,
+        &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+        IID_PPV_ARGS(&winRes.cad2dGridLineBuffer)));
+    winRes.cad2dGridLineBuffer->SetName(L"Cad2D Grid Lines");
+    ThrowIfFailed(winRes.cad2dGridLineBuffer->Map(0, &readRange,
+        reinterpret_cast<void**>(&winRes.pCad2DGridLineDataBegin)));
+}
+
 /* Draws the in-progress creation / transform preview over the container's committed geometry.
-
-Deliberately NOT a page. The paging allocator, the placement bookkeeping and the ExecuteIndirect
-argument buffer are all machinery for records that PERSIST; the preview is rewritten on every mouse
-move and thrown away, so it goes straight into this window's mapped upload buffer and draws with a
-plain DrawInstanced. Same PSOs, same shaders, same 6-vertex quad expansion the pages get.
-
-It converts with the same ToGpu* / Append* converters the copy thread runs on committed records, so
-a previewed entity is drawn by exactly the code that will draw it once it lands. */
+LOCK-FREE: reads the immutable RCU Cad2DPreviewGpu published by the engineering thread via a single
+atomic acquire load (zero mutexes, zero CPU-record conversion on the render thread). */
 static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
     DX12ResourcesPerWindow& winRes, TabCad2DStorage& storage, DX12ResourcesUI& uiResources,
     int monitorId, uint64_t activeContainerMemoryId, int renderSlot,
     D3D12_GPU_VIRTUAL_ADDRESS viewCBV) {
-    // The overwhelmingly common case - no 2D tool holding an anchor - costs one atomic load and no
-    // lock at all.
-    if (!storage.previewActive.load(std::memory_order_acquire)) return;
-
-    /* Per render thread and reused across frames. The polyline and polygon converters append into a
-    vector, so there has to be one; keeping it alive between frames is what stops a drag allocating
-    once per frame per window. */
-    static thread_local std::vector<Cad2DLineGPURecord> previewLines;
-    static thread_local std::vector<Cad2DCurveGPURecord> previewCurves;
-    static thread_local std::vector<Cad2DTextVertex> previewTextVertices;
-    static thread_local std::vector<uint32_t> previewTextIndices;
-    previewLines.clear();
-    previewCurves.clear();
-    previewTextVertices.clear();
-    previewTextIndices.clear();
-
-    {
-        std::lock_guard<std::mutex> lock(storage.previewMutex);
-        const Cad2DPreviewContent& preview = storage.preview;
-        /* The preview belongs to the view whose cursor produced it AND to the container it was
-        built against - exactly the pair of tests the snap marker makes. A second window onto this
-        same Page2D must not draw another view's rubber band, and a view that has since switched
-        sub-tabs must not draw a rubber band built for the drawing it left. */
-        if (preview.subTabSlot != renderSlot ||
-            preview.containerMemoryId != activeContainerMemoryId) {
-            return;
-        }
-        for (const Cad2DLineRecordCPU& r : preview.lines) previewLines.push_back(ToGpuLineRecord(r));
-        for (const Cad2DPolylineRecordCPU& r : preview.polylines) AppendPolylineLineRecords(r, previewLines);
-        for (const Cad2DPolygonRecordCPU& r : preview.polygons) AppendPolygonLineRecords(r, previewLines);
-        for (const Cad2DCircleRecordCPU& r : preview.circles) previewCurves.push_back(ToGpuCircleRecord(r));
-        for (const Cad2DEllipseRecordCPU& r : preview.ellipses) previewCurves.push_back(ToGpuEllipseRecord(r));
-        for (const Cad2DArcRecordCPU& r : preview.arcs) previewCurves.push_back(ToGpuArcRecord(r));
-        for (const Cad2DTextRecordCPU& r : preview.texts) {
-            AppendTextRecordGeometry(r, previewTextVertices, previewTextIndices);
-        }
+    const Cad2DPreviewGpu* preview = storage.activePreview.load(std::memory_order_acquire);
+    if (!preview) return;
+    if (preview->subTabSlot != renderSlot || preview->containerMemoryId != activeContainerMemoryId) {
+        return;
     }
 
-    // Truncation rather than refusal: a preview that overflows the budget still shows most of what
-    // is about to happen, and the COMMIT is never capped by this.
-    const uint32_t lineCount = (std::min)((uint32_t)previewLines.size(), kCad2DPreviewMaxLines);
-    const uint32_t curveCount = (std::min)((uint32_t)previewCurves.size(), kCad2DPreviewMaxCurves);
-    // Dropped whole, not truncated: the indices are absolute into the vertex array.
-    const bool textFits = previewTextVertices.size() <= kCad2DPreviewMaxTextVertices &&
-        previewTextIndices.size() <= kCad2DPreviewMaxTextIndices;
-    const uint32_t textIndexCount = textFits ? (uint32_t)previewTextIndices.size() : 0u;
+    const uint32_t lineCount = (std::min)((uint32_t)preview->lines.size(), kCad2DPreviewMaxLines);
+    const uint32_t curveCount = (std::min)((uint32_t)preview->curves.size(), kCad2DPreviewMaxCurves);
+    const bool textFits = preview->textVertices.size() <= kCad2DPreviewMaxTextVertices &&
+        preview->textIndices.size() <= kCad2DPreviewMaxTextIndices;
+    const uint32_t textIndexCount = textFits ? (uint32_t)preview->textIndices.size() : 0u;
     if (lineCount == 0 && curveCount == 0 && textIndexCount == 0) return;
 
     EnsureWindowCad2DPreviewBuffers(winRes);
@@ -757,7 +476,7 @@ static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
     if (lineCount > 0) {
         const size_t byteOffset =
             (size_t)winRes.frameIndex * kCad2DPreviewMaxLines * sizeof(Cad2DLineGPURecord);
-        memcpy(winRes.pCad2DPreviewLineDataBegin + byteOffset, previewLines.data(),
+        memcpy(winRes.pCad2DPreviewLineDataBegin + byteOffset, preview->lines.data(),
             (size_t)lineCount * sizeof(Cad2DLineGPURecord));
 
         commandList->SetGraphicsRootSignature(storage.dx.lineRootSignature.Get());
@@ -765,15 +484,13 @@ static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
         commandList->SetGraphicsRootConstantBufferView(0, viewCBV);
         commandList->SetGraphicsRootShaderResourceView(1,
             winRes.cad2dPreviewLineBuffer->GetGPUVirtualAddress() + byteOffset);
-        // 6 vertices per record, one instance per record: the same numbers the pages' indirect
-        // command carries, written out directly because a one-frame draw has no use for one.
         commandList->DrawInstanced(6, lineCount, 0, 0);
     }
 
     if (curveCount > 0 && storage.dx.curveRootSignature && storage.dx.curvePSO) {
         const size_t byteOffset =
             (size_t)winRes.frameIndex * kCad2DPreviewMaxCurves * sizeof(Cad2DCurveGPURecord);
-        memcpy(winRes.pCad2DPreviewCurveDataBegin + byteOffset, previewCurves.data(),
+        memcpy(winRes.pCad2DPreviewCurveDataBegin + byteOffset, preview->curves.data(),
             (size_t)curveCount * sizeof(Cad2DCurveGPURecord));
 
         commandList->SetGraphicsRootSignature(storage.dx.curveRootSignature.Get());
@@ -786,9 +503,6 @@ static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
 
     if (textIndexCount == 0) return;
 
-    /* Preview text repeats the committed text pass's prerequisites rather than borrowing them: the
-    pass lives after this one so its atlas is not yet proven ready here, and a ghosted label must
-    not be the thing that makes the whole preview wait on a font. */
     const uint64_t atlasReadyFence = atlasFence.load(std::memory_order_acquire);
     const bool textAtlasReady = atlasReadyFence != 0 && gpu.copyFence &&
         gpu.copyFence->GetCompletedValue() >= atlasReadyFence;
@@ -801,10 +515,10 @@ static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
         (size_t)winRes.frameIndex * kCad2DPreviewMaxTextVertices * sizeof(Cad2DTextVertex);
     const size_t indexByteOffset =
         (size_t)winRes.frameIndex * kCad2DPreviewMaxTextIndices * sizeof(uint32_t);
-    const uint32_t vertexCount = (uint32_t)previewTextVertices.size();
-    memcpy(winRes.pCad2DPreviewTextVertexDataBegin + vertexByteOffset, previewTextVertices.data(),
+    const uint32_t vertexCount = (uint32_t)preview->textVertices.size();
+    memcpy(winRes.pCad2DPreviewTextVertexDataBegin + vertexByteOffset, preview->textVertices.data(),
         (size_t)vertexCount * sizeof(Cad2DTextVertex));
-    memcpy(winRes.pCad2DPreviewTextIndexDataBegin + indexByteOffset, previewTextIndices.data(),
+    memcpy(winRes.pCad2DPreviewTextIndexDataBegin + indexByteOffset, preview->textIndices.data(),
         (size_t)textIndexCount * sizeof(uint32_t));
 
     D3D12_VERTEX_BUFFER_VIEW vbv{};
@@ -873,72 +587,48 @@ void RenderPage2D(ID3D12GraphicsCommandList* commandList, DX12ResourcesPerWindow
     memcpy(winRes.pCad2DViewConstantDataBegin, &constants, sizeof(constants));
     const D3D12_GPU_VIRTUAL_ADDRESS viewCBV = winRes.cad2dViewConstantBuffer->GetGPUVirtualAddress();
 
-    // Grid lines emission and rendering for this Page2D sub-tab slot.
-    // When Grid Snap is OFF, GPU resources are released and lines are cleared from memory.
-    // When Grid Snap is ON, lines aligned with current zoom level are emitted/updated and drawn.
-    if (renderSlot >= 0 && renderSlot < MV_MAX_SUBTABS) {
-        Page2DGridGpu& gpuGrid = storage.gridGpu[renderSlot];
-        SnapGrid2D& gridState = storage.gridStates[renderSlot];
-
-        if (!gridSnapEnabled) {
-            if (gpuGrid.active || gpuGrid.buffer) {
-                gpuGrid.Release();
-                gridState.Clear();
-            }
+    // Per-window snap-grid rendering. When Grid Snap is OFF, clear the CPU line list without
+    // destroying the GPU upload buffer (which may still be referenced by the previous in-flight
+    // frame); the fixed-size buffer is freed only in CleanupWindowResources after GPU drain.
+    if (!gridSnapEnabled) {
+        if (!winRes.cad2dGridState.Lines().empty()) {
+            winRes.cad2dGridState.Clear();
         }
-        else {
-            gridState.Update(constants.viewCenterCU.x, constants.viewCenterCU.y,
-                constants.zoomPixelsPerCU, constants.viewportSizePx.x, constants.viewportSizePx.y);
+    }
+    else {
+        winRes.cad2dGridState.Update(constants.viewCenterCU.x, constants.viewCenterCU.y,
+            constants.zoomPixelsPerCU, constants.viewportSizePx.x, constants.viewportSizePx.y);
 
-            const auto& lines = gridState.Lines();
-            const uint32_t lineCount = static_cast<uint32_t>(lines.size());
-            if (lineCount > 0) {
-                if (!gpuGrid.buffer || gpuGrid.capacity < lineCount) {
-                    gpuGrid.Release();
-                    gpuGrid.capacity = (std::max)(lineCount + 128u, gpuGrid.capacity * 2u);
-                    CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_UPLOAD);
-                    CD3DX12_RANGE readRange(0, 0);
-                    auto desc = CD3DX12_RESOURCE_DESC::Buffer(
-                        (UINT64)gpuGrid.capacity * FRAMES_PER_RENDERTARGETS * sizeof(Cad2DLineGPURecord));
-                    HRESULT hr = gpu.device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE,
-                        &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                        IID_PPV_ARGS(&gpuGrid.buffer));
-                    if (SUCCEEDED(hr)) {
-                        hr = gpuGrid.buffer->Map(0, &readRange, reinterpret_cast<void**>(&gpuGrid.pMappedData));
-                    }
-                    if (FAILED(hr)) {
-                        gpuGrid.Release();
-                    }
+        const auto& lines = winRes.cad2dGridState.Lines();
+        const uint32_t lineCount =
+            (std::min)(static_cast<uint32_t>(lines.size()), kCad2DGridMaxLines);
+        if (lineCount > 0) {
+            EnsureWindowCad2DGridBuffer(winRes);
+            if (winRes.cad2dGridLineBuffer && winRes.pCad2DGridLineDataBegin) {
+                const size_t frameSlot = winRes.frameIndex % FRAMES_PER_RENDERTARGETS;
+                const size_t byteOffset = frameSlot * kCad2DGridMaxLines * sizeof(Cad2DLineGPURecord);
+                Cad2DLineGPURecord* dst =
+                    reinterpret_cast<Cad2DLineGPURecord*>(winRes.pCad2DGridLineDataBegin + byteOffset);
+
+                for (uint32_t i = 0; i < lineCount; ++i) {
+                    const auto& line = lines[i];
+                    dst[i].x1 = static_cast<float>(line.x1);
+                    dst[i].y1 = static_cast<float>(line.y1);
+                    dst[i].x2 = static_cast<float>(line.x2);
+                    dst[i].y2 = static_cast<float>(line.y2);
+                    dst[i].lineWeight = 1.0f;
+                    dst[i].lineWeightMode = 1; // ScreenPixel
+                    dst[i].colorABGR = line.isMajor ? kCad2DGridMajorColorABGR : kCad2DGridMinorColorABGR;
+                    dst[i].flags = 0;
                 }
 
-                if (gpuGrid.buffer && gpuGrid.pMappedData) {
-                    gpuGrid.count = lineCount;
-                    gpuGrid.active = true;
-
-                    const size_t frameSlot = winRes.frameIndex % FRAMES_PER_RENDERTARGETS;
-                    const size_t byteOffset = frameSlot * gpuGrid.capacity * sizeof(Cad2DLineGPURecord);
-                    Cad2DLineGPURecord* dst = reinterpret_cast<Cad2DLineGPURecord*>(gpuGrid.pMappedData + byteOffset);
-
-                    for (size_t i = 0; i < lineCount; ++i) {
-                        const auto& line = lines[i];
-                        dst[i].x1 = static_cast<float>(line.x1);
-                        dst[i].y1 = static_cast<float>(line.y1);
-                        dst[i].x2 = static_cast<float>(line.x2);
-                        dst[i].y2 = static_cast<float>(line.y2);
-                        dst[i].lineWeight = 1.0f;
-                        dst[i].lineWeightMode = 1; // ScreenPixel
-                        dst[i].colorABGR = line.isMajor ? kCad2DGridMajorColorABGR : kCad2DGridMinorColorABGR;
-                        dst[i].flags = 0;
-                    }
-
-                    commandList->SetGraphicsRootSignature(storage.dx.lineRootSignature.Get());
-                    commandList->SetPipelineState(storage.dx.linePSO.Get());
-                    commandList->SetGraphicsRootConstantBufferView(0, viewCBV);
-                    commandList->SetGraphicsRootShaderResourceView(1,
-                        gpuGrid.buffer->GetGPUVirtualAddress() + byteOffset);
-                    commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                    commandList->DrawInstanced(6, lineCount, 0, 0);
-                }
+                commandList->SetGraphicsRootSignature(storage.dx.lineRootSignature.Get());
+                commandList->SetPipelineState(storage.dx.linePSO.Get());
+                commandList->SetGraphicsRootConstantBufferView(0, viewCBV);
+                commandList->SetGraphicsRootShaderResourceView(1,
+                    winRes.cad2dGridLineBuffer->GetGPUVirtualAddress() + byteOffset);
+                commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                commandList->DrawInstanced(6, lineCount, 0, 0);
             }
         }
     }
@@ -1032,75 +722,22 @@ void RenderPage2D(ID3D12GraphicsCommandList* commandList, DX12ResourcesPerWindow
 }
 
 #ifdef _DEBUG
-// Diagnostics for the ReportIngestStats sentinel: per-type record counts and the bounding box
-// of one container's live records. storage.cpuRecordsMutex must already be held by the caller.
-static void ReportCad2DIngestStatsLocked(const TabCad2DStorage& storage, uint64_t containerMemoryId) {
-    double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
-    bool hasBounds = false;
-    auto include = [&](double x, double y) {
-        if (!hasBounds) { minX = maxX = x; minY = maxY = y; hasBounds = true; return; }
-        minX = (std::min)(minX, x); maxX = (std::max)(maxX, x);
-        minY = (std::min)(minY, y); maxY = (std::max)(maxY, y);
-    };
-    auto wanted = [&](bool isDeleted, uint64_t recContainer) {
-        return !isDeleted && recContainer == containerMemoryId;
-    };
-
-    size_t lines = 0, polylines = 0, polygons = 0, circles = 0, ellipses = 0, arcs = 0, texts = 0;
-    for (const Cad2DLineRecordCPU& r : storage.lineRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++lines;
-        include(r.x1, r.y1); include(r.x2, r.y2);
+// Diagnostics for ReportIngestStats: GPU page/record summary for one container (zero locks, zero CPU access).
+static void ReportCad2DGpuIngestStats(const TabCad2DStorage& storage, uint64_t containerMemoryId) {
+    uint64_t linePages = 0, curvePages = 0, textPages = 0;
+    uint64_t lineRecs = 0, curveRecs = 0, textVerts = 0;
+    for (const auto& page : storage.activePages) {
+        if (!page || page->containerMemoryId != containerMemoryId) continue;
+        const uint32_t c = page->count.load(std::memory_order_relaxed);
+        if (page->kind == Cad2DPageKind::Line) { ++linePages; lineRecs += c; }
+        else if (page->kind == Cad2DPageKind::Curve) { ++curvePages; curveRecs += c; }
+        else { ++textPages; textVerts += c; }
     }
-    for (const Cad2DPolylineRecordCPU& r : storage.polylineRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++polylines;
-        for (const Cad2DPoint2D& p : r.points) include(p.x, p.y);
-    }
-    for (const Cad2DPolygonRecordCPU& r : storage.polygonRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++polygons;
-        include(r.centerX - r.radius, r.centerY - r.radius);
-        include(r.centerX + r.radius, r.centerY + r.radius);
-    }
-    for (const Cad2DCircleRecordCPU& r : storage.circleRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++circles;
-        include(r.centerX - r.radius, r.centerY - r.radius);
-        include(r.centerX + r.radius, r.centerY + r.radius);
-    }
-    for (const Cad2DEllipseRecordCPU& r : storage.ellipseRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++ellipses;
-        const double radius = (std::max)(std::abs(r.radiusX), std::abs(r.radiusY));
-        include(r.centerX - radius, r.centerY - radius);
-        include(r.centerX + radius, r.centerY + radius);
-    }
-    for (const Cad2DArcRecordCPU& r : storage.arcRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++arcs;
-        const double radius = (std::max)(std::abs(r.radiusX), std::abs(r.radiusY));
-        include(r.centerX - radius, r.centerY - radius);
-        include(r.centerX + radius, r.centerY + radius);
-    }
-    for (const Cad2DTextRecordCPU& r : storage.textRecords) {
-        if (!wanted(r.isDeleted, r.memoryIDContainer)) continue;
-        ++texts;
-        include(r.x, r.y); include(r.x, r.y + (double)r.textHeightCU);
-    }
-
-    std::cout << "[cad2d][dbg] ingest complete, container " << containerMemoryId
-              << ": total=" << (lines + polylines + polygons + circles + ellipses + arcs + texts)
-              << " (lines=" << lines << ", polylines=" << polylines << ", polygons=" << polygons
-              << ", circles=" << circles << ", ellipses=" << ellipses << ", arcs=" << arcs
-              << ", texts=" << texts << ")";
-    if (hasBounds) {
-        std::cout << " bbox CU X[" << minX << " .. " << maxX << "] Y[" << minY << " .. " << maxY
-                  << "] size " << (maxX - minX) << " x " << (maxY - minY);
-    } else {
-        std::cout << " (no live records)";
-    }
-    std::cout << std::endl;
+    std::cout << "[cad2d][dbg] gpu ingest complete, container " << containerMemoryId
+              << ": linePages=" << linePages << " (" << lineRecs << " recs)"
+              << ", curvePages=" << curvePages << " (" << curveRecs << " recs)"
+              << ", textPages=" << textPages << " (" << textVerts << " verts)"
+              << ", trackedGpuObjects=" << storage.gpuLocation.size() << std::endl;
 }
 #endif
 
@@ -1109,21 +746,13 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
     ComPtr<ID3D12GraphicsCommandList>& commandList) {
     if (batch.empty()) return;
 
-    /* Per-batch instrumentation. Locals first, atomics once at the end: the per-batch line is what
-    a human reads, the cumulative totals are what the heartbeat reads. A batch that only APPENDS
-    keeps `expanded`, `staged` and `pages` at its own object count; one that modifies an object or
-    changes the selection still rebuilds that container and its numbers show it. They all stay: a
-    number that must remain small is the cheapest regression guard there is.
-    Figures: 2Drendering.md, "Measured, before and after". */
     const auto batchStart = std::chrono::steady_clock::now();
-    uint64_t statRecordsIndexed = 0, statRecordsExpanded = 0;
+    constexpr uint64_t statRecordsIndexed = 0; // Copy thread no longer indexes CPU records.
+    uint64_t statRecordsExpanded = 0;
     uint64_t statBytesStaged = 0, statPagesBuilt = 0, statPagesRetired = 0, statFlagStores = 0;
     uint64_t statPagesCompacted = 0, statCompactedRecords = 0, statHoleRecords = 0;
-    constexpr uint64_t statRecordsCopied = 0; // Nothing on this path deep-copies a record any more.
+    constexpr uint64_t statRecordsCopied = 0;
 
-    // Pointers, not copies, exactly as ProcessScene3DCopyBatch does it: CommandToCopyThread2D
-    // holds every record type as a simultaneous member, so grouping by value copied tens of MB
-    // for a 100k import before a single record was read.
     std::unordered_map<uint64_t, std::vector<const CommandToCopyThread2D*>> byTab;
     for (const CommandToCopyThread2D& command : batch) {
         byTab[command.tabID].push_back(&command);
@@ -1132,304 +761,169 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
     for (auto& [tabID, commands] : byTab) {
         if (tabID >= MV_MAX_TABS) continue;
         DATASETTAB& tab = allTabs[tabID];
+        // Tab-close guard: never touch a closing or releasing tab.
+        if (tab.closeRequested.load(std::memory_order_acquire) ||
+            tab.gpuReleaseState.load(std::memory_order_acquire) != 0) {
+            continue;
+        }
         if (!tab.cad2d) continue;
         TabCad2DStorage& storage = *tab.cad2d;
 
-        /* Selection first, and its mutex is RELEASED before cpuRecordsMutex is taken. The
-        engineering thread acquires them in that same order (Cad2DCreateAssetFromSelection), so
-        holding both here is the one place the two orders could invert. */
-        std::unordered_set<uint64_t> selected2D; // Objects to stamp with kCad2DSelectedFlag.
-        {
-            std::lock_guard<std::mutex> lock(storage.selection2DMutex);
-            selected2D = storage.selectedObjectIds;
-        }
-
-        /* The selection delta, against what the GPU records currently carry (step 2d). Computed
-        from the SET rather than from the SelectionRefresh command, because the selection can change
-        between the click and this batch and a diff cannot get that wrong - including the objects
-        that LEFT the selection, which a per-container rebuild could not see once a click moved the
-        selection across containers. Applied after the appends, at the bottom of this loop. */
-        std::vector<std::pair<uint64_t, uint32_t>> selectionDelta; // objectId -> new flags word.
-        for (uint64_t objectId : selected2D) {
-            if (storage.stampedSelection.count(objectId) == 0) {
-                selectionDelta.emplace_back(objectId, kCad2DSelectedFlag);
+        /* Zero mutexes in the 2D copy pipeline: commands arrive already converted to parametric
+        Cad2DLineGPURecord / Cad2DCurveGPURecord / text quads on the engineering thread, and
+        selection changes arrive in-band as SetSelection commands in exact FIFO order. */
+        bool hasClearTab = false;
+        size_t startAfterClear = 0;
+        for (size_t i = 0; i < commands.size(); ++i) {
+            if (commands[i]->type == CommandToCopyThread2DType::ClearTab) {
+                hasClearTab = true;
+                startAfterClear = i + 1;
             }
         }
-        for (uint64_t objectId : storage.stampedSelection) {
-            if (selected2D.count(objectId) == 0) selectionDelta.emplace_back(objectId, 0u);
+
+        bool snapshotDirty = false;
+        const uint64_t retireFenceEarly = gpu.renderFenceValue.load(std::memory_order_acquire);
+        if (hasClearTab) {
+            for (auto& page : storage.activePages) {
+                if (page) {
+                    ++statPagesRetired;
+                    storage.retiredPages.push_back({ std::move(page), retireFenceEarly });
+                }
+            }
+            storage.activePages.clear();
+            storage.gpuLocation.clear();
+            storage.stampedSelection.clear();
+            snapshotDirty = true;
         }
 
-        /* Three kinds of work come out of the locked section:
+        // Check if this batch carries any SetSelection command; only copy/diff when selection changed.
+        bool selectionUpdated = false;
+        std::unordered_set<uint64_t> selected2D;
+        for (size_t i = startAfterClear; i < commands.size(); ++i) {
+            if (commands[i]->type == CommandToCopyThread2DType::SetSelection) {
+                selectionUpdated = true;
+                selected2D.clear();
+                for (uint64_t oid : commands[i]->selectionIds) selected2D.insert(oid);
+            }
+        }
+        const std::unordered_set<uint64_t>& effectiveSelection =
+            selectionUpdated ? selected2D : storage.stampedSelection;
 
-             appendWork    - the GPU records of objects this batch created OR modified, to be
-                             appended to the tail pages of their container. O(batch).
-             hideWork      - the objects whose OLD records the append supersedes, to be taken out
-                             of the drawing by a kCad2DHiddenFlag store each. O(batch).
-             textRebuild   - the containers holding a modified TEXT object. Glyph quads carry no
-                             flags word, so there is nothing to hide a superseded one with and the
-                             text has to be laid out again. O(the container's TEXT).
+        std::vector<std::pair<uint64_t, uint32_t>> selectionDelta;
+        if (selectionUpdated) {
+            for (uint64_t objectId : selected2D) {
+                if (storage.stampedSelection.count(objectId) == 0) {
+                    selectionDelta.emplace_back(objectId, kCad2DSelectedFlag);
+                }
+            }
+            for (uint64_t objectId : storage.stampedSelection) {
+                if (selected2D.count(objectId) == 0) selectionDelta.emplace_back(objectId, 0u);
+            }
+        }
 
-        A container can be in all three at once - a batch that edits a line and a caption in the
-        same drawing - and they do not collide, because they touch pages of different KINDS. */
         std::map<uint64_t, Cad2DContainerGpu> appendWork;
         std::map<uint64_t, Cad2DContainerGpu> textRebuildWork;
         std::vector<uint64_t> hideWork;
-        {
-            std::lock_guard<std::mutex> lock(storage.cpuRecordsMutex);
+        std::unordered_set<uint64_t> modifiedThisBatch;
+        std::vector<uint64_t> reportContainers;
 
-            std::set<uint64_t> textRebuildContainers;
-            std::map<uint64_t, std::vector<uint64_t>> appendByContainer;
-
-            /* Insert-or-update through the tab's PERSISTENT index (step 2b): one hash lookup per
-            command, where this used to rebuild an index of every record in the tab on every
-            batch. Returns true when the record is NEW - which is exactly the test for whether
-            this command can be appended rather than force a rebuild. An update keeps the
-            already-assigned persistedId / persistedParentId when the incoming record carries
-            none. */
-            auto upsert = [&](auto& records, const auto& incoming) -> bool {
-                ++statRecordsIndexed;
-                auto found = storage.recordIndex.find(incoming.memoryID);
-                if (found == storage.recordIndex.end()) {
-                    records.push_back(incoming);
-                    Cad2DIndexAppendedRecord(storage, records);
-                    // First sighting by definition - the index is what the old per-batch knownIds
-                    // set was rebuilt from tab.allIDsInThisTab to answer.
-                    tab.allIDsInThisTab.push_back(incoming.memoryID);
-                    return true;
-                }
-                if (VishwakarmaStorage::ToNumber(found->second.type) != incoming.dataType ||
-                    found->second.index >= records.size()) {
-                    // Cannot happen while ids are unique and the vectors are append-only, but the
-                    // consequence if it ever did is an out-of-range write into the wrong vector.
-#ifdef _DEBUG
-                    std::cout << "[cad2d][warn] recordIndex inconsistent for objectId="
-                              << incoming.memoryID << "; command dropped." << std::endl;
-#endif
-                    return false;
-                }
-                auto updated = incoming;
-                auto& existing = records[found->second.index];
-                if (updated.persistedId == 0) updated.persistedId = existing.persistedId;
-                if (updated.persistedParentId == 0) updated.persistedParentId = existing.persistedParentId;
-                existing = std::move(updated);
-                return false;
-            };
-            /* Where an incoming command becomes cheap or expensive. A new object is appended.
-            A MODIFIED one is appended too, and its old records are hidden -
-            append-plus-hide, which is O(the object) instead of O(the container). Only a modified
-            TEXT is different, because its glyph quads have no flags word to hide it with: its
-            container's text pages are laid out again from the CPU records.
-
-            Hiding an unregistered object is a no-op rather than a fallback, and legitimately so:
-            an object whose expansion emits nothing (a polyline still on its first point, a
-            zero-radius circle, a deleted record) has no drawn records to supersede. */
-            std::unordered_set<uint64_t> modifiedThisBatch;
-            auto classify = [&](uint64_t container, uint64_t objectId, bool isNew, bool isText) {
-                if (!isNew) {
-                    if (isText) { textRebuildContainers.insert(container); return; }
-                    /* A second modify of the same object in one batch adds nothing: the expansion
-                    below re-reads the record, which `upsert` has already brought to its final
-                    state. Dragging an object across the screen is exactly this - a stream of
-                    modifies for one id, drained together - and without the check each one would
-                    append its own run and hide the one before it. The set costs a hash insert per
-                    MODIFY and nothing at all per insert, which is what keeps it off the bulk
-                    import path (the same reason step 2d deleted its per-append set). */
-                    if (!modifiedThisBatch.insert(objectId).second) return;
-                    hideWork.push_back(objectId);
-                }
-                appendByContainer[container].push_back(objectId);
-            };
-
-            for (const CommandToCopyThread2D* command : commands) {
-                const uint64_t container = command->containerMemoryId;
-                if (container == 0) continue;
-                switch (command->type) {
-                case CommandToCopyThread2DType::AddLine:
-#ifdef _DEBUG
-                    // Corruption checkpoint: was the record still sane when it crossed the queue?
-                    if (std::abs(command->line.x1) > 1.0e8 || std::abs(command->line.y1) > 1.0e8 ||
-                        std::abs(command->line.x2) > 1.0e8 || std::abs(command->line.y2) > 1.0e8) {
-                        std::cout << "[cad2d][dbg] OUTLIER AT INGEST line objectId="
-                                  << command->line.memoryID << " container=" << container
-                                  << " (" << command->line.x1 << ", " << command->line.y1
-                                  << ") -> (" << command->line.x2 << ", " << command->line.y2
-                                  << ")" << std::endl;
-                    }
-#endif
-                    classify(container, command->line.memoryID,
-                        upsert(storage.lineRecords, command->line), false);
-                    break;
-                case CommandToCopyThread2DType::AddPolyline:
-                    classify(container, command->polyline.memoryID,
-                        upsert(storage.polylineRecords, command->polyline), false);
-                    break;
-                case CommandToCopyThread2DType::AddPolygon:
-                    classify(container, command->polygon.memoryID,
-                        upsert(storage.polygonRecords, command->polygon), false);
-                    break;
-                case CommandToCopyThread2DType::AddCircle:
-                    classify(container, command->circle.memoryID,
-                        upsert(storage.circleRecords, command->circle), false);
-                    break;
-                case CommandToCopyThread2DType::AddEllipse:
-                    classify(container, command->ellipse.memoryID,
-                        upsert(storage.ellipseRecords, command->ellipse), false);
-                    break;
-                case CommandToCopyThread2DType::AddArc:
-                    classify(container, command->arc.memoryID,
-                        upsert(storage.arcRecords, command->arc), false);
-                    break;
-                case CommandToCopyThread2DType::AddText:
-                    classify(container, command->text.memoryID,
-                        upsert(storage.textRecords, command->text), true);
-                    break;
-                case CommandToCopyThread2DType::SelectionRefresh:
-                    // Nothing to do: selectionDelta above already carries the whole of it, and it
-                    // carries the objects that left the selection too - which a per-container
-                    // rebuild could not, when the click moved the selection ACROSS containers.
-                    break;
-#ifdef _DEBUG
-                case CommandToCopyThread2DType::ReportIngestStats:
-                    ReportCad2DIngestStatsLocked(storage, container);
-                    break;
-#endif
-                default:
-                    break;
-                }
+        auto markOldForHide = [&](uint64_t objectId) {
+            if (storage.gpuLocation.find(objectId) != storage.gpuLocation.end() &&
+                modifiedThisBatch.insert(objectId).second) {
+                hideWork.push_back(objectId);
             }
+        };
 
-            // ---- expansion: CPU records -> GPU records, read in place under this lock ----
-            auto stampLines = [&](std::vector<Cad2DLineGPURecord>& gpuLines, size_t firstIndex,
-                uint64_t objectId) {
-                    if (selected2D.find(objectId) == selected2D.end()) return;
-                    for (size_t i = firstIndex; i < gpuLines.size(); ++i) {
-                        gpuLines[i].flags |= kCad2DSelectedFlag;
-                    }
-                };
-            auto stampCurve = [&](std::vector<Cad2DCurveGPURecord>& gpuCurves, uint64_t objectId) {
-                if (selected2D.find(objectId) != selected2D.end() && !gpuCurves.empty()) {
-                    gpuCurves.back().flags |= kCad2DSelectedFlag;
-                }
-                };
-            /* Close the object's span over whatever it just pushed. An object that emitted
-            nothing gets no span - and therefore no placement and no registry entry, which is what
-            makes "unregistered" mean "has no drawn records" rather than "lost track of". */
-            auto closeLineSpan = [&](Cad2DContainerGpu& out, uint64_t objectId, size_t before) {
-                if (out.lines.size() > before) {
-                    out.lineSpans.push_back({ objectId, static_cast<uint32_t>(before),
-                        static_cast<uint32_t>(out.lines.size() - before) });
-                }
-                };
-            auto closeCurveSpan = [&](Cad2DContainerGpu& out, uint64_t objectId, size_t before) {
-                if (out.curves.size() > before) {
-                    out.curveSpans.push_back({ objectId, static_cast<uint32_t>(before),
-                        static_cast<uint32_t>(out.curves.size() - before) });
-                }
-                };
-            /* isDeleted is honoured HERE rather than at each of the fourteen loops below, which is
-            what decision 6 asks for: a soft-deleted record expands to nothing, so it leaves the
-            drawing on the same append-plus-hide path an edit uses. Until this, the rebuild drew
-            deleted records and was saved only by nothing ever setting the flag. */
-            auto addLine = [&](const Cad2DLineRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted) return;
-                const size_t before = out.lines.size();
-                out.lines.push_back(ToGpuLineRecord(r));
-                stampLines(out.lines, before, r.memoryID);
-                closeLineSpan(out, r.memoryID, before);
-                };
-            auto addPolyline = [&](const Cad2DPolylineRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted) return;
-                const size_t before = out.lines.size();
-                AppendPolylineLineRecords(r, out.lines);
-                stampLines(out.lines, before, r.memoryID);
-                closeLineSpan(out, r.memoryID, before);
-                };
-            auto addPolygon = [&](const Cad2DPolygonRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted) return;
-                const size_t before = out.lines.size();
-                AppendPolygonLineRecords(r, out.lines);
-                stampLines(out.lines, before, r.memoryID);
-                closeLineSpan(out, r.memoryID, before);
-                };
-            auto addCircle = [&](const Cad2DCircleRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted || r.radius <= 0.0) return;
-                const size_t before = out.curves.size();
-                out.curves.push_back(ToGpuCircleRecord(r));
-                stampCurve(out.curves, r.memoryID);
-                closeCurveSpan(out, r.memoryID, before);
-                };
-            auto addEllipse = [&](const Cad2DEllipseRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted || r.radiusX <= 0.0 || r.radiusY <= 0.0) return;
-                const size_t before = out.curves.size();
-                out.curves.push_back(ToGpuEllipseRecord(r));
-                stampCurve(out.curves, r.memoryID);
-                closeCurveSpan(out, r.memoryID, before);
-                };
-            auto addArc = [&](const Cad2DArcRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted || r.radiusX <= 0.0 || r.radiusY <= 0.0) return;
-                const size_t before = out.curves.size();
-                out.curves.push_back(ToGpuArcRecord(r));
-                stampCurve(out.curves, r.memoryID);
-                closeCurveSpan(out, r.memoryID, before);
-                };
-            auto addText = [&](const Cad2DTextRecordCPU& r, Cad2DContainerGpu& out) {
-                if (r.isDeleted) return;
-                AppendTextRecordGeometry(r, out.textVertices, out.textIndices);
-                };
+        auto appendTextQuads = [&](const std::vector<Cad2DTextVertex>& verts,
+            const std::vector<uint32_t>& inds, Cad2DContainerGpu& out) {
+            if (verts.empty() || inds.empty()) return;
+            const uint32_t baseVertex = static_cast<uint32_t>(out.textVertices.size());
+            out.textVertices.insert(out.textVertices.end(), verts.begin(), verts.end());
+            out.textIndices.reserve(out.textIndices.size() + inds.size());
+            for (uint32_t idx : inds) out.textIndices.push_back(baseVertex + idx);
+        };
 
-            /* Text re-layout for a container holding a modified text object. Every text of the
-            container, because they share pages and the modified one's glyph count can change -
-            but ONLY its text, which is what makes this bounded: the line and curve pages of the
-            same container are untouched, and their objects keep both their placements and their
-            selection flags. */
-            for (uint64_t container : textRebuildContainers) {
-                Cad2DContainerGpu& out = textRebuildWork[container];
-                for (const Cad2DTextRecordCPU& r : storage.textRecords) {
-                    if (r.memoryIDContainer == container) addText(r, out);
-                }
-            }
-
-            /* Append expansion: only the objects this batch created or modified, in COMMAND order.
-            That is the draw-order change §11.6 accepts - invisible for opaque strokes, visible only
-            where coloured 2D geometry overlaps. A modified object moves to the end of its
-            container's order for the same reason, since its new records are appended like any
-            other. Text is absent from here whenever its container is re-laid-out above; a text
-            object created in the same batch is covered by that pass, which reads every text record
-            of the container including the one just inserted. */
-            for (const auto& [container, objectIds] : appendByContainer) {
+        for (size_t i = startAfterClear; i < commands.size(); ++i) {
+            const CommandToCopyThread2D* cmd = commands[i];
+            const uint64_t container = cmd->containerMemoryId;
+            switch (cmd->type) {
+            case CommandToCopyThread2DType::UpsertLine: {
+                if (container == 0) break;
+                markOldForHide(cmd->id);
                 Cad2DContainerGpu& out = appendWork[container];
-                for (uint64_t objectId : objectIds) {
-                    auto found = storage.recordIndex.find(objectId);
-                    if (found == storage.recordIndex.end()) continue;
-                    const uint32_t at = found->second.index;
-                    switch (found->second.type) {
-                    case VishwakarmaStorage::ObjectType::Line2D:
-                        if (at < storage.lineRecords.size()) addLine(storage.lineRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Polyline2D:
-                        if (at < storage.polylineRecords.size()) addPolyline(storage.polylineRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Polygon2D:
-                        if (at < storage.polygonRecords.size()) addPolygon(storage.polygonRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Circle2D:
-                        if (at < storage.circleRecords.size()) addCircle(storage.circleRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Ellipse2D:
-                        if (at < storage.ellipseRecords.size()) addEllipse(storage.ellipseRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Arc2D:
-                        if (at < storage.arcRecords.size()) addArc(storage.arcRecords[at], out);
-                        break;
-                    case VishwakarmaStorage::ObjectType::Text2D:
-                        // The re-layout above already emitted every text of this container.
-                        if (textRebuildContainers.count(container) != 0) break;
-                        if (at < storage.textRecords.size()) addText(storage.textRecords[at], out);
-                        break;
-                    default:
-                        break;
-                    }
+                const size_t before = out.lines.size();
+                Cad2DLineGPURecord rec = cmd->line;
+                if (effectiveSelection.count(cmd->id) != 0) rec.flags |= kCad2DSelectedFlag;
+                out.lines.push_back(rec);
+                out.lineSpans.push_back({ cmd->id, static_cast<uint32_t>(before), 1u });
+                break;
+            }
+            case CommandToCopyThread2DType::UpsertMultiLines: {
+                if (container == 0) break;
+                markOldForHide(cmd->id);
+                if (cmd->multiLines.empty()) break;
+                Cad2DContainerGpu& out = appendWork[container];
+                const size_t before = out.lines.size();
+                const bool isSel = effectiveSelection.count(cmd->id) != 0;
+                out.lines.reserve(out.lines.size() + cmd->multiLines.size());
+                for (Cad2DLineGPURecord rec : cmd->multiLines) {
+                    if (isSel) rec.flags |= kCad2DSelectedFlag;
+                    out.lines.push_back(rec);
                 }
+                out.lineSpans.push_back({ cmd->id, static_cast<uint32_t>(before),
+                    static_cast<uint32_t>(cmd->multiLines.size()) });
+                break;
+            }
+            case CommandToCopyThread2DType::UpsertCurve: {
+                if (container == 0) break;
+                markOldForHide(cmd->id);
+                Cad2DContainerGpu& out = appendWork[container];
+                const size_t before = out.curves.size();
+                Cad2DCurveGPURecord rec = cmd->curve;
+                if (effectiveSelection.count(cmd->id) != 0) rec.flags |= kCad2DSelectedFlag;
+                out.curves.push_back(rec);
+                out.curveSpans.push_back({ cmd->id, static_cast<uint32_t>(before), 1u });
+                break;
+            }
+            case CommandToCopyThread2DType::AppendText: {
+                if (container == 0) break;
+                // If an earlier command in this batch scheduled a full text rebuild for this container,
+                // append into textRebuildWork; otherwise append incrementally into appendWork.
+                auto rebuildIt = textRebuildWork.find(container);
+                if (rebuildIt != textRebuildWork.end()) {
+                    appendTextQuads(cmd->textVertices, cmd->textIndices, rebuildIt->second);
+                } else {
+                    appendTextQuads(cmd->textVertices, cmd->textIndices, appendWork[container]);
+                }
+                break;
+            }
+            case CommandToCopyThread2DType::RebuildContainerText: {
+                if (container == 0) break;
+                // Supersedes any earlier incremental AppendText for this container in the same batch.
+                auto appendIt = appendWork.find(container);
+                if (appendIt != appendWork.end()) {
+                    appendIt->second.textVertices.clear();
+                    appendIt->second.textIndices.clear();
+                }
+                Cad2DContainerGpu& out = textRebuildWork[container];
+                out.textVertices = cmd->textVertices;
+                out.textIndices = cmd->textIndices;
+                break;
+            }
+            case CommandToCopyThread2DType::HideObject: {
+                markOldForHide(cmd->id);
+                break;
+            }
+            case CommandToCopyThread2DType::SetSelection:
+            case CommandToCopyThread2DType::ClearTab:
+                break;
+#ifdef _DEBUG
+            case CommandToCopyThread2DType::ReportIngestStats:
+                if (container != 0) reportContainers.push_back(container);
+                break;
+#endif
+            default:
+                break;
             }
         }
 
@@ -1439,9 +933,11 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         for (const auto& [container, content] : appendWork) {
             statRecordsExpanded += content.lines.size() + content.curves.size() + content.textVertices.size();
         }
-        // Diagnostics-only batch. A pure selection change reaches the staging below through
-        // selectionDelta alone, with no work in any of the three containers of records.
-        if (appendWork.empty() && textRebuildWork.empty() && hideWork.empty() && selectionDelta.empty()) {
+        if (appendWork.empty() && textRebuildWork.empty() && hideWork.empty() &&
+            selectionDelta.empty() && !snapshotDirty) {
+#ifdef _DEBUG
+            for (uint64_t c : reportContainers) ReportCad2DGpuIngestStats(storage, c);
+#endif
             continue;
         }
 
@@ -1452,7 +948,6 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         ThrowIfFailed(commandList->Reset(commandAllocator.Get(), nullptr));
 
         std::vector<ComPtr<ID3D12Resource>> oversizeStaging;
-        bool snapshotDirty = false;
         /* Fill state for the pages this batch touches. A page's own `count` stays at the value
         the render threads are drawing until every copy is fence-waited, so the running fill has
         to live somewhere else until then. */
@@ -1876,7 +1371,7 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
             auto found = storage.gpuLocation.find(objectId);
             if (found != storage.gpuLocation.end()) StoreFlagWord(found->second, flags);
         }
-        storage.stampedSelection = std::move(selected2D);
+        if (selectionUpdated) storage.stampedSelection = std::move(selected2D);
 
         // A fresh page is in no published snapshot, so its argument buffer can be written once,
         // here, with the count it ends the batch on. No patch, no second submit.
@@ -1929,6 +1424,9 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         for (const auto& page : storage.activePages) {
             if (page) statHoleRecords += page->holeRecords;
         }
+#ifdef _DEBUG
+        for (uint64_t c : reportContainers) ReportCad2DGpuIngestStats(storage, c);
+#endif
     }
 
     const uint64_t batchMicros = static_cast<uint64_t>(

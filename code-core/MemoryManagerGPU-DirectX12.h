@@ -38,6 +38,7 @@
 #include "डेटा.h"
 #include "Selection3D-DirectX12.h"
 #include "RenderScene3D-DirectX12.h"
+#include "Snap.h"
 
 
 using namespace Microsoft::WRL;
@@ -648,6 +649,12 @@ struct DX12ResourcesPerWindow {// Presentation Logic
     ComPtr<ID3D12Resource> cad2dPreviewTextIndexBuffer;
     UINT8* pCad2DPreviewTextIndexDataBegin = nullptr;
 
+    // Per-window Page2D snap-grid upload buffer (fixed kCad2DGridMaxLines x FRAMES_PER_RENDERTARGETS,
+    // created lazily on first grid draw and never reallocated/released while frames are in flight).
+    ComPtr<ID3D12Resource> cad2dGridLineBuffer;
+    UINT8* pCad2DGridLineDataBegin = nullptr;
+    SnapGrid2D cad2dGridState;
+
 	UINT frameIndex = 0; // Remember this is different from allocatorIndex in Render Thread.
     // It can change even during windows resize.
 };
@@ -1038,6 +1045,12 @@ inline void WaitForFenceValue(DX12ResourcesPerWindow dx, UINT64 fenceValue)
 // list. Returns the largest remaining per-tab retire backlog, or SIZE_MAX when no monitor fence
 // could be read (nothing is safe to free; *outSafeRetireFence is then left untouched).
 // Called once per copy-thread iteration AND once per published chunk - see the definition.
+// Latest minimum completed render fence across active monitors, published by PruneRetiredGpuResources.
+// Engineering threads read this lock-free to recycle RCU preview buffers without taking any mutex.
+extern std::atomic<uint64_t> gSafeRetireFence;
+// Lock-free query of the minimum completed render fence across all live initialized monitors.
+// Returns false when no active monitor fence can be read yet.
+bool QuerySafeRenderRetireFence(uint64_t& outSafeRetireFence);
 size_t PruneRetiredGpuResources(uint64_t* outSafeRetireFence = nullptr);
 
 // Thread Functions - Just Declaration!
