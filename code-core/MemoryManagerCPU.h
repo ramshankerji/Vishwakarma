@@ -59,7 +59,48 @@ Additional Info: We do not use void*, but rather use modern std::byte*.
 #include <thread>
 #include <numeric>
 
+#include "ConstantsApplication.h"
 #include "VirtualMemory.h"
+
+/* Second-level isolation inside the per-tab RAM arena (tabNo is level 1, pageType is level 2).
+Keeping memoryGroupNo == tabNo untouched preserves Optional64's address-derived MemoryGroupOf(this)
+and O(chunks) notifyTabClosed(tabNo), while segregating worlds and variable-length blobs so object
+scans never touch cold strings/properties and freeable blobs never fragment object chunks. */
+enum class ArenaPageType : uint8_t {
+    General     = 0, // Default / fallback allocations without an explicit page type
+    Logical     = 1, // FOLDER, PAGE2D, SCENE3D, future ForeignReference proxies
+    World3D     = 2, // 3D engineering geometry objects
+    World2D     = 3, // 2D engineering geometry & asset objects
+    DynamicBlob = 4, // Optional64 x/y/ByteArrayData, polyline points, text UTF-8 strings
+    IdList      = 5, // Reserved for future arena-backed ID lists
+    Count       = 6
+};
+constexpr uint32_t kArenaPageTypeCount = static_cast<uint32_t>(ArenaPageType::Count);
+
+/* Identifies which field on the owning META_DATA object holds a DynamicBlob allocation.
+Stored in the 16-byte DynamicBlobHeader preceding every DynamicBlob payload so that
+DefragmentRAMChunks can compact any individual DynamicBlob chunk in O(1 chunk) by resolving
+ownerMemoryID and patching the parent's exact slot, with zero full-tab scans. */
+enum class DynamicBlobSlotKind : uint16_t {
+    Unknown         = 0,
+    OptionalFixedX  = 1, // Optional64::x packed fixed-property buffer
+    OptionalDynY    = 2, // Optional64::y ByteArrayData descriptor array
+    OptionalDynProp = 3, // Optional64 dynamic property payload (slotSubIndex = property index 0..63)
+    PolylinePoints  = 4, // Cad2DPolylineRecordCPU points array
+    TextUtf8        = 5, // Cad2DTextRecordCPU UTF-8 bytes
+};
+
+struct DynamicBlobHeader {
+    uint64_t ownerMemoryID; // Owning META_DATA::memoryID (0 if ownerless / standalone test)
+    uint16_t slotKind;      // DynamicBlobSlotKind
+    uint16_t slotSubIndex;  // Property index (for OptionalDynProp) or 0
+    uint32_t allocatedSize; // Requested user payload size in bytes
+};
+static_assert(sizeof(DynamicBlobHeader) == 16, "DynamicBlobHeader must be exactly 16 bytes.");
+
+constexpr uint64_t ArenaAlignUp8(uint64_t bytes) {
+    return (bytes + 7ULL) & ~7ULL;
+}
 
 // Total virtual space to reserve. 16 TB is a reasonable amount for a 64-bit app.
 constexpr uint64_t TOTAL_RESERVED_SPACE = 16ULL * 1024 * 1024 * 1024 * 1024;
@@ -94,6 +135,9 @@ struct CHUNK_METADATA { // Should not be more than 4KB in size.
     uint32_t maxContiguousFreeSpace = 0; // Not being used due to performance penalty of keeping it updated.
     uint32_t freeByteRangesCount = 0;
     uint32_t currentFreeListIndex = 0;
+    ArenaPageType pageType = ArenaPageType::General; // 2nd-level isolation axis (fills 4B pad before mutex)
+    uint8_t chunkFlags = 0;
+    uint16_t reservedMeta = 0;
 
     /*Each chunk has its own mutex to allow for concurrent allocations across different chunks
     without blocking on a single global mutex. NOTE: std::mutex is non-copyable and non-movable. This is safe here because
@@ -111,13 +155,16 @@ struct CPU_RAM_4MB : CHUNK_METADATA {
     static const uint32_t DATA_BLOCK_SIZE = 4194304 - 4096; // (2^22-2^12) i.e. (4MB - 4KB)
     alignas(16) std::byte dataBytes[DATA_BLOCK_SIZE];  //Our THE data range.
 
-    CPU_RAM_4MB(uint32_t tabNo) {reset(tabNo);}// Constructor Function.
+    CPU_RAM_4MB(uint32_t tabNo, ArenaPageType type = ArenaPageType::General) { reset(tabNo, type); }
 
     // Resets the chunk to a pristine state for reuse. Initialize all the fields.
     // This function should only be called when exclusive access to the chunk is guaranteed
     // (e.g., when it's being recycled by the main manager, which holds a global lock).
-    void reset(uint32_t tabNo) {
+    void reset(uint32_t tabNo, ArenaPageType type = ArenaPageType::General) {
         memoryGroupNo = tabNo;
+        pageType = type;
+        chunkFlags = 0;
+        reservedMeta = 0;
         totalFreeSpace = DATA_BLOCK_SIZE;
         maxContiguousFreeSpace = DATA_BLOCK_SIZE;
         // The chunk starts with one single free block covering the entire data area.
@@ -295,9 +342,18 @@ public:
     // Committed 4 MB chunks currently held by tabs (read by the Application Tab's Stats view,
     // tabs.md). Only the two chunk lifecycle points below write it, both under the global mutex.
     std::atomic<uint32_t> liveChunkCount{ 0 };
+    std::atomic<uint32_t> liveChunkCountByType[kArenaPageTypeCount]{};
     
     /*Called by the overloaded `new` operator in META_DATA. return A pointer to the allocated memory.*/
-    std::byte* Allocate(uint64_t size, uint32_t memoryGroupNo);
+    std::byte* Allocate(uint64_t size, uint32_t memoryGroupNo, ArenaPageType pageType = ArenaPageType::General);
+    /* Allocates a variable-length payload inside a DynamicBlob chunk preceded by a 16-byte
+    DynamicBlobHeader recording ownerMemoryID and slotKind so individual DynamicBlob pages can be
+    compacted without scanning the tab. Caller keeps size <= LARGE_ALLOC_THRESHOLD - 16. */
+    std::byte* AllocateDynamicBlob(uint32_t size, uint32_t memoryGroupNo,
+        uint64_t ownerMemoryID, DynamicBlobSlotKind slotKind, uint16_t slotSubIndex = 0);
+    /* Pre-commits enough 4 MB chunks for an upcoming bulk allocation (e.g. DXF import, .yyy load,
+    1M-line stress) under one global lock hold, avoiding repeated OS commits mid-loop. */
+    void PrecommitPages(uint32_t memoryGroupNo, ArenaPageType pageType, uint64_t expectedBytes);
     void Free(std::byte* userPtr);//Free the memory allocated at the pointer.
     void notifyTabClosed(uint32_t memoryGroupNo);//De-commits all chunks associated with a closed tab.
 
@@ -315,6 +371,8 @@ public:
     CRT-heap objects, and large-pool blocks (whose header records no group). That matches
     META_DATA's own fallback of creating on tab 0 when no group was specified. */
     uint32_t MemoryGroupOf(const void* anyPointer) const;
+    ArenaPageType PageTypeOf(const void* anyPointer) const;
+    const DynamicBlobHeader* DynamicBlobHeaderOf(const void* userPtr) const;
 
     /* Position-independent addressing of a small-pool allocation, as {chunkIndex, offset} rather
     than a pointer. ByteArrayData stores this pair so that a dynamic optional property survives
@@ -339,15 +397,19 @@ private:
 
     // Small Pool State
     uint64_t nextChunkOffset = 0;// Tracks where to commit the next new chunk
-    std::unordered_map<uint32_t, CPU_RAM_4MB*> activeChunks;// Maps memoryGroupNo to its current chunk for allocation
+    // Fixed per-tab, per-page-type active chunk table: lock-free fast-path lookup (no global mutex
+    // and no hash map on every allocation). Falls back to overflowActiveChunks if tabNo >= MV_MAX_TABS.
+    std::atomic<CPU_RAM_4MB*> activeChunks[MV_MAX_TABS][kArenaPageTypeCount]{};
+    std::unordered_map<uint64_t, CPU_RAM_4MB*> overflowActiveChunks;
+    std::vector<CPU_RAM_4MB*> precommittedChunks[MV_MAX_TABS][kArenaPageTypeCount];
     std::unordered_map<uint32_t, std::vector<CPU_RAM_4MB*>> tabToChunksMap;// All chunks for a tab
     std::list<CPU_RAM_4MB*> freeChunks; // Recycled chunks, i.e. Chunks that are committed but not in use
     // Large Pool State
     std::map<std::byte*, uint64_t> largeFreeBlocks; // Maps address -> size for coalescing
     std::unordered_map<std::byte*, uint64_t> largeAllocatedBlocks; // Maps ptr -> size for freeing
 
-    CPU_RAM_4MB* getNewChunkForTab(uint32_t memoryGroupNo);
-    std::byte* allocateFromSmallPool(uint32_t size, uint32_t memoryGroupNo);
+    CPU_RAM_4MB* getNewChunkForTab(uint32_t memoryGroupNo, ArenaPageType pageType);
+    std::byte* allocateFromSmallPool(uint32_t size, uint32_t memoryGroupNo, ArenaPageType pageType);
     std::byte* allocateFromLargePool(uint64_t size, uint32_t memoryGroupNo);
     void freeInLargePool(std::byte* ptr);
 
@@ -395,22 +457,37 @@ inline राम::~राम() {
 
     RAMChunksAllocatedCount = 0;
     activeChunkIndex = 0;
-    activeChunks.clear();
+    for (int t = 0; t < MV_MAX_TABS; ++t) {
+        for (uint32_t p = 0; p < kArenaPageTypeCount; ++p) {
+            activeChunks[t][p].store(nullptr, std::memory_order_relaxed);
+            precommittedChunks[t][p].clear();
+        }
+    }
+    overflowActiveChunks.clear();
     tabToChunksMap.clear();
     freeChunks.clear();
     largeFreeBlocks.clear();
     largeAllocatedBlocks.clear();
+    liveChunkCount.store(0, std::memory_order_relaxed);
+    for (uint32_t p = 0; p < kArenaPageTypeCount; ++p) {
+        liveChunkCountByType[p].store(0, std::memory_order_relaxed);
+    }
     std::cout << "Memory Manager Shut Down. Released virtual address space." << std::endl;
 }
 
-inline std::byte* राम::Allocate(uint64_t size, uint32_t memoryGroupNo) {
+inline std::byte* राम::Allocate(uint64_t size, uint32_t memoryGroupNo, ArenaPageType pageType) {
     if (size == 0) return nullptr; //TODO: Log Memory Dump and Abort Application !!
-    // Total size needed includes our pointer-metadata header
-    uint64_t totalSize = POINTER_OVERHEAD_BYTES + size; //memory allocation metadata.
+    if (pageType == ArenaPageType::DynamicBlob) {
+        return AllocateDynamicBlob(static_cast<uint32_t>(size), memoryGroupNo, 0,
+            DynamicBlobSlotKind::Unknown, 0);
+    }
+    // 8-byte aligned total size so double / uint64_t members inside subsequent allocations never
+    // become misaligned even if an odd-sized payload is ever allocated from the same chunk.
+    const uint64_t totalSize = ArenaAlignUp8(POINTER_OVERHEAD_BYTES + size);
 
     std::byte* ptr = nullptr;
     if (totalSize <= LARGE_ALLOC_THRESHOLD) {
-        ptr = allocateFromSmallPool(uint32_t(totalSize), memoryGroupNo); // This will allocate max 4MB only.
+        ptr = allocateFromSmallPool(static_cast<uint32_t>(totalSize), memoryGroupNo, pageType);
     }
     else {
         ptr = allocateFromLargePool(totalSize, memoryGroupNo);
@@ -425,27 +502,78 @@ inline std::byte* राम::Allocate(uint64_t size, uint32_t memoryGroupNo) {
     return ptr + POINTER_OVERHEAD_BYTES;
 }
 
+inline std::byte* राम::AllocateDynamicBlob(uint32_t size, uint32_t memoryGroupNo,
+    uint64_t ownerMemoryID, DynamicBlobSlotKind slotKind, uint16_t slotSubIndex) {
+    if (size == 0) return nullptr;
+    const uint64_t totalSize = ArenaAlignUp8(sizeof(DynamicBlobHeader) + static_cast<uint64_t>(size));
+    if (totalSize > LARGE_ALLOC_THRESHOLD) {
+        throw std::bad_alloc(); // DynamicBlobs must stay in small pool so ChunkIndexOf addresses them.
+    }
+    std::byte* ptr = allocateFromSmallPool(static_cast<uint32_t>(totalSize), memoryGroupNo,
+        ArenaPageType::DynamicBlob);
+    if (!ptr) {
+        throw std::bad_alloc();
+    }
+    DynamicBlobHeader* hdr = reinterpret_cast<DynamicBlobHeader*>(ptr);
+    hdr->ownerMemoryID = ownerMemoryID;
+    hdr->slotKind = static_cast<uint16_t>(slotKind);
+    hdr->slotSubIndex = slotSubIndex;
+    hdr->allocatedSize = size;
+    return ptr + sizeof(DynamicBlobHeader);
+}
+
+inline void राम::PrecommitPages(uint32_t memoryGroupNo, ArenaPageType pageType, uint64_t expectedBytes) {
+    if (expectedBytes == 0 || memoryGroupNo >= MV_MAX_TABS) return;
+    const uint32_t pt = static_cast<uint32_t>(pageType);
+    if (pt >= kArenaPageTypeCount) return;
+
+    const uint64_t chunksNeeded = (expectedBytes + CPU_RAM_4MB::DATA_BLOCK_SIZE - 1) /
+        CPU_RAM_4MB::DATA_BLOCK_SIZE;
+    std::lock_guard<std::mutex> lock(globalMemoryAllocationMutex);
+    uint64_t alreadyReady = precommittedChunks[memoryGroupNo][pt].size();
+    CPU_RAM_4MB* active = activeChunks[memoryGroupNo][pt].load(std::memory_order_acquire);
+    if (active && active->totalFreeSpace >= CPU_RAM_4MB::DATA_BLOCK_SIZE / 2) {
+        ++alreadyReady;
+    }
+    for (uint64_t i = alreadyReady; i < chunksNeeded; ++i) {
+        CPU_RAM_4MB* chunk = getNewChunkForTab(memoryGroupNo, pageType);
+        if (!chunk) break;
+        if (!active) {
+            activeChunks[memoryGroupNo][pt].store(chunk, std::memory_order_release);
+            active = chunk;
+        } else {
+            precommittedChunks[memoryGroupNo][pt].push_back(chunk);
+        }
+    }
+}
+
 inline void राम::Free(std::byte* userPtr) {
     if (!userPtr) return; // Safety against null pointers.
-    // Get the actual base pointer by moving back to find our header.
-    std::byte* actualPtr = static_cast<std::byte*>(userPtr) - POINTER_OVERHEAD_BYTES;
-    // Validate pointer is within our managed range
-    if (actualPtr < chunkPoolStart || actualPtr >= endOfReservedSpace) {
+    if (userPtr < chunkPoolStart || userPtr >= endOfReservedSpace) {
         std::cerr << "Error: Pointer not managed by this allocator" << std::endl;
         return;
     }
 
-    std::lock_guard<std::mutex> lock(globalMemoryAllocationMutex);
-    // Determine if it was a small or large allocation based on address range.
-    if (actualPtr >= chunkPoolStart && actualPtr < largeBlockPoolStart) {
-        ptrdiff_t offset_from_start = actualPtr - chunkPoolStart;
-        uint64_t chunk_index = offset_from_start / SMALL_ALLOCATOR_CHUNK_SIZE;
-        CPU_RAM_4MB* targetChunk = reinterpret_cast<CPU_RAM_4MB*>(chunkPoolStart + chunk_index * SMALL_ALLOCATOR_CHUNK_SIZE);
-        uint64_t originalSize = *reinterpret_cast<uint64_t*>(actualPtr); // Header written by Allocate.
-        uint64_t totalSize = POINTER_OVERHEAD_BYTES + originalSize;
-        targetChunk->Free(actualPtr, static_cast<uint32_t>(totalSize));
+    // Small-pool chunks are self-describing via pageType (DynamicBlob uses a 16-byte header;
+    // all other page types use the 8-byte size header). Target chunk locking happens inside Free.
+    if (userPtr >= chunkPoolStart && userPtr < largeBlockPoolStart) {
+        const uint64_t chunk_index = static_cast<uint64_t>(userPtr - chunkPoolStart) / SMALL_ALLOCATOR_CHUNK_SIZE;
+        CPU_RAM_4MB* targetChunk = reinterpret_cast<CPU_RAM_4MB*>(
+            chunkPoolStart + chunk_index * SMALL_ALLOCATOR_CHUNK_SIZE);
+        if (targetChunk->pageType == ArenaPageType::DynamicBlob) {
+            std::byte* actualPtr = userPtr - sizeof(DynamicBlobHeader);
+            const DynamicBlobHeader* hdr = reinterpret_cast<const DynamicBlobHeader*>(actualPtr);
+            const uint64_t totalSize = ArenaAlignUp8(sizeof(DynamicBlobHeader) + hdr->allocatedSize);
+            targetChunk->Free(actualPtr, static_cast<uint32_t>(totalSize));
+        } else {
+            std::byte* actualPtr = userPtr - POINTER_OVERHEAD_BYTES;
+            const uint64_t originalSize = *reinterpret_cast<uint64_t*>(actualPtr);
+            const uint64_t totalSize = ArenaAlignUp8(POINTER_OVERHEAD_BYTES + originalSize);
+            targetChunk->Free(actualPtr, static_cast<uint32_t>(totalSize));
+        }
     }
-    else if (actualPtr >= largeBlockPoolStart && actualPtr < endOfReservedSpace) {
+    else if (userPtr >= largeBlockPoolStart && userPtr < endOfReservedSpace) {
+        std::byte* actualPtr = userPtr - POINTER_OVERHEAD_BYTES;
         freeInLargePool(actualPtr);
     }
     else {
@@ -456,9 +584,26 @@ inline void राम::Free(std::byte* userPtr) {
 inline void राम::notifyTabClosed(uint32_t memoryGroupNo) {
     std::lock_guard<std::mutex> lock(globalMemoryAllocationMutex);
 
+    // Drop every active-chunk & precommit hint for this tab BEFORE decommitting, so no subsequent
+    // allocation can touch an unbacked chunk mutex.
+    if (memoryGroupNo < MV_MAX_TABS) {
+        for (uint32_t p = 0; p < kArenaPageTypeCount; ++p) {
+            activeChunks[memoryGroupNo][p].store(nullptr, std::memory_order_release);
+            precommittedChunks[memoryGroupNo][p].clear();
+        }
+    } else {
+        for (uint32_t p = 0; p < kArenaPageTypeCount; ++p) {
+            overflowActiveChunks.erase((static_cast<uint64_t>(memoryGroupNo) << 8) | p);
+        }
+    }
+
     auto it = tabToChunksMap.find(memoryGroupNo);
     if (it != tabToChunksMap.end()) {
         for (CPU_RAM_4MB* chunk : it->second) {
+            const uint32_t pt = static_cast<uint32_t>(chunk->pageType);
+            if (pt < kArenaPageTypeCount) {
+                liveChunkCountByType[pt].fetch_sub(1, std::memory_order_relaxed);
+            }
             std::cout << "Tab " << memoryGroupNo << ": De-committing chunk at " << chunk << std::endl;
             VirtualMemory::decommit_memory(chunk, SMALL_ALLOCATOR_CHUNK_SIZE);
             freeChunks.push_back(chunk); // Add back to the free pool for reuse
@@ -466,13 +611,10 @@ inline void राम::notifyTabClosed(uint32_t memoryGroupNo) {
         liveChunkCount.fetch_sub(static_cast<uint32_t>(it->second.size()), std::memory_order_relaxed);
         tabToChunksMap.erase(it);
     }
-    // Drop the allocation hint unconditionally: it points into a chunk that is now decommitted.
-    // Without this, the next allocation for this group would lock a mutex in unbacked memory.
-    activeChunks.erase(memoryGroupNo);
     // A similar loop would be needed for large allocations belonging to the tab.
 }
 
-inline CPU_RAM_4MB* राम::getNewChunkForTab(uint32_t memoryGroupNo) {
+inline CPU_RAM_4MB* राम::getNewChunkForTab(uint32_t memoryGroupNo, ArenaPageType pageType) {
     // Assumes globalMemoryAllocationMutex is already held
     CPU_RAM_4MB* newChunk = nullptr;
     if (!freeChunks.empty()) {
@@ -486,7 +628,7 @@ inline CPU_RAM_4MB* राम::getNewChunkForTab(uint32_t memoryGroupNo) {
             return nullptr; // Chunk stays in freeChunks for a later attempt.
         }
         freeChunks.pop_front();
-        newChunk = new (recycled) CPU_RAM_4MB(memoryGroupNo); // Placement new
+        newChunk = new (recycled) CPU_RAM_4MB(memoryGroupNo, pageType); // Placement new
     } else { // Allocate a brand new chunk
         if ((chunkPoolStart + nextChunkOffset + SMALL_ALLOCATOR_CHUNK_SIZE) > largeBlockPoolStart) {
             std::cerr << "Error: Out of reserved space for small memory chunks." << std::endl;
@@ -498,49 +640,60 @@ inline CPU_RAM_4MB* राम::getNewChunkForTab(uint32_t memoryGroupNo) {
             return nullptr;
         }
         nextChunkOffset += SMALL_ALLOCATOR_CHUNK_SIZE;
-        newChunk = new (chunkMem) CPU_RAM_4MB(memoryGroupNo); // Placement new
+        newChunk = new (chunkMem) CPU_RAM_4MB(memoryGroupNo, pageType); // Placement new
     }
     tabToChunksMap[memoryGroupNo].push_back(newChunk);
     liveChunkCount.fetch_add(1, std::memory_order_relaxed);
-    std::cout << "Tab " << memoryGroupNo << ": Acquired new chunk at " << newChunk << std::endl;
+    const uint32_t pt = static_cast<uint32_t>(pageType);
+    if (pt < kArenaPageTypeCount) {
+        liveChunkCountByType[pt].fetch_add(1, std::memory_order_relaxed);
+    }
+    std::cout << "Tab " << memoryGroupNo << ": Acquired new chunk (type " << pt << ") at " << newChunk << std::endl;
     return newChunk;
 }
 
-//A simple bump allocator for small objects within 4MB chunks.
-inline std::byte* राम::allocateFromSmallPool(uint32_t size, uint32_t memoryGroupNo) {
+// Fast-path per-(tab, pageType) chunk bump/free-list allocator. Zero global lock on the fast path.
+inline std::byte* राम::allocateFromSmallPool(uint32_t size, uint32_t memoryGroupNo, ArenaPageType pageType) {
+    const uint32_t pt = static_cast<uint32_t>(pageType) < kArenaPageTypeCount
+        ? static_cast<uint32_t>(pageType) : 0u;
     CPU_RAM_4MB* currentChunk = nullptr;
-    /* Fast Path: First, we get a pointer to the current chunk for this tab.
-    This read operation needs to be protected by the global lock to prevent race conditions
-    where another thread is modifying the activeChunks map.*/
-    {// Do not remove this seemingly un-necessary brace. It's to control mutex release.
+    if (memoryGroupNo < MV_MAX_TABS) {
+        currentChunk = activeChunks[memoryGroupNo][pt].load(std::memory_order_acquire);
+    } else {
         std::lock_guard<std::mutex> lock(globalMemoryAllocationMutex);
-        auto it = activeChunks.find(memoryGroupNo);
-        if (it != activeChunks.end()) { currentChunk = it->second; }
-        // If a chunk exists, try to allocate from it. This call will use the CHUNK's
-        // own local mutex, avoiding the global lock for the actual allocation attempt.
-    } // Lock released here automatically. 
+        auto it = overflowActiveChunks.find((static_cast<uint64_t>(memoryGroupNo) << 8) | pt);
+        if (it != overflowActiveChunks.end()) currentChunk = it->second;
+    }
 
     if (currentChunk) {
         std::byte* ptr = currentChunk->Allocate(size);
-        if (ptr) { return ptr;} // Success! The fast path worked.
+        if (ptr) return ptr; // Fast path succeeded with zero global lock.
     }
 
-    // Slow Path: If we are here, it's because either (1) no chunk existed for the tab, or
-    // (2) the existing chunk was full. We now need the global lock to modify the chunk list.
+    // Slow path: acquire global mutex, re-check active chunk, pop a precommitted chunk or commit new.
     std::lock_guard<std::mutex> lock(globalMemoryAllocationMutex);
-    // We must re-fetch the active chunk. Another thread might have created a new one
-    // for this tab while we were attempting the allocation on the old, full chunk.
-    auto it = activeChunks.find(memoryGroupNo);
-    currentChunk = (it != activeChunks.end()) ? it->second : nullptr;
-    // Try allocating again from the potentially new active chunk.
+    if (memoryGroupNo < MV_MAX_TABS) {
+        currentChunk = activeChunks[memoryGroupNo][pt].load(std::memory_order_acquire);
+    } else {
+        auto it = overflowActiveChunks.find((static_cast<uint64_t>(memoryGroupNo) << 8) | pt);
+        currentChunk = (it != overflowActiveChunks.end()) ? it->second : nullptr;
+    }
+
     std::byte* ptr = nullptr;
-    if (currentChunk) { ptr = currentChunk->Allocate(size); }
-    // If allocation *still* fails, it's our job to create a brand new chunk.
+    if (currentChunk) ptr = currentChunk->Allocate(size);
     if (ptr == nullptr) {
-        currentChunk = getNewChunkForTab(memoryGroupNo);
-        if (!currentChunk) {return nullptr;}// Truly out of memory for the small pool.
-        activeChunks[memoryGroupNo] = currentChunk;
-        // Allocate from our newly created chunk.
+        if (memoryGroupNo < MV_MAX_TABS && !precommittedChunks[memoryGroupNo][pt].empty()) {
+            currentChunk = precommittedChunks[memoryGroupNo][pt].back();
+            precommittedChunks[memoryGroupNo][pt].pop_back();
+        } else {
+            currentChunk = getNewChunkForTab(memoryGroupNo, pageType);
+            if (!currentChunk) return nullptr;
+        }
+        if (memoryGroupNo < MV_MAX_TABS) {
+            activeChunks[memoryGroupNo][pt].store(currentChunk, std::memory_order_release);
+        } else {
+            overflowActiveChunks[(static_cast<uint64_t>(memoryGroupNo) << 8) | pt] = currentChunk;
+        }
         ptr = currentChunk->Allocate(size);
     }
     return ptr;
@@ -639,6 +792,20 @@ inline uint32_t राम::MemoryGroupOf(const void* anyPointer) const {
     const CPU_RAM_4MB* chunk = reinterpret_cast<const CPU_RAM_4MB*>(
         chunkPoolStart + uint64_t(chunkIndex) * SMALL_ALLOCATOR_CHUNK_SIZE);
     return chunk->memoryGroupNo;
+}
+
+inline ArenaPageType राम::PageTypeOf(const void* anyPointer) const {
+    const uint32_t chunkIndex = ChunkIndexOf(anyPointer);
+    if (chunkIndex == kInvalidChunkIndex) return ArenaPageType::General;
+    const CPU_RAM_4MB* chunk = reinterpret_cast<const CPU_RAM_4MB*>(
+        chunkPoolStart + uint64_t(chunkIndex) * SMALL_ALLOCATOR_CHUNK_SIZE);
+    return chunk->pageType;
+}
+
+inline const DynamicBlobHeader* राम::DynamicBlobHeaderOf(const void* userPtr) const {
+    if (!userPtr || PageTypeOf(userPtr) != ArenaPageType::DynamicBlob) return nullptr;
+    const std::byte* p = static_cast<const std::byte*>(userPtr);
+    return reinterpret_cast<const DynamicBlobHeader*>(p - sizeof(DynamicBlobHeader));
 }
 
 inline void राम::DefragmentRAMChunks(uint32_t chunkIndex) {

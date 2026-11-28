@@ -19,6 +19,7 @@ This thread is also responsible for engineering calculations, consistency of Dat
 #include "MemoryManagerCPU.h"
 #include "विश्वकर्मा.h"
 #include "डेटा.h"
+#include "डेटा-सामान्य-2D.h"
 #include "डेटा-सामान्य-3D.h"
 #include "डेटा-पाइप.h"
 #include "डेटा-संरचना.h"
@@ -630,20 +631,20 @@ static META_DATA* CreateLogicalElement(DATASETTAB* targetTab, VishwakarmaStorage
     META_DATA* object = nullptr;
     switch (objectType) {
     case VishwakarmaStorage::ObjectType::Folder: {
-        FOLDER* folder = new (targetTab->tabNo) FOLDER();
+        FOLDER* folder = new (targetTab->tabNo, ArenaPageType::Logical) FOLDER();
         CopyAsciiName(folder->name, sizeof(folder->name), name);
         CopyAsciiName(folder->shortCode, sizeof(folder->shortCode), "F");
         object = folder;
         break;
     }
     case VishwakarmaStorage::ObjectType::Page2D: {
-        PAGE2D* page = new (targetTab->tabNo) PAGE2D();
+        PAGE2D* page = new (targetTab->tabNo, ArenaPageType::Logical) PAGE2D();
         CopyAsciiName(page->name, sizeof(page->name), name);
         object = page;
         break;
     }
     case VishwakarmaStorage::ObjectType::Scene3D: {
-        SCENE3D* scene = new (targetTab->tabNo) SCENE3D();
+        SCENE3D* scene = new (targetTab->tabNo, ArenaPageType::Logical) SCENE3D();
         CopyAsciiName(scene->name, sizeof(scene->name), name);
         object = scene;
         break;
@@ -657,6 +658,15 @@ static META_DATA* CreateLogicalElement(DATASETTAB* targetTab, VishwakarmaStorage
     if (!targetTab->storageObjectsMutex) targetTab->storageObjectsMutex = std::make_unique<std::mutex>();
     {
         std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
+#ifdef _DEBUG
+        if (!targetTab->storageLogicalObjects.empty() &&
+            targetTab->storageLogicalObjects.back().memoryId >= object->memoryID) {
+            std::cout << "[logical][warn] storageLogicalObjects out of memoryId order: appending "
+                      << object->memoryID << " after "
+                      << targetTab->storageLogicalObjects.back().memoryId
+                      << " - binary-search lookups are now invalid." << std::endl;
+        }
+#endif
         targetTab->storageLogicalObjects.push_back({ objectType, object->memoryID, object });
         if (objectType == VishwakarmaStorage::ObjectType::Scene3D) {
             if (targetTab->defaultScene3DMemoryId == 0) {
@@ -869,6 +879,15 @@ static void FlushGeneratedGeometryBatch(DATASETTAB* targetTab, GeneratedGeometry
         // Held briefly and once: the render thread takes this mutex every frame in
         // ResolveWindowViewTarget, so per-object locking here stalls rendering during an import.
         std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
+#ifdef _DEBUG
+        if (!targetTab->storageObjects3D.empty() && !batch.storedObjects.empty() &&
+            targetTab->storageObjects3D.back().memoryId >= batch.storedObjects.front().memoryId) {
+            std::cout << "[3d][warn] storageObjects3D out of memoryId order during batch flush: appending "
+                      << batch.storedObjects.front().memoryId << " after "
+                      << targetTab->storageObjects3D.back().memoryId
+                      << " - binary-search lookups are now invalid." << std::endl;
+        }
+#endif
         targetTab->storageObjects3D.insert(targetTab->storageObjects3D.end(),
             batch.storedObjects.begin(), batch.storedObjects.end());
     }
@@ -1723,7 +1742,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
 
     switch (objectType) {
     case VishwakarmaStorage::ObjectType::Pyramid: {
-        PYRAMID* shape = new (targetTab->tabNo) PYRAMID();
+        PYRAMID* shape = new (targetTab->tabNo, ArenaPageType::World3D) PYRAMID();
         shape->Randomize();
         TranslatePoints(shape->vertices, OffsetTo(AveragePoint(shape->vertices), placementPoint));
         geometry = shape->GetGeometry();
@@ -1731,7 +1750,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Cuboid: {
-        CUBOID* shape = new (targetTab->tabNo) CUBOID();
+        CUBOID* shape = new (targetTab->tabNo, ArenaPageType::World3D) CUBOID();
         shape->Randomize();
         shape->center = placementPoint; // The centre IS the stored anchor now - nothing to average.
         geometry = shape->GetGeometry();
@@ -1739,7 +1758,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Cone: {
-        CONE* shape = new (targetTab->tabNo) CONE();
+        CONE* shape = new (targetTab->tabNo, ArenaPageType::World3D) CONE();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->apex, shape->baseCenter), placementPoint);
         TranslatePoint(shape->apex, offset);
@@ -1749,7 +1768,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Cylinder: {
-        CYLINDER* shape = new (targetTab->tabNo) CYLINDER();
+        CYLINDER* shape = new (targetTab->tabNo, ArenaPageType::World3D) CYLINDER();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->p1, shape->p2), placementPoint);
         TranslatePoint(shape->p1, offset);
@@ -1759,7 +1778,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Parallelepiped: {
-        PARALLELEPIPED* shape = new (targetTab->tabNo) PARALLELEPIPED();
+        PARALLELEPIPED* shape = new (targetTab->tabNo, ArenaPageType::World3D) PARALLELEPIPED();
         shape->Randomize();
         TranslatePoints(shape->vertices, OffsetTo(AveragePoint(shape->vertices), placementPoint));
         geometry = shape->GetGeometry();
@@ -1767,7 +1786,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Sphere: {
-        SPHERE* shape = new (targetTab->tabNo) SPHERE();
+        SPHERE* shape = new (targetTab->tabNo, ArenaPageType::World3D) SPHERE();
         shape->Randomize();
         shape->center = placementPoint;
         geometry = shape->GetGeometry();
@@ -1775,7 +1794,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::FrustumOfPyramid: {
-        FRUSTUM_OF_PYRAMID* shape = new (targetTab->tabNo) FRUSTUM_OF_PYRAMID();
+        FRUSTUM_OF_PYRAMID* shape = new (targetTab->tabNo, ArenaPageType::World3D) FRUSTUM_OF_PYRAMID();
         shape->Randomize();
         TranslatePoints(shape->vertices, OffsetTo(AveragePoint(shape->vertices), placementPoint));
         geometry = shape->GetGeometry();
@@ -1783,7 +1802,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::FrustumOfCone: {
-        FRUSTUM_OF_CONE* shape = new (targetTab->tabNo) FRUSTUM_OF_CONE();
+        FRUSTUM_OF_CONE* shape = new (targetTab->tabNo, ArenaPageType::World3D) FRUSTUM_OF_CONE();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->bottomCenter, shape->topCenter), placementPoint);
         TranslatePoint(shape->bottomCenter, offset);
@@ -1793,7 +1812,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Pipe: {
-        PIPE* shape = new (targetTab->tabNo) PIPE();
+        PIPE* shape = new (targetTab->tabNo, ArenaPageType::World3D) PIPE();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->center1, shape->center2), placementPoint);
         TranslatePoint(shape->center1, offset);
@@ -1803,7 +1822,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Torus: {
-        TORUS* shape = new (targetTab->tabNo) TORUS();
+        TORUS* shape = new (targetTab->tabNo, ArenaPageType::World3D) TORUS();
         shape->Randomize();
         shape->center = placementPoint;
         geometry = shape->GetGeometry();
@@ -1811,7 +1830,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Ellipsoid: {
-        ELLIPSOID* shape = new (targetTab->tabNo) ELLIPSOID();
+        ELLIPSOID* shape = new (targetTab->tabNo, ArenaPageType::World3D) ELLIPSOID();
         shape->Randomize();
         shape->center = placementPoint;
         geometry = shape->GetGeometry();
@@ -1819,7 +1838,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Elbow: {
-        ELBOW* shape = new (targetTab->tabNo) ELBOW();
+        ELBOW* shape = new (targetTab->tabNo, ArenaPageType::World3D) ELBOW();
         shape->Randomize();
         shape->center = placementPoint;
         geometry = shape->GetGeometry();
@@ -1827,7 +1846,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Tee: {
-        TEE* shape = new (targetTab->tabNo) TEE();
+        TEE* shape = new (targetTab->tabNo, ArenaPageType::World3D) TEE();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->center1, shape->center2), placementPoint);
         TranslatePoint(shape->center1, offset);
@@ -1837,7 +1856,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::Flange: {
-        FLANGE* shape = new (targetTab->tabNo) FLANGE();
+        FLANGE* shape = new (targetTab->tabNo, ArenaPageType::World3D) FLANGE();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->center1, shape->center2), placementPoint);
         TranslatePoint(shape->center1, offset);
@@ -1847,7 +1866,7 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         break;
     }
     case VishwakarmaStorage::ObjectType::LineMember: {
-        LINE_MEMBER* shape = new (targetTab->tabNo) LINE_MEMBER();
+        LINE_MEMBER* shape = new (targetTab->tabNo, ArenaPageType::World3D) LINE_MEMBER();
         shape->Randomize();
         const XMFLOAT3 offset = OffsetTo(MidPoint(shape->point1, shape->point2), placementPoint);
         TranslatePoint(shape->point1, offset);
@@ -1901,7 +1920,7 @@ static void ImportStdFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     nodePositions.reserve(model->nodes.size());
 
     for (const auto& node : model->nodes) {
-        SPHERE* shape = new (myTab->tabNo) SPHERE();
+        SPHERE* shape = new (myTab->tabNo, ArenaPageType::World3D) SPHERE();
         shape->center = { node.x, node.y, node.z };
         shape->radius = kNodeRadius;
         shape->color = nodeColor;
@@ -1925,7 +1944,7 @@ static void ImportStdFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
             if (found != profileByDesignation.end()) profile = found->second;
         }
         if (profile) {
-            LINE_MEMBER* shape = new (myTab->tabNo) LINE_MEMBER();
+            LINE_MEMBER* shape = new (myTab->tabNo, ArenaPageType::World3D) LINE_MEMBER();
             shape->point1 = start->second;
             shape->point2 = end->second;
             shape->profileId = profile->id;
@@ -1939,7 +1958,7 @@ static void ImportStdFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
             continue;
         }
 
-        PIPE* shape = new (myTab->tabNo) PIPE();
+        PIPE* shape = new (myTab->tabNo, ArenaPageType::World3D) PIPE();
         shape->center1 = start->second;
         shape->center2 = end->second;
         shape->outsideDiameter = kMemberOutsideDiameter;
@@ -2004,48 +2023,78 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
               << ") -> container " << pageMemoryId << std::endl;
 #endif
 
+    const uint64_t approx2DBytes =
+        content->lines.size() * sizeof(Cad2DLineRecordCPU) +
+        content->texts.size() * sizeof(Cad2DTextRecordCPU) +
+        content->polygons.size() * sizeof(Cad2DPolygonRecordCPU);
+    if (approx2DBytes > 0) {
+        cpu.PrecommitPages(myTab->tabNo, ArenaPageType::World2D, approx2DBytes);
+    }
+
+    std::vector<StoredObject2D> importedObjects;
+    importedObjects.reserve(content->lines.size() + content->texts.size() + content->polygons.size());
+
     for (const auto& line : content->lines) {
-        Cad2DLineRecordCPU record{};
-        record.memoryIDContainer = pageMemoryId;
-        record.x1 = line.x1;
-        record.y1 = line.y1;
-        record.x2 = line.x2;
-        record.y2 = line.y2;
-        record.lineWeight = 1.0f;
-        record.lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        record.colorABGR = 0xFF000000u;
-        record.schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
-        EnqueueCad2DLine(myTab->tabID, pageMemoryId, record);
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->x1 = line.x1;
+        record->y1 = line.y1;
+        record->x2 = line.x2;
+        record->y2 = line.y2;
+        record->lineWeight = 1.0f;
+        record->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
+        record->colorABGR = 0xFF000000u;
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Line2D, record->memoryID, record });
     }
 
     for (const auto& text : content->texts) {
-        Cad2DTextRecordCPU record{};
-        record.memoryIDContainer = pageMemoryId;
-        record.x = text.x;
-        record.y = text.y;
-        record.textHeightCU = text.heightCU;
-        record.rotationRadians = text.rotationRadians;
-        record.colorABGR = 0xFF000000u;
-        record.font = 0; // Imported text always renders with the embedded MSDF font.
-        record.justification = static_cast<Cad2DTextJustification>(text.justification);
-        record.text = text.textUtf8;
-        record.schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
-        EnqueueCad2DText(myTab->tabID, pageMemoryId, std::move(record));
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->x = text.x;
+        record->y = text.y;
+        record->textHeightCU = text.heightCU;
+        record->rotationRadians = text.rotationRadians;
+        record->colorABGR = 0xFF000000u;
+        record->font = 0; // Imported text always renders with the embedded MSDF font.
+        record->justification = static_cast<Cad2DTextJustification>(text.justification);
+        record->setText(text.textUtf8);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Text2D, record->memoryID, record });
     }
 
     for (const auto& polygon : content->polygons) {
-        Cad2DPolygonRecordCPU record{};
-        record.memoryIDContainer = pageMemoryId;
-        record.lineSegmentCount = polygon.segmentCount;
-        record.centerX = polygon.centerX;
-        record.centerY = polygon.centerY;
-        record.radius = polygon.radius;
-        record.rotationDegrees = polygon.rotationDegrees;
-        record.lineWeight = 1.0f;
-        record.lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        record.colorABGR = 0xFF000000u;
-        record.schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
-        EnqueueCad2DPolygon(myTab->tabID, pageMemoryId, record);
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->lineSegmentCount = polygon.segmentCount;
+        record->centerX = polygon.centerX;
+        record->centerY = polygon.centerY;
+        record->radius = polygon.radius;
+        record->rotationDegrees = polygon.rotationDegrees;
+        record->lineWeight = 1.0f;
+        record->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
+        record->colorABGR = 0xFF000000u;
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polygon2D, record->memoryID, record });
+    }
+
+    if (!importedObjects.empty()) {
+        if (!myTab->storageObjectsMutex) myTab->storageObjectsMutex = std::make_unique<std::mutex>();
+        {
+            std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
+            myTab->storageObjects2D.reserve(myTab->storageObjects2D.size() + importedObjects.size());
+            for (const StoredObject2D& entry : importedObjects) {
+                myTab->storageObjects2D.push_back(entry);
+                if (entry.objectType == VishwakarmaStorage::ObjectType::Text2D) {
+                    myTab->textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(entry.object));
+                }
+            }
+        }
+        myTab->allIDsInThisTab.reserve(myTab->allIDsInThisTab.size() + importedObjects.size());
+        for (const StoredObject2D& entry : importedObjects) {
+            myTab->allIDsInThisTab.push_back(entry.memoryId);
+        }
+        Cad2DEnqueueObjectsBatchForGpu(*myTab, importedObjects);
     }
 
     // DXF blocks -> Asset2D. Each definition's master geometry (block frame) is stored hidden;
@@ -2054,47 +2103,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     std::unordered_map<uint32_t, uint64_t> definitionByKey;
     definitionByKey.reserve(content->assetDefinitions.size());
     for (const auto& definition : content->assetDefinitions) {
-        std::vector<Cad2DLineRecordCPU> masterLines;
-        std::vector<Cad2DTextRecordCPU> masterTexts;
-        std::vector<Cad2DPolygonRecordCPU> masterPolygons;
-        masterLines.reserve(definition.lines.size());
-        masterTexts.reserve(definition.texts.size());
-        masterPolygons.reserve(definition.polygons.size());
-        for (const auto& line : definition.lines) {
-            Cad2DLineRecordCPU record{};
-            record.x1 = line.x1; record.y1 = line.y1; record.x2 = line.x2; record.y2 = line.y2;
-            record.lineWeight = 1.0f;
-            record.lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-            record.colorABGR = 0xFF000000u;
-            record.schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
-            masterLines.push_back(record);
-        }
-        for (const auto& text : definition.texts) {
-            Cad2DTextRecordCPU record{};
-            record.x = text.x; record.y = text.y;
-            record.textHeightCU = text.heightCU;
-            record.rotationRadians = text.rotationRadians;
-            record.colorABGR = 0xFF000000u;
-            record.font = 0;
-            record.justification = static_cast<Cad2DTextJustification>(text.justification);
-            record.text = text.textUtf8;
-            record.schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
-            masterTexts.push_back(std::move(record));
-        }
-        for (const auto& polygon : definition.polygons) {
-            Cad2DPolygonRecordCPU record{};
-            record.lineSegmentCount = polygon.segmentCount;
-            record.centerX = polygon.centerX; record.centerY = polygon.centerY;
-            record.radius = polygon.radius;
-            record.rotationDegrees = polygon.rotationDegrees;
-            record.lineWeight = 1.0f;
-            record.lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-            record.colorABGR = 0xFF000000u;
-            record.schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
-            masterPolygons.push_back(record);
-        }
-        const uint64_t definitionId = Cad2DCreateAssetDefinition(*myTab, definition.baseX,
-            definition.baseY, masterLines, masterTexts, masterPolygons);
+        const uint64_t definitionId = Cad2DCreateAssetDefinitionFromImported(*myTab, definition);
         if (definitionId != 0) definitionByKey[definition.key] = definitionId;
     }
 
@@ -2258,7 +2267,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         when the tab is closed or destroyed. This prevents memory leaks in long-running applications. 
         Currently, it seems to be leaking memory, but it is NOT !*/
     case 0: {
-        PYRAMID* shape = new (targetTab->tabNo) PYRAMID();
+        PYRAMID* shape = new (targetTab->tabNo, ArenaPageType::World3D) PYRAMID();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2266,7 +2275,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 1: {
-        CUBOID* shape = new (targetTab->tabNo) CUBOID();
+        CUBOID* shape = new (targetTab->tabNo, ArenaPageType::World3D) CUBOID();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2274,7 +2283,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 2: {
-        CONE* shape = new (targetTab->tabNo) CONE();
+        CONE* shape = new (targetTab->tabNo, ArenaPageType::World3D) CONE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2282,7 +2291,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 3: {
-        CYLINDER* shape = new (targetTab->tabNo) CYLINDER();
+        CYLINDER* shape = new (targetTab->tabNo, ArenaPageType::World3D) CYLINDER();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2290,7 +2299,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 4: {
-        PARALLELEPIPED* shape = new (targetTab->tabNo) PARALLELEPIPED();
+        PARALLELEPIPED* shape = new (targetTab->tabNo, ArenaPageType::World3D) PARALLELEPIPED();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2298,7 +2307,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 5: {
-        SPHERE* shape = new (targetTab->tabNo) SPHERE();
+        SPHERE* shape = new (targetTab->tabNo, ArenaPageType::World3D) SPHERE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2306,7 +2315,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 6: {
-        FRUSTUM_OF_PYRAMID* shape = new (targetTab->tabNo) FRUSTUM_OF_PYRAMID();
+        FRUSTUM_OF_PYRAMID* shape = new (targetTab->tabNo, ArenaPageType::World3D) FRUSTUM_OF_PYRAMID();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2314,7 +2323,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 7: {
-        FRUSTUM_OF_CONE* shape = new (targetTab->tabNo) FRUSTUM_OF_CONE();
+        FRUSTUM_OF_CONE* shape = new (targetTab->tabNo, ArenaPageType::World3D) FRUSTUM_OF_CONE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2322,7 +2331,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 8: {
-        PIPE* shape = new (targetTab->tabNo) PIPE();
+        PIPE* shape = new (targetTab->tabNo, ArenaPageType::World3D) PIPE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2330,7 +2339,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 9: {
-        TORUS* shape = new (targetTab->tabNo) TORUS();
+        TORUS* shape = new (targetTab->tabNo, ArenaPageType::World3D) TORUS();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2338,7 +2347,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 10: {
-        ELLIPSOID* shape = new (targetTab->tabNo) ELLIPSOID();
+        ELLIPSOID* shape = new (targetTab->tabNo, ArenaPageType::World3D) ELLIPSOID();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2346,7 +2355,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 11: {
-        ELBOW* shape = new (targetTab->tabNo) ELBOW();
+        ELBOW* shape = new (targetTab->tabNo, ArenaPageType::World3D) ELBOW();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2354,7 +2363,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 12: {
-        TEE* shape = new (targetTab->tabNo) TEE();
+        TEE* shape = new (targetTab->tabNo, ArenaPageType::World3D) TEE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2362,7 +2371,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 13: {
-        FLANGE* shape = new (targetTab->tabNo) FLANGE();
+        FLANGE* shape = new (targetTab->tabNo, ArenaPageType::World3D) FLANGE();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;
@@ -2370,7 +2379,7 @@ inline void addRandomGeometryElement(DATASETTAB* targetTab, GeneratedGeometryBat
         break;
     }
     case 14: {
-        LINE_MEMBER* shape = new (targetTab->tabNo) LINE_MEMBER();
+        LINE_MEMBER* shape = new (targetTab->tabNo, ArenaPageType::World3D) LINE_MEMBER();
         shape->Randomize();
         geometry = shape->GetGeometry();
         object = shape;

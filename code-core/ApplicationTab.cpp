@@ -118,6 +118,7 @@ struct AppStats {
     uint32_t windows = 0;
     uint32_t monitors = 0;
     uint32_t cpuChunks = 0;     // Committed 4 MB arena chunks held by tabs.
+    uint32_t cpuChunksByType[kArenaPageTypeCount]{};
     uint64_t gpuGeometryPages = 0;
     uint64_t gpuGeometryBytes = 0;
     std::vector<TabStats> tabs; // Engineering tabs only - tab 0 holds no geometry.
@@ -152,6 +153,9 @@ AppStats SampleStats() {
     stats.windows = publishedWindowCount.load(std::memory_order_acquire);
     stats.monitors = static_cast<uint32_t>(gpu.currentMonitorCount);
     stats.cpuChunks = cpu.liveChunkCount.load(std::memory_order_relaxed);
+    for (size_t t = 0; t < kArenaPageTypeCount; ++t) {
+        stats.cpuChunksByType[t] = cpu.liveChunkCountByType[t].load(std::memory_order_relaxed);
+    }
     stats.tabs.reserve(tabCount);
 
     for (uint16_t i = 0; tabList && i < tabCount; ++i) {
@@ -349,6 +353,11 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
         RowValue("CPU arena chunks (4 MB each)", stats.cpuChunks);
         RowValue("CPU arena committed (MB)",
             static_cast<uint64_t>(stats.cpuChunks) * (SMALL_ALLOCATOR_CHUNK_SIZE / kBytesPerMB));
+        RowValue("  Logical chunks (4 MB)", stats.cpuChunksByType[static_cast<size_t>(ArenaPageType::Logical)]);
+        RowValue("  World3D chunks (4 MB)", stats.cpuChunksByType[static_cast<size_t>(ArenaPageType::World3D)]);
+        RowValue("  World2D chunks (4 MB)", stats.cpuChunksByType[static_cast<size_t>(ArenaPageType::World2D)]);
+        RowValue("  DynamicBlob chunks (4 MB)", stats.cpuChunksByType[static_cast<size_t>(ArenaPageType::DynamicBlob)]);
+        RowValue("  General chunks (4 MB)", stats.cpuChunksByType[static_cast<size_t>(ArenaPageType::General)]);
         RowValue("Scene3D geometry pages (all tabs)", stats.gpuGeometryPages);
         RowValue("Scene3D page VRAM (MB)", stats.gpuGeometryBytes / kBytesPerMB);
 

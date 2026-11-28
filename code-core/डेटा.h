@@ -258,16 +258,32 @@ struct META_DATA {
     void* operator new(uint64_t size, uint32_t memoryGroupNo) {
         return cpu.Allocate(size, memoryGroupNo);
     }
+    void* operator new(uint64_t size, uint32_t memoryGroupNo, ArenaPageType pageType) {
+        return cpu.Allocate(size, memoryGroupNo, pageType);
+    }
     void operator delete(void* ptr, uint32_t memoryGroupNo) {
         (void)memoryGroupNo;
+        cpu.Free(reinterpret_cast<std::byte*>(ptr));
+    }
+    void operator delete(void* ptr, uint32_t memoryGroupNo, ArenaPageType pageType) {
+        (void)memoryGroupNo;
+        (void)pageType;
         cpu.Free(reinterpret_cast<std::byte*>(ptr));
     }
     // It's good practice to provide overloaded new/delete for arrays as well.
     void* operator new[](uint64_t size, uint32_t memoryGroupNo) {
         return cpu.Allocate(size, memoryGroupNo);
     }
+    void* operator new[](uint64_t size, uint32_t memoryGroupNo, ArenaPageType pageType) {
+        return cpu.Allocate(size, memoryGroupNo, pageType);
+    }
     void operator delete[](void* ptr, uint32_t memoryGroupNo) {
         (void)memoryGroupNo;
+        cpu.Free(reinterpret_cast<std::byte*>(ptr));
+    }
+    void operator delete[](void* ptr, uint32_t memoryGroupNo, ArenaPageType pageType) {
+        (void)memoryGroupNo;
+        (void)pageType;
         cpu.Free(reinterpret_cast<std::byte*>(ptr));
     }
     /*No downstream derived class should create an object without specifying memoryGroupNo.
@@ -342,6 +358,12 @@ struct StoredGeometryObject3D {
 };
 
 struct StoredLogicalObject {
+    VishwakarmaStorage::ObjectType objectType = VishwakarmaStorage::ObjectType::Unknown;
+    uint64_t memoryId = 0;
+    META_DATA* object = nullptr;
+};
+
+struct StoredObject2D {
     VishwakarmaStorage::ObjectType objectType = VishwakarmaStorage::ObjectType::Unknown;
     uint64_t memoryId = 0;
     META_DATA* object = nullptr;

@@ -245,6 +245,9 @@ DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
         tab.storageLogicalObjects.clear();
         tab.storageObjects3D.clear();
+        tab.storageObjects2D.clear();
+        tab.assetDefinitions2D.clear();
+        tab.textObjects2D.clear();
         tab.expandedDataTreeNodeIds.clear();
         CloseAllInternalSubTabsLocked(tab);
         tab.defaultScene3DMemoryId = 0;

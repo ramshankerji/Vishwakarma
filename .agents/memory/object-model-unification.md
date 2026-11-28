@@ -1,43 +1,26 @@
 ---
 name: object-model-unification
-description: "2D/3D object-model unification: id.md is the spec, all nine 2D types are on META_DATA, arena residency is next — plus the migration technique and the decisions Ram settled in conversation"
+description: "2D/3D object-model unification: id.md & 2Drendering.md are the specs; Steps 0, 1, 2, 3A (META_DATA) and 3B (World2D/DynamicBlob arena residency + mutex-free decoupled GPU pipeline) are ALL shipped"
 metadata: 
   node_type: memory
   type: project
   originSessionId: f24e80ae-570b-4a96-900b-0d01c14f4018
-  modified: 2026-08-26T08:02:15.991Z
+  modified: 2026-11-28T09:30:00.000Z
 ---
 
-**The spec is `website/content/software/id.md`. Read it before touching the object model.** Do not
-re-derive its content into memory — this file holds only what the repo does not.
+**The specs are `website/content/software/id.md` and `website/content/software/2Drendering.md`. Read them before touching the object model.** Do not
+re-derive their content into memory — this file holds only what the repo does not.
 
-**Both design docs were compressed and RENUMBERED on 2026-08-26** (id.md 1273→585 lines,
-2Drendering.md 719→347). Anything written before that date citing `id.md §8`/`§10`/`§11` is stale:
-§11 was deleted outright (step 2's design and numbers live in 2Drendering.md, "Page2D memory paging
-— as built"), and the sections after §4 shifted down by one. Current map: §1 question, §2 what
-exists, §3 references/resolver, §4 why residency matters, §5 options, §6 settled decisions,
-§7 sequencing, §8 risks, §9 incidental findings. 2Drendering.md now uses NAMED sections, not numbers.
-Ram's rule for both: club what is accomplished, drop step-wise history, delete superseded parts.
+## Status, 2026-11-28 (ALL STEPS 0, 1, 2, 3A, 3B SHIPPED)
 
-## Status, end of 2026-08-26 (committed and pushed)
-
-id.md §7 steps 0, 1, 2 shipped. **Step 3 is two migrations wearing one number and only the first is
-done:** (A) IDENTITY — all nine `Cad2D*RecordCPU` types derive META_DATA, `Cad2DKindOf` retired in
-favour of `dataType`; (B) RESIDENCY — records still live by value in `std::vector` on the heap, not
-the arena. **NEXT SESSION: the memoryID mapping / resolver — id.md §3, which is entirely unbuilt.**
-
-**The constraint that governs (B), and Ram's decision on it:** `Optional64::set` calls
-`cpu.Allocate(size, cpu.MemoryGroupOf(this))`, and `राम::MemoryGroupOf` **returns 0 for any pointer
-outside the chunk pool** — so an Optional64 on a vector-resident record would silently allocate into
-group 0, the Application Tab, which never closes. **Decision: no 2D type declares an optional
-property until 2D objects are in the arena AND a lookup mechanism exists.** Corollary:
-`memoryGroupNo == tabNo` is load-bearing, so 2D must NOT get its own arena group — separate
-accounting is worth a counter, not a partition. All in id.md §2.6.
-
-**Idea to weigh before building (B):** arena-allocated FIXED BLOCKS of records rather than one
-allocation per record. Keeps streaming contiguity, keeps MemoryGroupOf correct, and makes a 100k
-DXF import ~100 allocations instead of 100,000 — the pattern id.md §8 still calls the arena's
-untested risk.
+- **Step 3(A) Identity — DONE.** All nine `Cad2D*RecordCPU` types derive `META_DATA`, `Cad2DKindOf` retired in favour of `dataType`.
+- **Step 3(B) Residency & Decoupling — DONE.** All nine 2D types allocate directly in the CPU RAM arena (`new (tabNo, ArenaPageType::World2D)` with `PrecommitPages` for bulk operations — NO template `ArenaBlockPool<T>` and NO per-`ObjectType` pages).
+  - 2nd-level `ArenaPageType` (`General`, `Logical`, `World3D`, `World2D`, `DynamicBlob`, `IdList`) sits in `CHUNK_METADATA` orthogonal to `memoryGroupNo == tabNo`, so `Optional64::MemoryGroupOf(this)` and `notifyTabClosed(tabNo)` still work unchanged.
+  - `Cad2DPolylineRecordCPU::points` (`ArenaPoint2DArray`), `Cad2DTextRecordCPU::text` (`ArenaUtf8Text`), and `Optional64` all allocate via `AllocateDynamicBlob` into `ArenaPageType::DynamicBlob` with a 16-byte self-describing `DynamicBlobHeader { ownerMemoryID, slotKind, slotSubIndex, allocatedSize }` (Option A). All nine 2D structs are `static_assert(std::is_trivially_destructible_v<...>)`.
+  - `DATASETTAB::storageObjects2D` (sorted by `memoryID`, guarded under `_DEBUG`, searched in `O(log N)` by `FindGeometryObject2D` & `ResolveObject`) replaced all 9 vectors and `recordIndex`.
+  - `RenderPage2D-DirectX12` is fully decoupled from `डेटा-सामान्य-2D.h` with **zero mutexes** in the 2D copy/render pipelines; live tool preview publishes via lock-free RCU (`activePreview` retired behind `gSafeRetireFence`).
+  - Application Tab **Stats** view reports live per-`ArenaPageType` 4 MB chunk counts (verified returning to 0 on tab close).
+  - **One small deferred item:** `LoadYyyIntoTab` into an already-populated live tab clears `storageObjects*` and GPU pages (`EnqueueCad2DClearTab`) but leaves old arena chunks committed until tab close (cannot safely call `notifyTabClosed` while the tab's engineering thread is live without a quiesce barrier).
 
 ## The migration technique that worked — reusable
 
