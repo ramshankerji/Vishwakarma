@@ -51,6 +51,7 @@
 #include "MemoryManagerGPU-DirectX12.h"
 #include "sqlite3.h"
 #include "विश्वकर्मा.h"
+#include "डेटा-सामान्य-2D.h"
 #include "डेटा-सामान्य-3D.h"
 #include "डेटा-पाइप.h"
 #include "डेटा-संरचना.h"
@@ -285,10 +286,12 @@ bool EncodeLine2D(const Cad2DLineRecordCPU& line, std::vector<uint8_t>& payload,
 bool EncodePolyline2D(const Cad2DPolylineRecordCPU& polyline,
     std::vector<uint8_t>& payload, std::string* errorMessage) {
     pb::Polyline2D message;
-    for (const Cad2DPoint2D& point : polyline.points) {
+    const Cad2DPoint2D* pts = polyline.points.data();
+    const uint32_t count = polyline.points.count();
+    for (uint32_t i = 0; i < count; ++i) {
         pb::Polyline2DPoint* pointMessage = message.add_points();
-        pointMessage->set_x(point.x);
-        pointMessage->set_y(point.y);
+        pointMessage->set_x(pts[i].x);
+        pointMessage->set_y(pts[i].y);
     }
     message.set_line_weight(polyline.lineWeight);
     message.set_line_weight_mode(static_cast<uint32_t>(polyline.lineWeightMode));
@@ -366,7 +369,8 @@ bool EncodeText2D(const Cad2DTextRecordCPU& text, std::vector<uint8_t>& payload,
     message.set_justification(static_cast<uint32_t>(text.justification));
     message.set_x_offset_cu(text.xOffsetCU);
     message.set_y_offset_cu(text.yOffsetCU);
-    message.set_text(text.text);
+    const std::string_view textView = text.text.view();
+    message.set_text(textView.data(), textView.size());
     return SerializeMessage(message, payload, errorMessage);
 }
 
@@ -480,16 +484,17 @@ bool DecodePolyline2D(const std::vector<uint8_t>& payload, Cad2DPolylineRecordCP
     pb::Polyline2D message;
     if (!ParseMessage(payload, message)) return false;
 
-    polyline.points.clear();
-    polyline.points.reserve(message.points_size());
+    std::vector<Cad2DPoint2D> pts;
+    pts.reserve(static_cast<size_t>(message.points_size()));
     for (int i = 0; i < message.points_size(); ++i) {
         const pb::Polyline2DPoint& pointMessage = message.points(i);
-        polyline.points.push_back({ pointMessage.x(), pointMessage.y() });
+        pts.push_back({ pointMessage.x(), pointMessage.y() });
     }
+    polyline.setPoints(pts);
     polyline.lineWeight = message.line_weight() > 0.0f ? message.line_weight() : 0.25f;
     polyline.lineWeightMode = ReadLineWeightMode(message.line_weight_mode());
     polyline.colorABGR = message.color_abgr();
-    return polyline.points.size() >= 2;
+    return polyline.points.count() >= 2;
 }
 
 bool DecodePolygon2D(const std::vector<uint8_t>& payload, Cad2DPolygonRecordCPU& polygon) {
@@ -567,7 +572,7 @@ bool DecodeText2D(const std::vector<uint8_t>& payload, Cad2DTextRecordCPU& text)
     text.justification = ReadTextJustification(message.justification());
     text.xOffsetCU = message.x_offset_cu();
     text.yOffsetCU = message.y_offset_cu();
-    text.text = message.text();
+    text.setText(message.text());
     return !text.text.empty();
 }
 
@@ -744,19 +749,19 @@ bool DeserializeLogicalObject(ObjectType objectType, const std::vector<uint8_t>&
 
     switch (objectType) {
     case ObjectType::Folder: {
-        FOLDER* folder = new (memoryGroupNo) FOLDER();
+        FOLDER* folder = new (memoryGroupNo, ArenaPageType::Logical) FOLDER();
         ok = DecodeFolder(payload, *folder);
         object = folder;
         break;
     }
     case ObjectType::Page2D: {
-        PAGE2D* page = new (memoryGroupNo) PAGE2D();
+        PAGE2D* page = new (memoryGroupNo, ArenaPageType::Logical) PAGE2D();
         ok = DecodePage2D(payload, *page);
         object = page;
         break;
     }
     case ObjectType::Scene3D: {
-        SCENE3D* scene = new (memoryGroupNo) SCENE3D();
+        SCENE3D* scene = new (memoryGroupNo, ArenaPageType::Logical) SCENE3D();
         ok = DecodeScene3D(payload, *scene);
         object = scene;
         break;
@@ -780,91 +785,91 @@ bool DeserializeGeometryObject(ObjectType objectType, const std::vector<uint8_t>
 
     switch (objectType) {
     case ObjectType::Pyramid: {
-        PYRAMID* shape = new (memoryGroupNo) PYRAMID();
+        PYRAMID* shape = new (memoryGroupNo, ArenaPageType::World3D) PYRAMID();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Cuboid: {
-        CUBOID* shape = new (memoryGroupNo) CUBOID();
+        CUBOID* shape = new (memoryGroupNo, ArenaPageType::World3D) CUBOID();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Cone: {
-        CONE* shape = new (memoryGroupNo) CONE();
+        CONE* shape = new (memoryGroupNo, ArenaPageType::World3D) CONE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Cylinder: {
-        CYLINDER* shape = new (memoryGroupNo) CYLINDER();
+        CYLINDER* shape = new (memoryGroupNo, ArenaPageType::World3D) CYLINDER();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Parallelepiped: {
-        PARALLELEPIPED* shape = new (memoryGroupNo) PARALLELEPIPED();
+        PARALLELEPIPED* shape = new (memoryGroupNo, ArenaPageType::World3D) PARALLELEPIPED();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Sphere: {
-        SPHERE* shape = new (memoryGroupNo) SPHERE();
+        SPHERE* shape = new (memoryGroupNo, ArenaPageType::World3D) SPHERE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::FrustumOfPyramid: {
-        FRUSTUM_OF_PYRAMID* shape = new (memoryGroupNo) FRUSTUM_OF_PYRAMID();
+        FRUSTUM_OF_PYRAMID* shape = new (memoryGroupNo, ArenaPageType::World3D) FRUSTUM_OF_PYRAMID();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::FrustumOfCone: {
-        FRUSTUM_OF_CONE* shape = new (memoryGroupNo) FRUSTUM_OF_CONE();
+        FRUSTUM_OF_CONE* shape = new (memoryGroupNo, ArenaPageType::World3D) FRUSTUM_OF_CONE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Pipe: {
-        PIPE* shape = new (memoryGroupNo) PIPE();
+        PIPE* shape = new (memoryGroupNo, ArenaPageType::World3D) PIPE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Torus: {
-        TORUS* shape = new (memoryGroupNo) TORUS();
+        TORUS* shape = new (memoryGroupNo, ArenaPageType::World3D) TORUS();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Ellipsoid: {
-        ELLIPSOID* shape = new (memoryGroupNo) ELLIPSOID();
+        ELLIPSOID* shape = new (memoryGroupNo, ArenaPageType::World3D) ELLIPSOID();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Elbow: {
-        ELBOW* shape = new (memoryGroupNo) ELBOW();
+        ELBOW* shape = new (memoryGroupNo, ArenaPageType::World3D) ELBOW();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Tee: {
-        TEE* shape = new (memoryGroupNo) TEE();
+        TEE* shape = new (memoryGroupNo, ArenaPageType::World3D) TEE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::Flange: {
-        FLANGE* shape = new (memoryGroupNo) FLANGE();
+        FLANGE* shape = new (memoryGroupNo, ArenaPageType::World3D) FLANGE();
         ok = shape->decode(payload);
         object = shape;
         break;
     }
     case ObjectType::LineMember: {
-        LINE_MEMBER* shape = new (memoryGroupNo) LINE_MEMBER();
+        LINE_MEMBER* shape = new (memoryGroupNo, ArenaPageType::World3D) LINE_MEMBER();
         ok = shape->decode(payload);
         object = shape;
         break;
@@ -1410,6 +1415,14 @@ void AppendLogicalObjectToTab(DATASETTAB& tab, ObjectType objectType, META_DATA*
 
     {
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+#ifdef _DEBUG
+        if (!tab.storageLogicalObjects.empty() &&
+            tab.storageLogicalObjects.back().memoryId >= object->memoryID) {
+            std::cout << "[logical][warn] storageLogicalObjects out of memoryId order: appending "
+                      << object->memoryID << " after " << tab.storageLogicalObjects.back().memoryId
+                      << " - binary-search lookups are now invalid." << std::endl;
+        }
+#endif
         tab.storageLogicalObjects.push_back({ objectType, object->memoryID, object });
         if (objectType == ObjectType::Scene3D) {
             if (tab.defaultScene3DMemoryId == 0) {
@@ -1423,128 +1436,6 @@ void AppendLogicalObjectToTab(DATASETTAB& tab, ObjectType objectType, META_DATA*
     }
 
     tab.allIDsInThisTab.push_back(object->memoryID);
-}
-
-/* Insert-or-update one 2D record by objectId, through the tab's persistent index. Each of the
-nine Append*2DToTab functions below used to run a std::find_if over the whole record vector PLUS a
-std::find over allIDsInThisTab, once per record - two linear scans per row, which is what made
-loading an N-record drawing O(N^2). Both are one hash lookup now.
-
-A type mismatch on the found entry means two record types share an objectId, which only a corrupt
-file can produce. Appending is exactly what the old find_if did with that case - it searched one
-vector, so it never saw the other type's record - so the pathological path behaves as it always did.
-
-The id also joins allIDsInThisTab HERE, inside cpuRecordsMutex. It used to be pushed outside the
-lock while the copy thread pushed to that same vector under it, which is a genuine race during a
-load: the loader enqueues every record it appends. */
-/* Time the load path spent BLOCKED on cpuRecordsMutex, not doing its own work. The loader enqueues
-every record it appends, so the copy thread is rebuilding the very tab being loaded while the load
-runs - and each of those rebuilds holds the mutex for hundreds of milliseconds at 300k records.
-Wall-clock time for the append phase therefore measures the whole-page rebuild (step 2c's problem),
-and only wall-clock MINUS this leaves 2b's own cost visible. Reset per load; the nine
-Append*2DToTab functions have no caller but the loader, so nothing else contributes. */
-static std::atomic<uint64_t> gLoaderLockWaitMicros{ 0 };
-
-template <class Record>
-static void UpsertCad2DRecord(DATASETTAB& tab, std::vector<Record>& records, const Record& incoming) {
-    const auto waitStart = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(tab.cad2d->cpuRecordsMutex);
-    gLoaderLockWaitMicros.fetch_add(static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - waitStart).count()), std::memory_order_relaxed);
-    auto found = tab.cad2d->recordIndex.find(incoming.memoryID);
-    if (found != tab.cad2d->recordIndex.end() &&
-        VishwakarmaStorage::ToNumber(found->second.type) == incoming.dataType &&
-        found->second.index < records.size()) {
-        records[found->second.index] = incoming;
-        return;
-    }
-    records.push_back(incoming);
-    Cad2DIndexAppendedRecord(*tab.cad2d, records);
-    tab.allIDsInThisTab.push_back(incoming.memoryID);
-}
-
-void AppendLine2DToTab(DATASETTAB& tab, Cad2DLineRecordCPU line) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    // No `if (memoryID == 0) assign` in any of the nine Append*2DToTab functions any more:
-    // META_DATA's constructor issues the id, so a record arrives with one whatever the caller did.
-    if (line.schemaVersion == 0) {
-        line.schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->lineRecords, line);
-    EnqueueCad2DLine(tab.tabID, line.memoryIDContainer, line);
-}
-
-void AppendPolyline2DToTab(DATASETTAB& tab, Cad2DPolylineRecordCPU polyline) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (polyline.schemaVersion == 0) {
-        polyline.schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->polylineRecords, polyline);
-    EnqueueCad2DPolyline(tab.tabID, polyline.memoryIDContainer, polyline);
-}
-
-void AppendPolygon2DToTab(DATASETTAB& tab, Cad2DPolygonRecordCPU polygon) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    polygon.lineSegmentCount = ClampedPolygonLineSegmentCount(polygon.lineSegmentCount);
-    if (polygon.schemaVersion == 0) {
-        polygon.schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->polygonRecords, polygon);
-    EnqueueCad2DPolygon(tab.tabID, polygon.memoryIDContainer, polygon);
-}
-
-void AppendCircle2DToTab(DATASETTAB& tab, Cad2DCircleRecordCPU circle) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (circle.schemaVersion == 0) {
-        circle.schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->circleRecords, circle);
-    EnqueueCad2DCircle(tab.tabID, circle.memoryIDContainer, circle);
-}
-
-void AppendEllipse2DToTab(DATASETTAB& tab, Cad2DEllipseRecordCPU ellipse) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (ellipse.schemaVersion == 0) {
-        ellipse.schemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->ellipseRecords, ellipse);
-    EnqueueCad2DEllipse(tab.tabID, ellipse.memoryIDContainer, ellipse);
-}
-
-void AppendArc2DToTab(DATASETTAB& tab, Cad2DArcRecordCPU arc) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (arc.schemaVersion == 0) {
-        arc.schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->arcRecords, arc);
-    EnqueueCad2DArc(tab.tabID, arc.memoryIDContainer, arc);
-}
-
-void AppendText2DToTab(DATASETTAB& tab, Cad2DTextRecordCPU text) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (text.schemaVersion == 0) {
-        text.schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->textRecords, text);
-    EnqueueCad2DText(tab.tabID, text.memoryIDContainer, std::move(text));
-}
-
-// Virtual asset containers: stored in the tab's record vectors only; nothing reaches the GPU.
-void AppendAsset2DDefinitionToTab(DATASETTAB& tab, Cad2DAssetDefinitionRecordCPU definition) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (definition.schemaVersion == 0) {
-        definition.schemaVersion = VishwakarmaStorage::kAsset2DDefinitionSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->assetDefinitionRecords, definition);
-}
-
-void AppendAsset2DInsertToTab(DATASETTAB& tab, Cad2DAssetInsertRecordCPU insert) {
-    if (!tab.cad2d) tab.cad2d = std::make_unique<TabCad2DStorage>();
-    if (insert.schemaVersion == 0) {
-        insert.schemaVersion = VishwakarmaStorage::kAsset2DInsertSchemaVersion;
-    }
-    UpsertCad2DRecord(tab, tab.cad2d->assetInsertRecords, insert);
 }
 
 struct ObjectStoreRow {
@@ -1565,11 +1456,6 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
     if (!tab.storageObjectsMutex) tab.storageObjectsMutex = std::make_unique<std::mutex>();
 
     std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-    TabCad2DStorage* cad2d = tab.cad2d.get();
-    std::unique_lock<std::mutex> cad2DLock;
-    if (cad2d) {
-        cad2DLock = std::unique_lock<std::mutex>(cad2d->cpuRecordsMutex);
-    }
 
     /* An id outside the valid band is SILENTLY DROPPED to 0, so the assignment sweep below mints a
     fresh in-band one for it. This enforces the range at the only point that issues ids; it is not
@@ -1592,20 +1478,8 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
     for (StoredGeometryObject3D& entry : tab.storageObjects3D) {
         if (entry.object) dropIfOutOfBand(entry.object->persistedId);
     }
-    if (cad2d) {
-        for (Cad2DLineRecordCPU& r : cad2d->lineRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DPolylineRecordCPU& r : cad2d->polylineRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DPolygonRecordCPU& r : cad2d->polygonRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DCircleRecordCPU& r : cad2d->circleRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DEllipseRecordCPU& r : cad2d->ellipseRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DArcRecordCPU& r : cad2d->arcRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DTextRecordCPU& r : cad2d->textRecords) dropIfOutOfBand(r.persistedId);
-        for (Cad2DAssetDefinitionRecordCPU& r : cad2d->assetDefinitionRecords) {
-            dropIfOutOfBand(r.persistedId);
-        }
-        for (Cad2DAssetInsertRecordCPU& r : cad2d->assetInsertRecords) {
-            dropIfOutOfBand(r.persistedId);
-        }
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (entry.object) dropIfOutOfBand(entry.object->persistedId);
     }
 
     uint64_t maxExistingId = 0;
@@ -1619,51 +1493,9 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
             maxExistingId = entry.object->persistedId;
         }
     }
-    if (cad2d) {
-        for (const Cad2DLineRecordCPU& line : cad2d->lineRecords) {
-            if (line.persistedId > maxExistingId) {
-                maxExistingId = line.persistedId;
-            }
-        }
-        for (const Cad2DPolylineRecordCPU& polyline : cad2d->polylineRecords) {
-            if (polyline.persistedId > maxExistingId) {
-                maxExistingId = polyline.persistedId;
-            }
-        }
-        for (const Cad2DPolygonRecordCPU& polygon : cad2d->polygonRecords) {
-            if (polygon.persistedId > maxExistingId) {
-                maxExistingId = polygon.persistedId;
-            }
-        }
-        for (const Cad2DCircleRecordCPU& circle : cad2d->circleRecords) {
-            if (circle.persistedId > maxExistingId) {
-                maxExistingId = circle.persistedId;
-            }
-        }
-        for (const Cad2DEllipseRecordCPU& ellipse : cad2d->ellipseRecords) {
-            if (ellipse.persistedId > maxExistingId) {
-                maxExistingId = ellipse.persistedId;
-            }
-        }
-        for (const Cad2DArcRecordCPU& arc : cad2d->arcRecords) {
-            if (arc.persistedId > maxExistingId) {
-                maxExistingId = arc.persistedId;
-            }
-        }
-        for (const Cad2DTextRecordCPU& text : cad2d->textRecords) {
-            if (text.persistedId > maxExistingId) {
-                maxExistingId = text.persistedId;
-            }
-        }
-        for (const Cad2DAssetDefinitionRecordCPU& definition : cad2d->assetDefinitionRecords) {
-            if (definition.persistedId > maxExistingId) {
-                maxExistingId = definition.persistedId;
-            }
-        }
-        for (const Cad2DAssetInsertRecordCPU& insert : cad2d->assetInsertRecords) {
-            if (insert.persistedId > maxExistingId) {
-                maxExistingId = insert.persistedId;
-            }
+    for (const StoredObject2D& entry : tab.storageObjects2D) {
+        if (entry.object && entry.object->persistedId > maxExistingId) {
+            maxExistingId = entry.object->persistedId;
         }
     }
 
@@ -1677,152 +1509,51 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         assignNextId = VishwakarmaStorage::kFirstAssignableObjectId;
     }
 
+    auto assignPersistedId = [&](META_DATA* obj, ObjectType type) -> bool {
+        if (obj->persistedId == 0) {
+            if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
+                SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
+                return false;
+            }
+            obj->persistedId = assignNextId++;
+        }
+        if (obj->schemaVersion == 0) {
+            obj->schemaVersion = DefaultSchemaVersionForObjectType(type);
+        }
+        return true;
+    };
+
     for (StoredLogicalObject& entry : tab.storageLogicalObjects) {
         if (!entry.object) continue;
-
-        if (entry.object->persistedId == 0) {
-            if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                return false;
-            }
-            entry.object->persistedId = assignNextId++;
-        }
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
     }
-
     for (StoredGeometryObject3D& entry : tab.storageObjects3D) {
         if (!entry.object) continue;
-
-        if (entry.object->persistedId == 0) {
-            if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                return false;
-            }
-            entry.object->persistedId = assignNextId++;
-        }
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
     }
 
-    if (cad2d) {
-        // Definitions and inserts get their ids before the geometry records, so a member row's
-        // parent (its insert / definition) always carries a lower object_id in a fresh save.
-        for (Cad2DAssetDefinitionRecordCPU& definition : cad2d->assetDefinitionRecords) {
-            if (definition.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                definition.persistedId = assignNextId++;
-            }
-            if (definition.schemaVersion == 0) {
-                definition.schemaVersion = VishwakarmaStorage::kAsset2DDefinitionSchemaVersion;
-            }
+    // Asset definitions and inserts get their ids before 2D geometry records, so a member row's
+    // parent (its insert / definition) always carries a lower object_id in a fresh save.
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || entry.objectType != ObjectType::Asset2DDefinition) continue;
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
+    }
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || entry.objectType != ObjectType::Asset2DInsert) continue;
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
+    }
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || !VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
+        if (entry.objectType == ObjectType::Polygon2D) {
+            auto* polygon = static_cast<Cad2DPolygonRecordCPU*>(entry.object);
+            polygon->lineSegmentCount = ClampedPolygonLineSegmentCount(polygon->lineSegmentCount);
         }
-        for (Cad2DAssetInsertRecordCPU& insert : cad2d->assetInsertRecords) {
-            if (insert.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                insert.persistedId = assignNextId++;
-            }
-            if (insert.schemaVersion == 0) {
-                insert.schemaVersion = VishwakarmaStorage::kAsset2DInsertSchemaVersion;
-            }
-        }
-        for (Cad2DLineRecordCPU& line : cad2d->lineRecords) {
-            // A memory id is guaranteed by META_DATA's constructor; only the PERSISTED id has
-            // to be filled in here, and the same is now true of all nine record types below.
-            if (line.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                line.persistedId = assignNextId++;
-            }
-            if (line.schemaVersion == 0) {
-                line.schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
-            }
-        }
-        for (Cad2DPolylineRecordCPU& polyline : cad2d->polylineRecords) {
-            if (polyline.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                polyline.persistedId = assignNextId++;
-            }
-            if (polyline.schemaVersion == 0) {
-                polyline.schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
-            }
-        }
-        for (Cad2DPolygonRecordCPU& polygon : cad2d->polygonRecords) {
-            polygon.lineSegmentCount = ClampedPolygonLineSegmentCount(polygon.lineSegmentCount);
-            if (polygon.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                polygon.persistedId = assignNextId++;
-            }
-            if (polygon.schemaVersion == 0) {
-                polygon.schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
-            }
-        }
-        for (Cad2DCircleRecordCPU& circle : cad2d->circleRecords) {
-            if (circle.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                circle.persistedId = assignNextId++;
-            }
-            if (circle.schemaVersion == 0) {
-                circle.schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
-            }
-        }
-        for (Cad2DEllipseRecordCPU& ellipse : cad2d->ellipseRecords) {
-            if (ellipse.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                ellipse.persistedId = assignNextId++;
-            }
-            if (ellipse.schemaVersion == 0) {
-                ellipse.schemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
-            }
-        }
-        for (Cad2DArcRecordCPU& arc : cad2d->arcRecords) {
-            if (arc.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                arc.persistedId = assignNextId++;
-            }
-            if (arc.schemaVersion == 0) {
-                arc.schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
-            }
-        }
-        for (Cad2DTextRecordCPU& text : cad2d->textRecords) {
-            if (text.persistedId == 0) {
-                if (assignNextId > VishwakarmaStorage::kMaxLocalObjectId) {
-                    SetError(errorMessage, "object_id counter exceeded the usable persisted ID range (2^48).");
-                    return false;
-                }
-                text.persistedId = assignNextId++;
-            }
-            if (text.schemaVersion == 0) {
-                text.schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
-            }
-        }
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
     }
 
     std::unordered_map<uint64_t, uint64_t> memoryIdToPersistedId;
     memoryIdToPersistedId.reserve(tab.storageLogicalObjects.size() + tab.storageObjects3D.size() +
-        (cad2d ? cad2d->lineRecords.size() + cad2d->polylineRecords.size() +
-            cad2d->polygonRecords.size() + cad2d->circleRecords.size() +
-            cad2d->ellipseRecords.size() + cad2d->arcRecords.size() +
-            cad2d->textRecords.size() : 0));
+        tab.storageObjects2D.size());
 
     for (const StoredLogicalObject& entry : tab.storageLogicalObjects) {
         if (entry.object && entry.object->persistedId != 0) {
@@ -1834,51 +1565,9 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
             memoryIdToPersistedId[entry.object->memoryID] = entry.object->persistedId;
         }
     }
-    if (cad2d) {
-        for (const Cad2DLineRecordCPU& line : cad2d->lineRecords) {
-            if (line.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[line.memoryID] = line.persistedId;
-            }
-        }
-        for (const Cad2DPolylineRecordCPU& polyline : cad2d->polylineRecords) {
-            if (polyline.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[polyline.memoryID] = polyline.persistedId;
-            }
-        }
-        for (const Cad2DPolygonRecordCPU& polygon : cad2d->polygonRecords) {
-            if (polygon.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[polygon.memoryID] = polygon.persistedId;
-            }
-        }
-        for (const Cad2DCircleRecordCPU& circle : cad2d->circleRecords) {
-            if (circle.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[circle.memoryID] = circle.persistedId;
-            }
-        }
-        for (const Cad2DEllipseRecordCPU& ellipse : cad2d->ellipseRecords) {
-            if (ellipse.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[ellipse.memoryID] = ellipse.persistedId;
-            }
-        }
-        for (const Cad2DArcRecordCPU& arc : cad2d->arcRecords) {
-            if (arc.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[arc.memoryID] = arc.persistedId;
-            }
-        }
-        for (const Cad2DTextRecordCPU& text : cad2d->textRecords) {
-            if (text.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[text.memoryID] = text.persistedId;
-            }
-        }
-        for (const Cad2DAssetDefinitionRecordCPU& definition : cad2d->assetDefinitionRecords) {
-            if (definition.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[definition.memoryID] = definition.persistedId;
-            }
-        }
-        for (const Cad2DAssetInsertRecordCPU& insert : cad2d->assetInsertRecords) {
-            if (insert.persistedId != 0) { // memoryID is never 0 on a META_DATA record.
-                memoryIdToPersistedId[insert.memoryID] = insert.persistedId;
-            }
+    for (const StoredObject2D& entry : tab.storageObjects2D) {
+        if (entry.object && entry.object->persistedId != 0) {
+            memoryIdToPersistedId[entry.object->memoryID] = entry.object->persistedId;
         }
     }
 
@@ -1886,7 +1575,7 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         if (!object) return uint64_t{ 0 };
 #ifdef _DEBUG
         /* The 2D half stores ONE parent id - generator if there is one, else container - and
-        rebuilds the split at load from the stored parent's type (resolveLineParentId below,
+        rebuilds the split at load from the stored parent's type (resolve2DParentId below,
         resolve2DGeometryParent in the loader). The 3D half does not do that collapse, because no
         3D type can generate anything yet: templates do not exist. The first one that does makes
         this lambda wrong and the link would vanish on save, which is the kind of defect that
@@ -1908,88 +1597,18 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         return object->persistedParentId;
     };
 
-    auto resolveLineParentId = [&](Cad2DLineRecordCPU& line) {
-        const uint64_t owner = line.memoryIDGenerator != 0 ? line.memoryIDGenerator : line.memoryIDContainer;
+    auto resolve2DParentId = [&](META_DATA* object) {
+        const uint64_t owner = object->memoryIDGenerator != 0
+            ? object->memoryIDGenerator
+            : object->memoryIDContainer;
         if (owner != 0) {
             auto parentIt = memoryIdToPersistedId.find(owner);
             if (parentIt != memoryIdToPersistedId.end()) {
-                line.persistedParentId = parentIt->second;
+                object->persistedParentId = parentIt->second;
                 return parentIt->second;
             }
         }
-        return line.persistedParentId;
-    };
-
-    auto resolvePolylineParentId = [&](Cad2DPolylineRecordCPU& polyline) {
-        const uint64_t owner = polyline.memoryIDGenerator != 0 ? polyline.memoryIDGenerator : polyline.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                polyline.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return polyline.persistedParentId;
-    };
-
-    auto resolvePolygonParentId = [&](Cad2DPolygonRecordCPU& polygon) {
-        const uint64_t owner = polygon.memoryIDGenerator != 0 ? polygon.memoryIDGenerator : polygon.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                polygon.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return polygon.persistedParentId;
-    };
-
-    auto resolveCircleParentId = [&](Cad2DCircleRecordCPU& circle) {
-        const uint64_t owner = circle.memoryIDGenerator != 0 ? circle.memoryIDGenerator : circle.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                circle.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return circle.persistedParentId;
-    };
-
-    auto resolveEllipseParentId = [&](Cad2DEllipseRecordCPU& ellipse) {
-        const uint64_t owner = ellipse.memoryIDGenerator != 0 ? ellipse.memoryIDGenerator : ellipse.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                ellipse.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return ellipse.persistedParentId;
-    };
-
-    auto resolveArcParentId = [&](Cad2DArcRecordCPU& arc) {
-        const uint64_t owner = arc.memoryIDGenerator != 0 ? arc.memoryIDGenerator : arc.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                arc.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return arc.persistedParentId;
-    };
-
-    auto resolveTextParentId = [&](Cad2DTextRecordCPU& text) {
-        const uint64_t owner = text.memoryIDGenerator != 0 ? text.memoryIDGenerator : text.memoryIDContainer;
-        if (owner != 0) {
-            auto parentIt = memoryIdToPersistedId.find(owner);
-            if (parentIt != memoryIdToPersistedId.end()) {
-                text.persistedParentId = parentIt->second;
-                return parentIt->second;
-            }
-        }
-        return text.persistedParentId;
+        return object->persistedParentId;
     };
 
     for (StoredLogicalObject& entry : tab.storageLogicalObjects) {
@@ -2010,182 +1629,120 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         rows.push_back(std::move(row));
     }
 
-    if (cad2d) {
-        // Asset containers first: SQLite checks the parent_id foreign key per statement, so a
-        // definition / insert row must exist before the geometry rows that reference it.
-        for (Cad2DAssetDefinitionRecordCPU& definition : cad2d->assetDefinitionRecords) {
-            std::vector<uint8_t> payload;
-            if (!EncodeAsset2DDefinition(definition, payload, errorMessage)) return false;
+    // Asset containers first: SQLite checks the parent_id foreign key per statement, so a
+    // definition / insert row must exist before the geometry rows that reference it.
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || entry.objectType != ObjectType::Asset2DDefinition) continue;
+        const auto& definition = *static_cast<const Cad2DAssetDefinitionRecordCPU*>(entry.object);
+        std::vector<uint8_t> payload;
+        if (!EncodeAsset2DDefinition(definition, payload, errorMessage)) return false;
 
-            ObjectStoreRow row;
-            row.objectId = definition.persistedId;
-            row.parentId = 0; // Definitions are tab-level; no page owns them.
-            row.objectType = ObjectType::Asset2DDefinition;
-            row.schemaVersion = definition.schemaVersion != 0
-                ? definition.schemaVersion
-                : VishwakarmaStorage::kAsset2DDefinitionSchemaVersion;
-            row.lifecycleState = definition.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
-        }
+        ObjectStoreRow row;
+        row.objectId = definition.persistedId;
+        row.parentId = 0; // Definitions are tab-level; no page owns them.
+        row.objectType = ObjectType::Asset2DDefinition;
+        row.schemaVersion = definition.schemaVersion != 0
+            ? definition.schemaVersion
+            : VishwakarmaStorage::kAsset2DDefinitionSchemaVersion;
+        row.lifecycleState = LifecycleForObject(definition);
+        row.payload = std::move(payload);
+        rows.push_back(std::move(row));
+    }
 
-        for (Cad2DAssetInsertRecordCPU& insert : cad2d->assetInsertRecords) {
-            uint64_t definitionPersistedId = 0;
-            if (insert.definitionObjectId != 0) {
-                auto definitionIt = memoryIdToPersistedId.find(insert.definitionObjectId);
-                if (definitionIt != memoryIdToPersistedId.end()) {
-                    definitionPersistedId = definitionIt->second;
-                }
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || entry.objectType != ObjectType::Asset2DInsert) continue;
+        auto& insert = *static_cast<Cad2DAssetInsertRecordCPU*>(entry.object);
+        uint64_t definitionPersistedId = 0;
+        if (insert.definitionObjectId != 0) {
+            auto definitionIt = memoryIdToPersistedId.find(insert.definitionObjectId);
+            if (definitionIt != memoryIdToPersistedId.end()) {
+                definitionPersistedId = definitionIt->second;
             }
-            if (definitionPersistedId == 0) continue; // Orphan insert; nothing to re-instantiate.
+        }
+        if (definitionPersistedId == 0) continue; // Orphan insert; nothing to re-instantiate.
 
-            std::vector<uint8_t> payload;
-            if (!EncodeAsset2DInsert(insert, definitionPersistedId, payload, errorMessage)) return false;
+        std::vector<uint8_t> payload;
+        if (!EncodeAsset2DInsert(insert, definitionPersistedId, payload, errorMessage)) return false;
 
-            ObjectStoreRow row;
-            row.objectId = insert.persistedId;
-            if (insert.memoryIDContainer != 0) {
-                auto containerIt = memoryIdToPersistedId.find(insert.memoryIDContainer);
-                if (containerIt != memoryIdToPersistedId.end()) {
-                    insert.persistedParentId = containerIt->second;
-                }
+        ObjectStoreRow row;
+        row.objectId = insert.persistedId;
+        if (insert.memoryIDContainer != 0) {
+            auto containerIt = memoryIdToPersistedId.find(insert.memoryIDContainer);
+            if (containerIt != memoryIdToPersistedId.end()) {
+                insert.persistedParentId = containerIt->second;
             }
-            row.parentId = insert.persistedParentId;
-            row.objectType = ObjectType::Asset2DInsert;
-            row.schemaVersion = insert.schemaVersion != 0
-                ? insert.schemaVersion
-                : VishwakarmaStorage::kAsset2DInsertSchemaVersion;
-            row.lifecycleState = insert.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
         }
+        row.parentId = insert.persistedParentId;
+        row.objectType = ObjectType::Asset2DInsert;
+        row.schemaVersion = insert.schemaVersion != 0
+            ? insert.schemaVersion
+            : VishwakarmaStorage::kAsset2DInsertSchemaVersion;
+        row.lifecycleState = LifecycleForObject(insert);
+        row.payload = std::move(payload);
+        rows.push_back(std::move(row));
+    }
 
-        for (Cad2DLineRecordCPU& line : cad2d->lineRecords) {
-            // No `memoryID == 0` skip: a META_DATA record always has one, so there is no such
-            // thing as an unassigned line record to step over.
-            std::vector<uint8_t> payload;
-            if (!EncodeLine2D(line, payload, errorMessage)) return false;
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (!entry.object || !VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
 
-            ObjectStoreRow row;
-            row.objectId = line.persistedId;
-            row.parentId = resolveLineParentId(line);
-            row.objectType = ObjectType::Line2D;
-            row.schemaVersion = line.schemaVersion != 0
-                ? line.schemaVersion
-                : VishwakarmaStorage::kGeometry2DLineSchemaVersion;
-            row.lifecycleState = line.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+        std::vector<uint8_t> payload;
+        bool encoded = false;
+        switch (entry.objectType) {
+        case ObjectType::Line2D:
+            encoded = EncodeLine2D(*static_cast<const Cad2DLineRecordCPU*>(entry.object), payload, errorMessage);
+            break;
+        case ObjectType::Polyline2D: {
+            const auto& polyline = *static_cast<const Cad2DPolylineRecordCPU*>(entry.object);
+            if (polyline.points.count() < 2) continue;
+            encoded = EncodePolyline2D(polyline, payload, errorMessage);
+            break;
         }
-
-        for (Cad2DPolylineRecordCPU& polyline : cad2d->polylineRecords) {
-            if (polyline.points.size() < 2) continue;
-
-            std::vector<uint8_t> payload;
-            if (!EncodePolyline2D(polyline, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = polyline.persistedId;
-            row.parentId = resolvePolylineParentId(polyline);
-            row.objectType = ObjectType::Polyline2D;
-            row.schemaVersion = polyline.schemaVersion != 0
-                ? polyline.schemaVersion
-                : VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
-            row.lifecycleState = polyline.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
-        }
-
-        for (Cad2DPolygonRecordCPU& polygon : cad2d->polygonRecords) {
+        case ObjectType::Polygon2D: {
+            auto& polygon = *static_cast<Cad2DPolygonRecordCPU*>(entry.object);
             if (polygon.radius <= 0.0) continue;
             polygon.lineSegmentCount = ClampedPolygonLineSegmentCount(polygon.lineSegmentCount);
-
-            std::vector<uint8_t> payload;
-            if (!EncodePolygon2D(polygon, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = polygon.persistedId;
-            row.parentId = resolvePolygonParentId(polygon);
-            row.objectType = ObjectType::Polygon2D;
-            row.schemaVersion = polygon.schemaVersion != 0
-                ? polygon.schemaVersion
-                : VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
-            row.lifecycleState = polygon.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+            encoded = EncodePolygon2D(polygon, payload, errorMessage);
+            break;
         }
-
-        for (Cad2DCircleRecordCPU& circle : cad2d->circleRecords) {
+        case ObjectType::Circle2D: {
+            const auto& circle = *static_cast<const Cad2DCircleRecordCPU*>(entry.object);
             if (circle.radius <= 0.0) continue;
-
-            std::vector<uint8_t> payload;
-            if (!EncodeCircle2D(circle, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = circle.persistedId;
-            row.parentId = resolveCircleParentId(circle);
-            row.objectType = ObjectType::Circle2D;
-            row.schemaVersion = circle.schemaVersion != 0
-                ? circle.schemaVersion
-                : VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
-            row.lifecycleState = circle.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+            encoded = EncodeCircle2D(circle, payload, errorMessage);
+            break;
         }
-
-        for (Cad2DEllipseRecordCPU& ellipse : cad2d->ellipseRecords) {
+        case ObjectType::Ellipse2D: {
+            const auto& ellipse = *static_cast<const Cad2DEllipseRecordCPU*>(entry.object);
             if (ellipse.radiusX <= 0.0 || ellipse.radiusY <= 0.0) continue;
-
-            std::vector<uint8_t> payload;
-            if (!EncodeEllipse2D(ellipse, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = ellipse.persistedId;
-            row.parentId = resolveEllipseParentId(ellipse);
-            row.objectType = ObjectType::Ellipse2D;
-            row.schemaVersion = ellipse.schemaVersion != 0
-                ? ellipse.schemaVersion
-                : VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
-            row.lifecycleState = ellipse.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+            encoded = EncodeEllipse2D(ellipse, payload, errorMessage);
+            break;
         }
-
-        for (Cad2DArcRecordCPU& arc : cad2d->arcRecords) {
+        case ObjectType::Arc2D: {
+            const auto& arc = *static_cast<const Cad2DArcRecordCPU*>(entry.object);
             if (arc.radiusX <= 0.0 || arc.radiusY <= 0.0) continue;
-
-            std::vector<uint8_t> payload;
-            if (!EncodeArc2D(arc, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = arc.persistedId;
-            row.parentId = resolveArcParentId(arc);
-            row.objectType = ObjectType::Arc2D;
-            row.schemaVersion = arc.schemaVersion != 0
-                ? arc.schemaVersion
-                : VishwakarmaStorage::kGeometry2DArcSchemaVersion;
-            row.lifecycleState = arc.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+            encoded = EncodeArc2D(arc, payload, errorMessage);
+            break;
         }
-
-        for (Cad2DTextRecordCPU& text : cad2d->textRecords) {
+        case ObjectType::Text2D: {
+            const auto& text = *static_cast<const Cad2DTextRecordCPU*>(entry.object);
             if (text.text.empty()) continue;
-
-            std::vector<uint8_t> payload;
-            if (!EncodeText2D(text, payload, errorMessage)) return false;
-
-            ObjectStoreRow row;
-            row.objectId = text.persistedId;
-            row.parentId = resolveTextParentId(text);
-            row.objectType = ObjectType::Text2D;
-            row.schemaVersion = text.schemaVersion != 0
-                ? text.schemaVersion
-                : VishwakarmaStorage::kGeometry2DTextSchemaVersion;
-            row.lifecycleState = text.isDeleted ? LifecycleState::SoftDeleted : LifecycleState::Live;
-            row.payload = std::move(payload);
-            rows.push_back(std::move(row));
+            encoded = EncodeText2D(text, payload, errorMessage);
+            break;
         }
+        default:
+            continue;
+        }
+        if (!encoded) return false;
+
+        ObjectStoreRow row;
+        row.objectId = entry.object->persistedId;
+        row.parentId = resolve2DParentId(entry.object);
+        row.objectType = entry.objectType;
+        row.schemaVersion = entry.object->schemaVersion != 0
+            ? entry.object->schemaVersion
+            : DefaultSchemaVersionForObjectType(entry.objectType);
+        row.lifecycleState = LifecycleForObject(*entry.object);
+        row.payload = std::move(payload);
+        rows.push_back(std::move(row));
     }
 
     for (StoredGeometryObject3D& entry : tab.storageObjects3D) {
@@ -2332,74 +1889,72 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
         tab.storageLogicalObjects.clear();
         tab.storageObjects3D.clear();
+        tab.storageObjects2D.clear();
+        tab.assetDefinitions2D.clear();
+        tab.textObjects2D.clear();
         tab.expandedDataTreeNodeIds.clear();
         CloseAllInternalSubTabsLocked(tab);
         tab.defaultScene3DMemoryId = 0;
         tab.activeScene3DMemoryId = 0;
     }
     if (tab.cad2d) {
-        std::lock_guard<std::mutex> lock(tab.cad2d->cpuRecordsMutex);
-        tab.cad2d->lineRecords.clear();
-        tab.cad2d->polylineRecords.clear();
-        tab.cad2d->polygonRecords.clear();
-        tab.cad2d->circleRecords.clear();
-        tab.cad2d->ellipseRecords.clear();
-        tab.cad2d->arcRecords.clear();
-        tab.cad2d->textRecords.clear();
-        tab.cad2d->assetDefinitionRecords.clear();
-        tab.cad2d->assetInsertRecords.clear();
-        tab.cad2d->assetInsertMode.store(false, std::memory_order_release);
+        Cad2DCancelCreation(tab);
         tab.cad2d->assetInsertSelectedDefinitionId.store(0, std::memory_order_release);
         tab.cad2d->demoLineCounter.store(0, std::memory_order_release);
         tab.cad2d->demoTextQueued.store(false, std::memory_order_release);
-        tab.cad2d->lineCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->lineCreationHasPreviousPoint.store(false, std::memory_order_release);
-        tab.cad2d->polylineCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->polylineCreationObjectId = 0;
-        tab.cad2d->polylineCreationPoints.clear();
-        tab.cad2d->polygonCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->polygonCreationHasCenter.store(false, std::memory_order_release);
-        tab.cad2d->polygonCreationCenterXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->polygonCreationCenterYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->circleCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->circleCreationHasCenter.store(false, std::memory_order_release);
-        tab.cad2d->circleCreationCenterXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->circleCreationCenterYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->ellipseCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->ellipseCreationStep.store(0, std::memory_order_release);
-        tab.cad2d->ellipseCreationCenterXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->ellipseCreationCenterYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->ellipseCreationRadiusXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->arcCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->arcCreationStep.store(0, std::memory_order_release);
-        tab.cad2d->arcCreationCenterXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->arcCreationCenterYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->arcCreationStartXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->arcCreationStartYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->textCreationMode.store(false, std::memory_order_release);
-        tab.cad2d->textCreationHasAnchor.store(false, std::memory_order_release);
-        tab.cad2d->textCreationXCU.store(0.0, std::memory_order_release);
-        tab.cad2d->textCreationYCU.store(0.0, std::memory_order_release);
-        tab.cad2d->textCreationObjectId = 0;
-        tab.cad2d->textCreationDraft.clear();
+        {
+            std::lock_guard<std::mutex> lock(tab.cad2d->selection2DMutex);
+            tab.cad2d->selectedObjectIds.clear();
+        }
+        EnqueueCad2DClearTab(tab.tabID);
     }
     DataTreeView::ResetScroll(tab.dataTreeView);
     tab.allIDsInThisTab.clear();
 
+    // Fast-track bulk 2D loads by pre-committing World2D arena pages up front.
+    {
+        SQLiteStatement countStmt;
+        if (sqlite3_prepare_v2(database.db,
+            "SELECT COUNT(*) FROM object_store WHERE lifecycle_state = 0 AND object_type BETWEEN 13 AND 23;",
+            -1, &countStmt.stmt, nullptr) == SQLITE_OK &&
+            sqlite3_step(countStmt.stmt) == SQLITE_ROW) {
+            const uint64_t count2D = static_cast<uint64_t>(sqlite3_column_int64(countStmt.stmt, 0));
+            if (count2D > 0) {
+                cpu.PrecommitPages(tab.tabNo, ArenaPageType::World2D,
+                    count2D * sizeof(Cad2DLineRecordCPU));
+            }
+        }
+    }
+
     std::unordered_map<uint64_t, uint64_t> persistedIdToMemoryId;
 
-    // 2D geometry rows are buffered and appended after the scan (second phase below): an asset's
-    // member rows can carry lower object_ids than their owning Asset2DInsert row, so their parent
-    // linkage only resolves once every container row is loaded.
-    std::vector<Cad2DLineRecordCPU> pendingLines;
-    std::vector<Cad2DPolylineRecordCPU> pendingPolylines;
-    std::vector<Cad2DPolygonRecordCPU> pendingPolygons;
-    std::vector<Cad2DCircleRecordCPU> pendingCircles;
-    std::vector<Cad2DEllipseRecordCPU> pendingEllipses;
-    std::vector<Cad2DArcRecordCPU> pendingArcs;
-    std::vector<Cad2DTextRecordCPU> pendingTexts;
+    // 2D objects are allocated directly into ArenaPageType::World2D in row order and appended
+    // immediately to tab.storageObjects2D so memoryID stays strictly monotonic. Parent linkage
+    // and GPU batch upload run in Phase 2 once every container / Asset2DInsert row is loaded.
+    std::vector<StoredObject2D> pending2DGeometry;
     std::unordered_map<uint64_t, uint64_t> insertPageByMemoryId; // Asset2DInsert -> owning Page2D.
     std::unordered_set<uint64_t> definitionMemoryIds;            // Asset2DDefinition memory ids.
+
+    auto append2DObjectToTab = [&](ObjectType type, META_DATA* obj) {
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+#ifdef _DEBUG
+            if (!tab.storageObjects2D.empty() &&
+                tab.storageObjects2D.back().memoryId >= obj->memoryID) {
+                std::cout << "[2d][warn] storageObjects2D out of memoryId order during load: appending "
+                          << obj->memoryID << " after " << tab.storageObjects2D.back().memoryId
+                          << " - binary-search lookups are now invalid." << std::endl;
+            }
+#endif
+            tab.storageObjects2D.push_back({ type, obj->memoryID, obj });
+            if (type == ObjectType::Asset2DDefinition) {
+                tab.assetDefinitions2D.push_back(static_cast<Cad2DAssetDefinitionRecordCPU*>(obj));
+            } else if (type == ObjectType::Text2D) {
+                tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
+            }
+        }
+        tab.allIDsInThisTab.push_back(obj->memoryID);
+    };
 
     while ((rc = sqlite3_step(statement.stmt)) == SQLITE_ROW) {
         uint64_t objectId = static_cast<uint64_t>(sqlite3_column_int64(statement.stmt, 0));
@@ -2422,175 +1977,119 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
         }
 
         if (VishwakarmaStorage::IsGeometry2DObjectType(objectType)) {
-            if (objectType == ObjectType::Line2D) {
-                Cad2DLineRecordCPU line;
-                if (!DecodeLine2D(payload, line)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                line.memoryID = MemoryID::next();
-                line.persistedId = objectId;
-                line.persistedParentId = parentId;
-                line.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                line.isDeleted = false;
-                pendingLines.push_back(std::move(line));
+            META_DATA* obj2D = nullptr;
+            bool ok = false;
+            switch (objectType) {
+            case ObjectType::Line2D: {
+                auto* line = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
+                ok = DecodeLine2D(payload, *line);
+                obj2D = line;
+                break;
             }
-            else if (objectType == ObjectType::Polyline2D) {
-                Cad2DPolylineRecordCPU polyline;
-                if (!DecodePolyline2D(payload, polyline)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                polyline.memoryID = MemoryID::next();
-                polyline.persistedId = objectId;
-                polyline.persistedParentId = parentId;
-                polyline.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                polyline.isDeleted = false;
-                pendingPolylines.push_back(std::move(polyline));
+            case ObjectType::Polyline2D: {
+                auto* polyline = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+                ok = DecodePolyline2D(payload, *polyline);
+                obj2D = polyline;
+                break;
             }
-            else if (objectType == ObjectType::Polygon2D) {
-                Cad2DPolygonRecordCPU polygon;
-                if (!DecodePolygon2D(payload, polygon)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                polygon.memoryID = MemoryID::next();
-                polygon.persistedId = objectId;
-                polygon.persistedParentId = parentId;
-                polygon.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                polygon.isDeleted = false;
-                pendingPolygons.push_back(polygon);
+            case ObjectType::Polygon2D: {
+                auto* polygon = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
+                ok = DecodePolygon2D(payload, *polygon);
+                obj2D = polygon;
+                break;
             }
-            else if (objectType == ObjectType::Circle2D) {
-                Cad2DCircleRecordCPU circle;
-                if (!DecodeCircle2D(payload, circle)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                circle.memoryID = MemoryID::next();
-                circle.persistedId = objectId;
-                circle.persistedParentId = parentId;
-                circle.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                circle.isDeleted = false;
-                pendingCircles.push_back(circle);
+            case ObjectType::Circle2D: {
+                auto* circle = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
+                ok = DecodeCircle2D(payload, *circle);
+                obj2D = circle;
+                break;
             }
-            else if (objectType == ObjectType::Ellipse2D) {
-                Cad2DEllipseRecordCPU ellipse;
-                if (!DecodeEllipse2D(payload, ellipse)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                ellipse.memoryID = MemoryID::next();
-                ellipse.persistedId = objectId;
-                ellipse.persistedParentId = parentId;
-                ellipse.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                ellipse.isDeleted = false;
-                pendingEllipses.push_back(ellipse);
+            case ObjectType::Ellipse2D: {
+                auto* ellipse = new (tab.tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();
+                ok = DecodeEllipse2D(payload, *ellipse);
+                obj2D = ellipse;
+                break;
             }
-            else if (objectType == ObjectType::Arc2D) {
-                Cad2DArcRecordCPU arc;
-                if (!DecodeArc2D(payload, arc)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                arc.memoryID = MemoryID::next();
-                arc.persistedId = objectId;
-                arc.persistedParentId = parentId;
-                arc.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                arc.isDeleted = false;
-                pendingArcs.push_back(arc);
+            case ObjectType::Arc2D: {
+                auto* arc = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
+                ok = DecodeArc2D(payload, *arc);
+                obj2D = arc;
+                break;
             }
-            else if (objectType == ObjectType::Text2D) {
-                Cad2DTextRecordCPU text;
-                if (!DecodeText2D(payload, text)) {
-                    SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
-                    return false;
-                }
-
-                text.memoryID = MemoryID::next();
-                text.persistedId = objectId;
-                text.persistedParentId = parentId;
-                text.schemaVersion = schemaVersion != 0
-                    ? schemaVersion
-                    : DefaultSchemaVersionForObjectType(objectType);
-                text.isDeleted = false;
-                pendingTexts.push_back(std::move(text));
+            case ObjectType::Text2D: {
+                auto* text = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
+                ok = DecodeText2D(payload, *text);
+                obj2D = text;
+                break;
             }
-            else {
+            default:
                 SetError(errorMessage, "Unsupported 2D object_type in .yyy file: " + std::to_string(objectTypeNumber));
                 return false;
             }
+            if (!ok) {
+                SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
+                return false;
+            }
+
+            obj2D->persistedId = objectId;
+            obj2D->persistedParentId = parentId;
+            obj2D->schemaVersion = schemaVersion != 0
+                ? schemaVersion
+                : DefaultSchemaVersionForObjectType(objectType);
+            obj2D->isDeleted = false;
+            append2DObjectToTab(objectType, obj2D);
+            pending2DGeometry.push_back({ objectType, obj2D->memoryID, obj2D });
             continue;
         }
 
         if (VishwakarmaStorage::IsAsset2DObjectType(objectType)) {
             if (objectType == ObjectType::Asset2DDefinition) {
-                Cad2DAssetDefinitionRecordCPU definition;
-                if (!DecodeAsset2DDefinition(payload, definition)) {
+                auto* definition = new (tab.tabNo, ArenaPageType::World2D) Cad2DAssetDefinitionRecordCPU();
+                if (!DecodeAsset2DDefinition(payload, *definition)) {
                     SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
                     return false;
                 }
 
-                definition.memoryID = MemoryID::next();
-                definition.persistedId = objectId;
-                definition.persistedParentId = parentId;
-                definition.schemaVersion = schemaVersion != 0
+                definition->persistedId = objectId;
+                definition->persistedParentId = parentId;
+                definition->schemaVersion = schemaVersion != 0
                     ? schemaVersion
                     : DefaultSchemaVersionForObjectType(objectType);
-                definition.isDeleted = false;
+                definition->isDeleted = false;
 
-                AppendAsset2DDefinitionToTab(tab, definition);
-                persistedIdToMemoryId[objectId] = definition.memoryID;
-                definitionMemoryIds.insert(definition.memoryID);
+                append2DObjectToTab(ObjectType::Asset2DDefinition, definition);
+                persistedIdToMemoryId[objectId] = definition->memoryID;
+                definitionMemoryIds.insert(definition->memoryID);
             }
             else {
-                Cad2DAssetInsertRecordCPU insert;
+                auto* insert = new (tab.tabNo, ArenaPageType::World2D) Cad2DAssetInsertRecordCPU();
                 uint64_t definitionPersistedId = 0;
-                if (!DecodeAsset2DInsert(payload, insert, definitionPersistedId)) {
+                if (!DecodeAsset2DInsert(payload, *insert, definitionPersistedId)) {
                     SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
                     return false;
                 }
 
-                insert.memoryID = MemoryID::next();
-                insert.persistedId = objectId;
-                insert.persistedParentId = parentId;
-                insert.schemaVersion = schemaVersion != 0
+                insert->persistedId = objectId;
+                insert->persistedParentId = parentId;
+                insert->schemaVersion = schemaVersion != 0
                     ? schemaVersion
                     : DefaultSchemaVersionForObjectType(objectType);
-                insert.isDeleted = false;
+                insert->isDeleted = false;
                 if (parentId != 0) { // Owning Page2D; pages always precede their inserts.
                     auto parentIt = persistedIdToMemoryId.find(parentId);
                     if (parentIt != persistedIdToMemoryId.end()) {
-                        insert.memoryIDContainer = parentIt->second;
+                        insert->memoryIDContainer = parentIt->second;
                     }
                 }
                 // Definition rows always carry lower object_ids than their inserts (save order).
                 auto definitionIt = persistedIdToMemoryId.find(definitionPersistedId);
                 if (definitionIt != persistedIdToMemoryId.end()) {
-                    insert.definitionObjectId = definitionIt->second;
+                    insert->definitionObjectId = definitionIt->second;
                 }
 
-                AppendAsset2DInsertToTab(tab, insert);
-                persistedIdToMemoryId[objectId] = insert.memoryID;
-                insertPageByMemoryId[insert.memoryID] = insert.memoryIDContainer;
+                append2DObjectToTab(ObjectType::Asset2DInsert, insert);
+                persistedIdToMemoryId[objectId] = insert->memoryID;
+                insertPageByMemoryId[insert->memoryID] = insert->memoryIDContainer;
             }
             continue;
         }
@@ -2634,66 +2133,37 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
         return false;
     }
 
-    // Second phase: append the buffered 2D geometry now that every container row is loaded.
+    // Second phase: resolve parent links on 2D geometry objects and batch-enqueue GPU commands.
     // Parent = Page2D -> plain page object; parent = Asset2DInsert -> member of that placed
     // instance on the insert's page; parent = Asset2DDefinition -> hidden master geometry
     // (containerMemoryId 0: never rendered or hit-tested).
-    auto resolve2DGeometryParent = [&](auto& record) {
-        if (record.persistedParentId == 0) return;
-        auto parentIt = persistedIdToMemoryId.find(record.persistedParentId);
-        if (parentIt == persistedIdToMemoryId.end()) return;
+    const auto gpuEnqueueStart = std::chrono::steady_clock::now();
+    for (StoredObject2D& entry : pending2DGeometry) {
+        META_DATA* record = entry.object;
+        if (!record || record->persistedParentId == 0) continue;
+        auto parentIt = persistedIdToMemoryId.find(record->persistedParentId);
+        if (parentIt == persistedIdToMemoryId.end()) continue;
         const uint64_t parentMemoryId = parentIt->second;
         auto insertIt = insertPageByMemoryId.find(parentMemoryId);
         if (insertIt != insertPageByMemoryId.end()) {
-            record.memoryIDGenerator = parentMemoryId;
-            record.memoryIDContainer = insertIt->second;
+            record->memoryIDGenerator = parentMemoryId;
+            record->memoryIDContainer = insertIt->second;
         } else if (definitionMemoryIds.count(parentMemoryId) != 0) {
-            record.memoryIDGenerator = parentMemoryId;
-            record.memoryIDContainer = 0;
+            record->memoryIDGenerator = parentMemoryId;
+            record->memoryIDContainer = 0;
         } else {
-            record.memoryIDContainer = parentMemoryId;
+            record->memoryIDContainer = parentMemoryId;
         }
-    };
-    const auto appendStart = std::chrono::steady_clock::now();
-    gLoaderLockWaitMicros.store(0, std::memory_order_relaxed);
-    for (Cad2DLineRecordCPU& line : pendingLines) {
-        resolve2DGeometryParent(line);
-        AppendLine2DToTab(tab, line);
     }
-    for (Cad2DPolylineRecordCPU& polyline : pendingPolylines) {
-        resolve2DGeometryParent(polyline);
-        AppendPolyline2DToTab(tab, std::move(polyline));
-    }
-    for (Cad2DPolygonRecordCPU& polygon : pendingPolygons) {
-        resolve2DGeometryParent(polygon);
-        AppendPolygon2DToTab(tab, polygon);
-    }
-    for (Cad2DCircleRecordCPU& circle : pendingCircles) {
-        resolve2DGeometryParent(circle);
-        AppendCircle2DToTab(tab, circle);
-    }
-    for (Cad2DEllipseRecordCPU& ellipse : pendingEllipses) {
-        resolve2DGeometryParent(ellipse);
-        AppendEllipse2DToTab(tab, ellipse);
-    }
-    for (Cad2DArcRecordCPU& arc : pendingArcs) {
-        resolve2DGeometryParent(arc);
-        AppendArc2DToTab(tab, arc);
-    }
-    for (Cad2DTextRecordCPU& text : pendingTexts) {
-        resolve2DGeometryParent(text);
-        AppendText2DToTab(tab, std::move(text));
+    if (!pending2DGeometry.empty()) {
+        Cad2DEnqueueObjectsBatchForGpu(tab, pending2DGeometry);
     }
 
     const auto loadEnd = std::chrono::steady_clock::now();
-    const size_t records2D = pendingLines.size() + pendingPolylines.size() + pendingPolygons.size() +
-        pendingCircles.size() + pendingEllipses.size() + pendingArcs.size() + pendingTexts.size();
-    const double appendMs =
-        std::chrono::duration_cast<std::chrono::microseconds>(loadEnd - appendStart).count() / 1000.0;
-    const double blockedMs = gLoaderLockWaitMicros.load(std::memory_order_relaxed) / 1000.0;
-    std::cout << "[yyy][perf] loaded " << records2D << " 2D records: append phase " << appendMs
-        << " ms (blocked on the copy thread " << blockedMs << " ms, own work "
-        << (appendMs - blockedMs) << " ms), whole load "
+    const double enqueueMs =
+        std::chrono::duration_cast<std::chrono::microseconds>(loadEnd - gpuEnqueueStart).count() / 1000.0;
+    std::cout << "[yyy][perf] loaded " << pending2DGeometry.size() << " 2D records: GPU enqueue "
+        << enqueueMs << " ms (0 ms copy-thread block), whole load "
         << std::chrono::duration_cast<std::chrono::microseconds>(loadEnd - loadStart).count() / 1000.0
         << " ms" << std::endl;
     return true;

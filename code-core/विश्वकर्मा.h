@@ -141,6 +141,9 @@ constexpr uint8_t SUBTAB_PENDING_GPU_RELEASE = 2;
 constexpr uint8_t WINDOW_KIND_TABHOST = 0;
 constexpr uint8_t WINDOW_KIND_VIEW = 1;
 
+struct Cad2DAssetDefinitionRecordCPU;
+struct Cad2DTextRecordCPU;
+
 struct DATASETTAB {
     uint64_t tabID;
     std::wstring fileName;
@@ -183,6 +186,11 @@ struct DATASETTAB {
     std::vector<uint64_t> allIDsInThisTab; //List of all engineering object IDs in this tab.
     std::vector<StoredLogicalObject> storageLogicalObjects; // Persisted organization objects in this tab.
     std::vector<StoredGeometryObject3D> storageObjects3D; // MVP persisted geometry objects in this tab.
+    std::vector<StoredObject2D> storageObjects2D; // Sorted by memoryId; all 2D objects in ArenaPageType::World2D.
+    // Tiny non-owning side lists into storageObjects2D (0 B for lines/curves) so Insert Asset dropdown
+    // and container text re-layout stay O(definitions) / O(texts) instead of scanning all 2D geometry.
+    std::vector<Cad2DAssetDefinitionRecordCPU*> assetDefinitions2D;
+    std::vector<Cad2DTextRecordCPU*> textObjects2D;
     std::vector<uint64_t> expandedDataTreeNodeIds; // Expanded logical nodes in the visible data tree.
 
     // Fixed-slot registry of open sub-tabs (views), mirroring the allTabs/activeTabIndexes pattern.
@@ -322,15 +330,21 @@ inline ResolvedObject FindGeometryObject3D(const DATASETTAB& tab, uint64_t memor
     return FindObjectInStorage(tab.storageObjects3D, memoryId);
 }
 
+// Look up a 2D geometry or asset object by memoryID in O(log N) via binary search (id.md §3.4).
+inline ResolvedObject FindGeometryObject2D(const DATASETTAB& tab, uint64_t memoryId) {
+    return FindObjectInStorage(tab.storageObjects2D, memoryId);
+}
+
 // Look up a logical container / organizational object by memoryID in O(log N) via binary search (id.md §3.4).
 inline ResolvedObject FindLogicalObject(const DATASETTAB& tab, uint64_t memoryId) {
     return FindObjectInStorage(tab.storageLogicalObjects, memoryId);
 }
 
-// Resolve any object (3D geometry or logical) by memoryID in the calling tab (id.md §3.5).
+// Resolve any object (3D geometry, 2D geometry/asset, or logical) by memoryID in the calling tab (id.md §3.5).
 inline ResolvedObject ResolveObject(const DATASETTAB& tab, uint64_t memoryId) {
     if (memoryId == 0) return {};
     if (auto res = FindGeometryObject3D(tab, memoryId)) return res;
+    if (auto res = FindGeometryObject2D(tab, memoryId)) return res;
     if (auto res = FindLogicalObject(tab, memoryId)) return res;
     return {};
 }

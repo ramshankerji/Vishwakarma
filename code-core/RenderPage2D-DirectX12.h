@@ -18,7 +18,6 @@
 
 #include "ConstantsApplication.h" // MV_MAX_SUBTABS: one Cad2DViewState per sub-tab slot.
 #include "RenderPage2D.h" // GPU record ABI layouts (Cad2D*GPURecord, Cad2DViewConstants, Cad2DViewState).
-#include "Snap.h"
 
 struct DX12ResourcesPerWindow;
 struct DX12ResourcesUI;
@@ -54,6 +53,9 @@ constexpr uint32_t kCad2DPreviewMaxCurves = 1024;
 // indices are absolute into the vertex array, so half a glyph run is not a drawable thing.
 constexpr uint32_t kCad2DPreviewMaxTextVertices = 4096;
 constexpr uint32_t kCad2DPreviewMaxTextIndices = kCad2DPreviewMaxTextVertices / 4 * 6;
+// SnapGrid2D caps each axis at 1000 lines (2002 max total); 2048 fits every possible grid in
+// 128 KB (2 frames in flight) so the per-window upload buffer never reallocates during zoom.
+constexpr uint32_t kCad2DGridMaxLines = 2048;
 
 /* Which run of a page's records one object owns. An object is never split across pages - the
 filler opens a new page rather than straddle one - so a single run says all of it, which is what
@@ -135,23 +137,9 @@ struct DX12Resources2DPerTab {
 // holds its GPU-side state through this name; other platforms bind it to their own struct.
 using Page2DGpuResources = DX12Resources2DPerTab;
 
-/* objectId -> which of the seven record vectors holds it, and where.
-
-The stored position stays valid because the record vectors are APPEND-ONLY: nothing erases from
-them, and soft delete (isDeleted) keeps the slot. Whoever eventually compacts those vectors has to
-rebuild this map in the same pass. */
-struct Cad2DRecordLocation {
-    /* Which of the nine vectors holds the record. It has to be stored rather than read from the
-    record, because you cannot reach the record's own dataType until you know which vector to
-    index - that circularity is the whole reason this field exists. It is FILLED from dataType,
-    in Cad2DIndexAppendedRecord below. */
-    VishwakarmaStorage::ObjectType type = VishwakarmaStorage::ObjectType::Unknown;
-    uint32_t index = 0;
-};
-
 /* Where an object's LIVE GPU records are. The mirror of InstanceRegistry on the 3D side, and the
 same caveat applies: this maps to a GPU location and is explicitly NOT the CPU object directory
-that id.md §3 specifies - `recordIndex` above is the one that finds the engineering record.
+that id.md §3 specifies - DATASETTAB::storageObjects2D is the CPU directory.
 
 An object appears here at most once. A modify erases the entry, hides the old run and re-registers
 the object wherever its new records landed, so the entry always names the run that is drawn. An
@@ -163,59 +151,22 @@ struct Cad2DGpuLocation {
     uint32_t count = 0;
 };
 
-struct Page2DGridGpu {
-    ComPtr<ID3D12Resource> buffer;
-    uint8_t* pMappedData = nullptr;
-    uint32_t count = 0;
-    uint32_t capacity = 0;
-    bool active = false;
-
-    void Release() {
-        if (buffer && pMappedData) {
-            buffer->Unmap(0, nullptr);
-            pMappedData = nullptr;
-        }
-        buffer.Reset();
-        count = 0;
-        capacity = 0;
-        active = false;
-    }
-};
-
 struct TabCad2DStorage {
     Page2DGpuResources dx;
-    SnapGrid2D gridStates[MV_MAX_SUBTABS];
-    Page2DGridGpu gridGpu[MV_MAX_SUBTABS];
     // Pan/zoom moved OUT of here into DATASETTAB::viewports[slot].page2DView (graphics.md, 10M plan
     // Step 6, item 2). It is view state, not content state, and it now sits beside the Scene3D
     // camera in the Viewport that owns both - which is what lets several Viewports show one Page2D
     // panned differently. This struct keeps only what belongs to the CONTENT.
 
-    // 2D click-selection (CPU hit-testing). Selected object ids; the copy thread reads this while
-    // rebuilding pages and stamps kCad2DSelectedFlag into the matching GPU records.
+    // 2D click-selection (CPU hit-testing). Engineering thread writes and ships a SetSelection
+    // command to the copy thread; selection2DMutex only coordinates with the UI Properties Pane
+    // (never taken on RenderPage2D or ProcessCad2DCopyBatch).
     std::mutex selection2DMutex;
     std::unordered_set<uint64_t> selectedObjectIds;
 
-    std::mutex cpuRecordsMutex;
-    std::vector<Cad2DLineRecordCPU> lineRecords;
-    std::vector<Cad2DPolylineRecordCPU> polylineRecords;
-    std::vector<Cad2DPolygonRecordCPU> polygonRecords;
-    std::vector<Cad2DCircleRecordCPU> circleRecords;
-    std::vector<Cad2DEllipseRecordCPU> ellipseRecords;
-    std::vector<Cad2DArcRecordCPU> arcRecords;
-    std::vector<Cad2DTextRecordCPU> textRecords;
-    // Virtual asset containers (engineering-thread data; nothing here reaches the GPU).
-    std::vector<Cad2DAssetDefinitionRecordCPU> assetDefinitionRecords;
-    std::vector<Cad2DAssetInsertRecordCPU> assetInsertRecords;
-
-    /* objectId -> (type, position) for ALL NINE record vectors above, guarded by cpuRecordsMutex
-    just as they are. Every appender maintains it through Cad2DIndexAppendedRecord; miss one and
-    the next upsert of that id appends a DUPLICATE record instead of finding the original.
-
-    The two asset vectors joined at step 2b': they are never ingested by the copy thread, but the
-    .yyy loader resolves every incoming record by id, and leaving those two out would have left
-    AppendAsset2DInsertToTab scanning a vector that is allowed to hold a million inserts. */
-    std::unordered_map<uint64_t, Cad2DRecordLocation> recordIndex;
+    // Guards ONLY interactive draft state (polylineCreationPoints, textCreationDraft) between
+    // engineering thread and the UI text caret. Never acquired by RenderPage2D or ProcessCad2DCopyBatch.
+    std::mutex toolDraftMutex;
 
     std::atomic<Cad2DPageSnapshot*> activeSnapshot{ nullptr };
     std::vector<std::unique_ptr<Cad2DPageGPU>> activePages;
@@ -249,7 +200,7 @@ struct TabCad2DStorage {
 
     std::atomic<bool> polylineCreationMode{ false };
     uint64_t polylineCreationObjectId = 0;
-    std::vector<Cad2DPoint2D> polylineCreationPoints;
+    std::vector<Cad2DDouble2> polylineCreationPoints;
 
     std::atomic<bool> polygonCreationMode{ false };
     std::atomic<bool> polygonCreationHasCenter{ false };
@@ -296,35 +247,15 @@ struct TabCad2DStorage {
     std::atomic<double> transform2DP2XCU{ 0.0 };
     std::atomic<double> transform2DP2YCU{ 0.0 };
 
-    /* The entity the armed tool would commit at the current cursor, published once per input drain
-    and drawn by every render thread showing this Page2D. See Cad2DPreviewContent.
-
-    previewActive is only the render thread's lock-free early-out - no tool holding an anchor means
-    the mutex is never taken, which is every frame that is not mid-entity. Correctness comes from
-    the mutex alone; a stale read of the flag costs at most one frame of preview either way. */
-    std::atomic<bool> previewActive{ false };
-    std::mutex previewMutex;
-    Cad2DPreviewContent preview;
-
-    /* ENGINEERING-THREAD PRIVATE, like the copy thread's two maps above. The preview is built in
-    here and then SWAPPED with `preview` under the mutex, so the two keep each other's buffers and
-    publishing at input rate allocates nothing. The render threads never touch it. */
-    Cad2DPreviewContent previewScratch;
+    /* Lock-free RCU live tool preview (engineering thread publishes baked GPU records via atomic
+    pointer exchange; every render thread reads activePreview with zero mutexes). Retired previews
+    are recycled back into freePreviews once gSafeRetireFence passes their retireFence, so steady-
+    state mouse moves do zero heap allocations and zero locks. */
+    std::atomic<Cad2DPreviewGpu*> activePreview{ nullptr };
+    struct RetiredPreview { Cad2DPreviewGpu* preview = nullptr; uint64_t retireFence = 0; };
+    std::vector<RetiredPreview> retiredPreviews; // Engineering-thread private.
+    std::vector<Cad2DPreviewGpu*> freePreviews;  // Engineering-thread private.
 };
-
-// Records the append in recordIndex. Call it IMMEDIATELY after a push_back on one of the seven
-// record vectors, holding cpuRecordsMutex: it stores the element's position, so it has to read the
-// vector that just grew.
-template <class Record>
-inline void Cad2DIndexAppendedRecord(TabCad2DStorage& storage, const std::vector<Record>& records) {
-    /* The type comes from the record ITSELF - META_DATA::dataType, set by every 2D record's
-    constructor. This used to call a nine-overload Cad2DKindOf table that hardcoded the same
-    mapping a second time; the table went when all nine types gained dataType, because two
-    statements of one truth is one too many. */
-    storage.recordIndex[records.back().memoryID] = Cad2DRecordLocation{
-        static_cast<VishwakarmaStorage::ObjectType>(records.back().dataType),
-        static_cast<uint32_t>(records.size() - 1) };
-}
 
 void InitCad2DTabResources(TabCad2DStorage& storage);
 void CleanupCad2DTabResources(TabCad2DStorage& storage);

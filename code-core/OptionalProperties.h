@@ -154,8 +154,9 @@ public:
     static constexpr uint16_t kXMaxBytes = 2048;
     static constexpr uint16_t kYGrowStep = 4;
     static constexpr uint16_t kYMaxCount = 64;
-    // Kept in the small pool so ChunkIndexOf can address it; राम::Allocate adds an 8-byte header.
-    static constexpr uint32_t kMaxDynamicPropertyBytes = uint32_t(LARGE_ALLOC_THRESHOLD) - 8u;
+    // Kept in the small pool so ChunkIndexOf can address it; DynamicBlob adds a 16-byte header.
+    static constexpr uint32_t kMaxDynamicPropertyBytes =
+        uint32_t(LARGE_ALLOC_THRESHOLD) - uint32_t(sizeof(DynamicBlobHeader));
 
     Optional64() = default;
     ~Optional64() { releaseMemory(); }
@@ -212,12 +213,13 @@ public:
     /* Make room for a property and return where its bytes go. Already set: returns the existing
     offset and touches nothing. Not set: grows x if needed, shifts every later property up by
     this one's size, sets the flag. O(bytes after the insertion point), bounded by 2048. */
-    uint32_t enableProperty(uint8_t propertyIndex, const uint8_t* const propertyByteSizes) {
+    uint32_t enableProperty(uint8_t propertyIndex, const uint8_t* const propertyByteSizes,
+        uint64_t ownerMemoryID = 0) {
         const uint32_t offset = calculateOffsetX(propertyIndex, propertyByteSizes);
         if (isSetFixed(propertyIndex)) return offset;
 
         const uint16_t propertyBytes = propertyByteSizes[propertyIndex];
-        allocateMemoryX(uint16_t(xBytesUsed + propertyBytes));
+        allocateMemoryX(uint16_t(xBytesUsed + propertyBytes), ownerMemoryID);
         if (!x || xBytesUsed + propertyBytes > xBytesAllocated) return offset; // Growth refused.
 
         // memmove, not memcpy: source and destination overlap by design.
@@ -229,11 +231,11 @@ public:
     }
 
     // Same insertion, in units of whole ByteArrayData entries. Returns the byte offset into y.
-    uint32_t enableDynamicProperty(uint8_t propertyIndex) {
+    uint32_t enableDynamicProperty(uint8_t propertyIndex, uint64_t ownerMemoryID = 0) {
         const uint32_t offset = calculateOffsetY(propertyIndex);
         if (isSetDynamic(propertyIndex)) return offset;
 
-        allocateMemoryY(uint16_t(yCountUsed + 1));
+        allocateMemoryY(uint16_t(yCountUsed + 1), ownerMemoryID);
         if (!y || yCountUsed + 1 > yCountAllocated) return offset; // Growth refused.
 
         const size_t bytesAfter = (size_t(yCountUsed) * sizeof(ByteArrayData)) - offset;
@@ -273,7 +275,8 @@ public:
     same tab's arena as the owning object, and is capped so it stays in the small pool where
     {chunkIndex, offset} can address it. A larger payload is refused rather than silently stored
     somewhere this class cannot free. */
-    void setDynamic(uint8_t propertyIndex, const void* source, uint32_t size) {
+    void setDynamic(uint8_t propertyIndex, const void* source, uint32_t size,
+        uint64_t ownerMemoryID = 0) {
         if (size == 0) { unsetDynamic(propertyIndex); return; }
         if (size > kMaxDynamicPropertyBytes) {
 #ifdef _DEBUG
@@ -283,11 +286,12 @@ public:
 #endif
             return;
         }
-        const uint32_t offset = enableDynamicProperty(propertyIndex);
+        const uint32_t offset = enableDynamicProperty(propertyIndex, ownerMemoryID);
         if (!y) return;
         freeDynamicBlockAt(offset); // Replacing: the previous bytes go back first.
 
-        std::byte* bytes = cpu.Allocate(size, cpu.MemoryGroupOf(this));
+        std::byte* bytes = cpu.AllocateDynamicBlob(size, cpu.MemoryGroupOf(this), ownerMemoryID,
+            DynamicBlobSlotKind::OptionalDynProp, propertyIndex);
         std::memcpy(bytes, source, size);
         const ByteArrayData descriptor{ cpu.ChunkIndexOf(bytes), cpu.OffsetInChunkOf(bytes), size };
         std::memcpy(y + offset, &descriptor, sizeof(ByteArrayData));
@@ -311,7 +315,7 @@ public:
     /* Grow x to hold at least bytesNeeded, following the doubling ladder. The arena has no
     working Reallocate, so growth is allocate-copy-free. Called on the first set and on every
     crossing of a ladder step - at most 7 times in the life of an object. */
-    void allocateMemoryX(uint16_t bytesNeeded) {
+    void allocateMemoryX(uint16_t bytesNeeded, uint64_t ownerMemoryID = 0) {
         if (bytesNeeded <= xBytesAllocated) return;
         if (bytesNeeded > kXMaxBytes) {
 #ifdef _DEBUG
@@ -323,7 +327,8 @@ public:
         uint16_t capacity = xBytesAllocated ? xBytesAllocated : kXInitialBytes;
         while (capacity < bytesNeeded) capacity = uint16_t(capacity * 2);
 
-        std::byte* grown = cpu.Allocate(capacity, cpu.MemoryGroupOf(this));
+        std::byte* grown = cpu.AllocateDynamicBlob(capacity, cpu.MemoryGroupOf(this), ownerMemoryID,
+            DynamicBlobSlotKind::OptionalFixedX, 0);
         if (x) std::memcpy(grown, x, xBytesUsed); // memcpy from null is UB even for zero bytes.
         std::memset(grown + xBytesUsed, 0, size_t(capacity) - xBytesUsed);
         if (x) cpu.Free(x);
@@ -332,14 +337,15 @@ public:
     }
 
     // Same, in ByteArrayData entries, growing 4 at a time to the 64 the flag word allows.
-    void allocateMemoryY(uint16_t countNeeded) {
+    void allocateMemoryY(uint16_t countNeeded, uint64_t ownerMemoryID = 0) {
         if (countNeeded <= yCountAllocated) return;
         if (countNeeded > kYMaxCount) return; // 64 flags, so this is unreachable by construction.
         uint16_t capacity = uint16_t(((countNeeded + kYGrowStep - 1) / kYGrowStep) * kYGrowStep);
 
         const size_t usedBytes = size_t(yCountUsed) * sizeof(ByteArrayData);
         const size_t capacityBytes = size_t(capacity) * sizeof(ByteArrayData);
-        std::byte* grown = cpu.Allocate(uint32_t(capacityBytes), cpu.MemoryGroupOf(this));
+        std::byte* grown = cpu.AllocateDynamicBlob(uint32_t(capacityBytes), cpu.MemoryGroupOf(this),
+            ownerMemoryID, DynamicBlobSlotKind::OptionalDynY, 0);
         if (y) std::memcpy(grown, y, usedBytes); // memcpy from null is UB even for zero bytes.
         std::memset(grown + usedBytes, 0, capacityBytes - usedBytes);
         if (y) cpu.Free(y);
@@ -442,7 +448,8 @@ constexpr uint64_t OptionalSchemaFold(uint64_t hash, const char* name, uint8_t i
     }                                                                                              \
     void set##name(type value) {                                                                   \
         optional.set<type>(                                                                        \
-            uint16_t(optional.enableProperty(index, optionalFixedByteSizes.data())), value);       \
+            uint16_t(optional.enableProperty(index, optionalFixedByteSizes.data(),                 \
+                this->memoryID)), value);                                                          \
     }                                                                                              \
     void unset##name() { optional.unsetFixed(index, optionalFixedByteSizes.data()); }
 
@@ -453,7 +460,7 @@ constexpr uint64_t OptionalSchemaFold(uint64_t hash, const char* name, uint8_t i
     uint32_t name##Size() const { return optional.getDynamic(index).size; }                        \
     std::byte* name##Bytes() const { return optional.dynamicBytes(index); }                        \
     void set##name(const void* source, uint32_t size) {                                            \
-        optional.setDynamic(index, source, size);                                                  \
+        optional.setDynamic(index, source, size, this->memoryID);                                  \
     }                                                                                              \
     void unset##name() { optional.unsetDynamic(index); }
 

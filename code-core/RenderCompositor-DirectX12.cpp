@@ -766,6 +766,12 @@ void शंकर::CleanupWindowResources(DX12ResourcesPerWindow& winRes) {
         winRes.pCad2DPreviewTextIndexDataBegin = nullptr;
     }
     winRes.cad2dPreviewTextIndexBuffer.Reset();
+    if (winRes.pCad2DGridLineDataBegin) {
+        winRes.cad2dGridLineBuffer->Unmap(0, nullptr);
+        winRes.pCad2DGridLineDataBegin = nullptr;
+    }
+    winRes.cad2dGridLineBuffer.Reset();
+    winRes.cad2dGridState.Clear();
 
     for (int i = 0; i < FRAMES_PER_RENDERTARGETS; ++i) {
         winRes.renderTextures[i].Reset();
