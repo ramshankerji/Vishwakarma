@@ -16,6 +16,7 @@
 #include "FontManager.h"
 #include "..\build\NotoSansMSDF_Compiled.h"
 #include "विश्वकर्मा.h"
+#include "डेटा-सामान्य-2D.h"
 #include "DataTreeView.h"
 #include "UserInterfaceTranslationCompiled.h"
 #include "SVGIconRenderer.h"
@@ -2118,20 +2119,22 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             int itemCount = 0;
             uint64_t selectedDefinitionId = 0;
             TabCad2DStorage* cad2d = nullptr;
+            DATASETTAB* activeTab = nullptr;
             if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS) {
-                cad2d = allTabs[activeTabIndex].cad2d.get();
+                activeTab = &allTabs[activeTabIndex];
+                cad2d = activeTab->cad2d.get();
             }
-            if (cad2d) {
+            if (activeTab && cad2d && activeTab->storageObjectsMutex) {
                 selectedDefinitionId =
                     cad2d->assetInsertSelectedDefinitionId.load(std::memory_order_acquire);
-                std::lock_guard<std::mutex> lock(cad2d->cpuRecordsMutex);
-                for (const Cad2DAssetDefinitionRecordCPU& d : cad2d->assetDefinitionRecords) {
-                    if (d.isDeleted) continue;
+                std::lock_guard<std::mutex> lock(*activeTab->storageObjectsMutex);
+                for (const Cad2DAssetDefinitionRecordCPU* d : activeTab->assetDefinitions2D) {
+                    if (!d || d->isDeleted) continue;
                     if (itemCount >= kMaxAssetItems) break;
-                    auto res = std::to_chars(itemText[itemCount], itemText[itemCount] + 11, d.assetNumber);
+                    auto res = std::to_chars(itemText[itemCount], itemText[itemCount] + 11, d->assetNumber);
                     *res.ptr = '\0';
                     itemPtrs[itemCount] = itemText[itemCount];
-                    itemDefinitionIds[itemCount] = d.memoryID;
+                    itemDefinitionIds[itemCount] = d->memoryID;
                     ++itemCount;
                 }
             }
@@ -2469,7 +2472,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 const double anchorY = tab.cad2d->textCreationYCU.load(std::memory_order_acquire);
                 std::string draftText;
                 {
-                    std::lock_guard<std::mutex> lock(tab.cad2d->cpuRecordsMutex);
+                    std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
                     draftText = tab.cad2d->textCreationDraft;
                 }
 

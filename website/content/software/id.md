@@ -156,10 +156,10 @@ it is deliberate.
 ### 2.5 memoryID resolution is an O(log N) binary search — DONE
 
 `FindObjectInStorage` in `डेटा.h` is a `std::lower_bound` over any sorted directory of stored
-objects; `FindGeometryObject3D`, `FindLogicalObject` and `ResolveObject` in `विश्वकर्मा.h` are the
-entry points that use it. Resolution is O(log N) with **no extra memory at all**, on the sortedness
-guarantee of §3.4. There is still no index, and there is not meant to be one — the directory's own
-order *is* the index.
+objects; `FindGeometryObject3D`, `FindGeometryObject2D`, `FindLogicalObject` and `ResolveObject` in
+`विश्वकर्मा.h` are the entry points that use it. Resolution is O(log N) with **no extra memory at
+all**, on the sortedness guarantee of §3.4. There is still no index, and there is not meant to be
+one — the directory's own order *is* the index.
 
 **Three** mechanisms were built for this job before it, none of them was ever alive, and none of
 them survives as an index:
@@ -179,8 +179,8 @@ ids, resolved by the search of §3.4, and no pointer at all.
 
 The only live id map is `InstanceRegistry::indexOfMemoryId`, and it maps memoryID →
 `gpuInstanceIndex`. That is copy-thread-owned GPU identity, not the CPU object, and it is not a
-substitute. Page2D's `TabCad2DStorage::recordIndex` is the same kind of thing one level over: an
-index into a record vector, copy-path-owned.
+substitute. (Page2D's old `TabCad2DStorage::recordIndex` hash map was retired when 2D objects moved
+into the arena behind `storageObjects2D`.)
 
 **The scan that remains is not a lookup.** Twelve sites still walk `storageObjects3D` end to end —
 persistedId assignment, save, zoom-to-fit, hide/move-selected, tree build, snap-candidate gathering
@@ -264,11 +264,9 @@ if (!tab.storageObjects3D.empty() &&
 }
 ```
 
-**Two gaps remain, both known.** `FlushGeneratedGeometryBatch` bulk-inserts and carries no check.
-It is correct today — one thread, ids issued in order — but it is the import path, so
-it is the one most likely to acquire a second producer later. And `storageLogicalObjects`, which
-§3.5 now binary searches on equal terms, has no check at either of its two append sites. Both want
-the same guard the geometry directory already has.
+**All live append sites are now guarded.** `FlushGeneratedGeometryBatch`, both append sites of
+`storageLogicalObjects`, and `storageObjects2D`'s append/load paths all carry the same `_DEBUG`
+out-of-order warning.
 
 **Why binary search and not a hash map, at 1 Billion.** A `std::unordered_map` costs ~50 bytes per
 entry measured on this codebase's own 2D record index: ~500 MB at 10M and **~50 GB at 1B**, to
@@ -303,20 +301,19 @@ ResolveObject(memoryID):
     binary search each of the CALLING TAB's directories. That is the whole algorithm.
 ```
 
-**A tab has three directories, not one**, and the resolver searches every one that exists. They
+**A tab has four directories, not one**, and the resolver searches every one that exists. They
 partition by what an object *is*, not by id — nothing about a memoryID says which one holds it:
 
 | Directory | Holds | Built |
 |---|---|---|
 | `storageObjects3D` | 3D geometry | yes |
+| `storageObjects2D` | 2D geometry, asset definitions, and asset inserts | yes |
 | `storageLogicalObjects` | containers — Scene3D, Page2D, Folder | yes |
 | `storageLogicalData` | non-geometry, non-container data objects. **ForeignReference proxies live here** ( §5.3 ) | no — arrives with the proxies, and nothing needs it before them |
 
-`ResolveObject` searches the two that exist, geometry first: hits short-circuit, and geometry is the
-common case. Adding the third is one more call in the same function. Three binary searches come to
-~72 comparisons at 10M, still zero extra memory. Each directory is sorted independently and each
-carries the §3.4 invariant on its own — `storageLogicalObjects` is searched on those terms today
-without yet being guarded on them, which is the second gap §3.4 names.
+`ResolveObject` searches all three built directories (`storageObjects3D`, `storageObjects2D`,
+`storageLogicalObjects`): hits short-circuit, and each directory is sorted independently and guarded
+under `_DEBUG` by the §3.4 invariant. Adding the fourth is one more call in the same function.
 
 **Every memoryID a tab's objects can legally reference lives in one of that tab's directories** —
 its own objects, and the objects of any catalog file it has mounted, because under §5.6 option (i) a

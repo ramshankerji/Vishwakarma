@@ -693,7 +693,9 @@ returned, and exhaust VRAM. (Observed: E_OUTOFMEMORY partway through a bulk impo
 
 Returns the largest per-tab retire backlog still outstanding, or SIZE_MAX when no monitor fence
 could be read at all (nothing is safe to free then, and the caller must not act on the fence). */
-size_t PruneRetiredGpuResources(uint64_t* outSafeRetireFence) {
+std::atomic<uint64_t> gSafeRetireFence{ 0 };
+
+bool QuerySafeRenderRetireFence(uint64_t& outSafeRetireFence) {
     bool foundAny = false;
     uint64_t minCompleted = UINT64_MAX;
 
@@ -713,9 +715,16 @@ size_t PruneRetiredGpuResources(uint64_t* outSafeRetireFence) {
         if (completed < minCompleted) minCompleted = completed;
         foundAny = true;
     }
-    if (!foundAny) return SIZE_MAX;
+    if (!foundAny) return false;
 
-    const uint64_t safeRetireFence = minCompleted;
+    outSafeRetireFence = minCompleted;
+    gSafeRetireFence.store(minCompleted, std::memory_order_release);
+    return true;
+}
+
+size_t PruneRetiredGpuResources(uint64_t* outSafeRetireFence) {
+    uint64_t safeRetireFence = 0;
+    if (!QuerySafeRenderRetireFence(safeRetireFence)) return SIZE_MAX;
     if (outSafeRetireFence) *outSafeRetireFence = safeRetireFence;
 
     size_t worstBacklog = 0;

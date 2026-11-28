@@ -184,34 +184,42 @@ throughout — five lines appended — and each row is one `[cad2d][perf]` line 
 |---|---:|---:|---:|---:|---:|---:|---:|
 | baseline, no paging | 5 | 2,000,222 | 2,000,150 | 1,000,162 | 32,004,096 B | 1 built | 3,386 ms |
 | persistent record index | 5 | **5** | **0** | 1,000,352 | 32,010,240 B | 1 built | 921 ms |
-| **paged GPU store** | 5 | 5 | 0 | **5** | **164 B** | **+0 / -0** | **1.29 ms** |
+| paged GPU store | 5 | 5 | 0 | **5** | **164 B** | **+0 / -0** | **1.29 ms** |
+| **arena + decoupled mutex-free GPU pipeline** | 5 | **0** | **0** | **5** | **164 B** | **+0 / -0** | **0.99 ms** |
 
 The record index removed four million record touches and 2.5 seconds of the 3.4: `indexed` stopped
 depending on the drawing's size at all and became the command count. Paging removed what was left.
-Five appended lines now expand five records and stage 164 bytes — 160 of records plus the 4-byte
-`InstanceCount` patch that publishes them — and touch no page and no snapshot. Against the baseline
-that is **2,600x faster and 195,000x less staged**.
+Step 3(B) then moved all 2D objects into the CPU RAM arena (`ArenaPageType::World2D`) and decoupled
+the copy thread from the CPU object model completely — removing `recordIndex`, `cpuRecordsMutex`,
+and all CPU record copies from the copy thread (`indexed=0`, `copied=0`). Five appended lines on
+top of a 1,000,000-line sheet expand five records, stage 164 bytes — 160 of parametric line records
+plus the 4-byte `InstanceCount` patch that publishes them — and touch no page, no snapshot, and no
+mutex, in **0.991 ms**. Against the baseline that is **~3,400x faster and 195,000x less staged**.
 
-Interactive editing, measured on sheets of 2,000,000 and 100,000 lines respectively:
+Interactive editing, measured on sheets of 1,000,000–2,000,000 lines (Debug x64):
 
 | Event | cmds | expanded | staged | pages | flags | time |
 |---|---:|---:|---:|---:|---:|---:|
 | Selection click, 2M sheet | 1 | 0 | **4 B** | +0 / -0 | 1 | **0.51 ms** |
 | Click selecting nothing | 1 | 0 | 0 B | +0 / -0 | 0 | 0.075 ms |
-| 1,000 objects modified | 1,000 | 1,000 | 36,004 B | +0 / -0 | 1,000 | 8-25 ms |
+| 1,000 objects modified (on 1M sheet) | 1,000 | 1,000 | 36,004 B | +0 / -0 | 1,000 | **18.2 ms** (eng 12.2 ms) |
 | 100,032 objects modified | 100,032 | 100,032 | 3,601,096 B | +3 / -0 | 100,032 | 1,310 ms |
-| 100,000 lines appended | 100,000 | 100,000 | 3,200,052 B | +3 / -0 | 0 | 468 ms |
+| 100,000 lines appended (copy thread) | 100,000 | 100,000 | 3,200,052 B | +3 / -0 | 0 | 384–524 ms |
 
 `staged=36004` is the whole of what a thousand edits costs: 32,000 bytes of new line records, 4,000
 of hide flag words, and the 4-byte patch that publishes them. The compaction closes the loop — nine
 rounds of 1,000 modifies put 9,000 holes in a 32,768-record page, and the next batch read
 `pages=+1/-1 packed=1/1760 holes=0`: one page built, one retired, 1,760 records moved by GPU copy,
-holes back to zero, in 10.5 ms. Moving *every* line at once instead leaves three full pages holding
+holes back to zero, in 10.5 ms. Moving *every* line at once instead leaves full pages holding
 nothing alive, and those are handed back outright: `pages=+0/-3 packed=3/0`.
 
-Loading a `.yyy` was fixed in the same step and for the same reason — the loader was resolving each
-incoming record by scanning the record vector. Through the index its own work is flat per record:
-13.5 microseconds at 100,093 records, 14.8 at 300,106.
+Loading a `.yyy` was further improved in Step 3(B): `DataStorage::LoadYyyIntoTab` pre-commits
+`ArenaPageType::World2D` pages up front, allocates each 2D object directly into the arena in
+monotonic `memoryID` order (appending straight to `storageObjects2D` with **0 ms copy-thread
+blocking**), resolves parent links in place, and hands the whole batch to the GPU copy queue once.
+Measured end-to-end on a 102,001-object file (100k lines + 1k polylines + 1k texts, Debug x64):
+**11.09 s** including app launch, DX12 initialisation, full arena load, GPU upload, and full `.yyy`
+re-save.
 
 ### One known behaviour change
 
@@ -226,9 +234,10 @@ ever matters, is to keep per-class ordering *within* a page rather than across t
 Named as decisions rather than left as omissions: no per-page frustum reject on draw (pages make
 it cheap, but it stays deferred — see *Not built yet*); no eviction of inactive containers' pages, which stay
 resident; no spatial index, so the CPU hit-test, snapping-candidate and zoom-to-extents scans are
-all still O(N); no user-facing 2D delete, though the hidden-flag and hole plumbing a delete needs is
-now complete; and `CommandToCopyThread2D` still carries all seven record types as simultaneous
-members, six of them dead per command.
+all still O(N); and no user-facing 2D delete, though the hidden-flag and hole plumbing a delete needs is
+now complete. (`CommandToCopyThread2D`'s old 912-byte seven-record layout was retired in Step 3(B) —
+it now carries a pure GPU union payload of parametric `Cad2DLineGPURecord` / `Cad2DCurveGPURecord`
+records or MSDF text quads.)
 
 Unexercised rather than decided: the printing path, which was updated for per-kind pages and
 compiles but has not been run against a paged drawing; compaction of a **curve** page, since only
@@ -247,23 +256,24 @@ bought is the hit test itself.
 
 **Picking — CPU, analytic, per record type.** `Cad2DHandleSelectionClick` (`RenderPage2D.cpp`)
 converts the click to ComputerUnits, takes a **6-pixel tolerance divided by the current zoom** so the
-pick radius is constant on screen at any zoom, and walks the active container's records under
-`cpuRecordsMutex` computing a true distance per type — point-to-segment for lines, polyline spans
+pick radius is constant on screen at any zoom, and walks the active tab's `storageObjects2D` under
+`storageObjectsMutex` computing a true distance per type — point-to-segment for lines, polyline spans
 and polygon edges, point-to-circle for circles, point-to-ellipse for ellipses and arcs. Nearest
 inside tolerance wins. Thin geometry and lineweight are handled by the tolerance being a
 screen-space constant, which is the property this section wanted compute picking for.
 
-**Asset instances select as a unit.** If the hit record's `parentObjectId` names an
-`Asset2DInsert`, the click expands to every record sharing that parent, across all seven geometry
+**Asset instances select as a unit.** If the hit record's `memoryIDGenerator` names an
+`Asset2DInsert`, the click expands to every record sharing that generator, across all seven geometry
 types. A placed asset therefore behaves as one object to the user without being one object in
 storage.
 
-**Highlight — one 4-byte store per object, and no overlay pass.** The hit ids go into
-`TabCad2DStorage::selectedObjectIds`; a `SelectionRefresh` command wakes the copy thread, which
-diffs that set against its own copy-thread-private `stampedSelection` and writes
-`kCad2DSelectedFlag` into the `flags` word of each affected object's GPU records. The line and curve
-vertex shaders read the bit and override the stroke colour. So there is no selection overlay pass,
-no second draw and no ID render target: the highlight is a property of records that are already
+**Highlight — one 4-byte store per object, zero copy-thread mutexes, and no overlay pass.** The hit
+ids go into `TabCad2DStorage::selectedObjectIds` and are shipped by value in a
+`CommandToCopyThread2DType::SetSelection` command to the copy thread. The copy thread diffs that
+snapshot against its own copy-thread-private `stampedSelection` (taking **no mutex at all**) and
+writes `kCad2DSelectedFlag` into the `flags` word of each affected object's GPU records. The line and
+curve vertex shaders read the bit and override the stroke colour. So there is no selection overlay
+pass, no second draw and no ID render target: the highlight is a property of records that are already
 being drawn.
 
 The flag word is staged **once per object**, not once per record — every record of an object carries
@@ -273,12 +283,12 @@ un-highlights the container it left. Measured on a 2,000,000-line sheet, a selec
 `staged=4 B pages=+0/-0 flags=1 in 0.51 ms`; a click that selects nothing short-circuits before the
 command list is opened at all, at 0.075 ms.
 
-**What is still O(N), deliberately.** The hit test itself scans the active container's records. That
-is a spatial-index problem rather than a paging one and was out of scope by decision,
+**What is still O(N), deliberately.** The hit test itself scans `storageObjects2D` for the active
+container. That is a spatial-index problem rather than a paging one and was out of scope by decision,
 along with the equivalent scans behind snapping candidates and zoom-to-extents. The properties pane
-is no longer among them: `Cad2DReadPaneSelection` runs once per frame per monitor and now resolves
-the selected id through `TabCad2DStorage::recordIndex` in a single lookup instead of scanning up to
-seven vectors.
+is no longer among them: `Cad2DReadPaneSelection` runs once per frame per monitor and resolves the
+selected id via `FindGeometryObject2D` (`O(log N)` binary search on `storageObjects2D` with zero
+extra index memory).
 
 **Not implemented, and no longer obviously wanted:** the `R32_UINT` ID target and the pick compute
 shader this section proposed. The case that would still earn them is hover-highlight at interactive
@@ -293,29 +303,27 @@ would commit, updating with the cursor.
 **The rule the design is built around: the preview must be the thing that lands.** That is not a
 slogan, it is what decides the split.
 
-- The engineering thread BUILDS it, using the same `Build*Record` / `BuildTransform2DResult`
-  functions the committing click uses. Those were factored *out of* the click handlers, not written
-  beside them, so there is no second copy of the geometry to drift.
-- The render thread CONVERTS it, using the same `ToGpu*Record` / `Append*LineRecords` /
-  `AppendTextRecordGeometry` converters the copy thread runs on committed records.
-- What travels between them is therefore an engineering record — `Cad2DPreviewContent`, the seven
-  record vectors plus which view and container they belong to — not a parametric description and not
-  ready-made GPU records. Either of those would have meant a second implementation of the geometry
-  on one side or the other.
+- The engineering thread BUILDS AND CONVERTS it, using the same `Compute*CreationParams` /
+  `Transform*Geometry` math and the same `ToGpu*Record` / `Append*LineRecords` /
+  `AppendTextGeometry` converters that feed the committed copy queue. There is still only one copy
+  of the geometry math and one copy of the GPU conversion — both live in `RenderPage2D.cpp`.
+- What travels between the engineering thread and the render threads is a `Cad2DPreviewGpu` buffer
+  holding parametric GPU records (`Cad2DLineGPURecord` start/end coordinates, `Cad2DCurveGPURecord`
+  analytic curve params, and MSDF text quads) — never line/curve vertices, and never engineering
+  arena pointers. `RenderPage2D-DirectX12` never touches the 2D object model at all.
 
-**Publishing.** Same contract as the snap hover marker: engineering thread writes, render threads
-read, one frame stale, one direction, and a click never reads it back. It is published from inside
-`Cad2DPublishHoverAndPreview` off the *same* `Cad2DResolveSnap` call that publishes the marker — one
-resolve, two publications. Two resolves would have cost a second candidate scan per input drain to
-produce an answer that must be identical anyway; a preview drawn to a different point than the
-marker promises would be worse than no preview at all. `LBUTTONDOWN` re-arms the coalesced hover
+**Publishing — lock-free RCU.** Same contract as the snap hover marker: engineering thread writes,
+render threads read, one frame stale, one direction, and a click never reads it back. It is
+published from inside `Cad2DPublishHoverAndPreview` off the *same* `Cad2DResolveSnap` call that
+publishes the marker — one resolve, two publications. `LBUTTONDOWN` re-arms the coalesced hover
 request so the band re-publishes immediately after a click instead of waiting for the next move.
 
-Correctness is a small dedicated mutex (`previewMutex`), matching `selection2DMutex` next to it. The
-`previewActive` atomic beside it is only a lock-free early-out for the render thread — no tool
-holding an anchor means the mutex is never taken, which is every frame that is not mid-entity. The
-engineering thread builds into a private `previewScratch` and SWAPS, so both keep their buffers and
-publishing at input rate allocates nothing after the first time.
+Publishing uses a lock-free RCU pointer exchange (`std::atomic<Cad2DPreviewGpu*> activePreview`,
+no `previewMutex` on any render thread). The engineering thread writes into a recycled buffer from
+`freePreviews` (reclaimed once `gSafeRetireFence` passes the retirement fence), publishes with
+`memory_order_release`, and retires the previous pointer. Render threads load `activePreview` with
+`memory_order_acquire` and `memcpy` directly into their per-frame upload buffer — zero locks, zero
+stalls, zero `MemoryID` burns on mouse moves.
 
 **Drawing.** Deliberately not a page. The paging allocator, the placement bookkeeping and the
 ExecuteIndirect argument buffer exist for records that persist; a preview is rewritten every mouse
@@ -357,11 +365,9 @@ than nothing: the distance being picked is exactly what the user is looking at. 
 whose defining line the cursor controls — Mirror's axis, Rotate's arm — keep that line on screen
 alongside the transformed geometry, because the geometry alone leaves it invisible.
 
-**The one performance concession.** `BuildTransform2DResult` finds the selection by scanning every
-record vector — fine once per click, but the preview asks on every mouse move. Above
-`kCad2DTransformPreviewMaxRecords` (100,000 live records) the transform preview is skipped; the
-transform itself still commits exactly as before. Lifting that properly means resolving the
-selection through `recordIndex` instead of scanning, which is a change to the *commit* path.
+**Transform preview scales cleanly.** `BuildTransform2DPreviewGpu` resolves only the selected IDs
+in `O(|selected| log N)` via `FindGeometryObject2D` (`storageObjects2D`), so the old 100,000-record
+skip cap (`kCad2DTransformPreviewMaxRecords`) is gone.
 
 **Not previewed:** asset insert (the instance under the cursor before the placing click) and text
 creation, which needs no preview because the draft is already upserted on every keystroke.
@@ -369,7 +375,7 @@ creation, which needs no preview because the draft is already upserted on every 
 **Untested:** the text half of a transform preview. It is implemented and it is reachable — an
 asset instance's selection expands to include its text records — but 2D text cannot be selected by
 clicking, because `Cad2DHandleSelectionClick` hit-tests lines, polylines, polygons, circles,
-ellipses and arcs and never `textRecords`. That gap predates this work.
+ellipses and arcs and never `Text2D`. That gap predates this work.
 
 ## Precision — NOT implemented
 
@@ -423,11 +429,11 @@ complete; the command and soft-delete flag are not written. See `undo-redo.md`.
 
 ## Known constraints worth remembering
 
-- **The 2D render layer structurally depends on the 2D object model**, because
-  `CommandToCopyThread2D` carries engineering records and the copy thread generates the geometry.
-  The 3D half does not have this coupling: `CommandToCopyThread` carries vertices already baked by
-  the engineering thread. Any fix has to move 2D geometry generation to the engineering thread
-  first. It is also why that command is 912 bytes with six of its seven records dead on every one.
+- **The 2D render layer is now decoupled from the 2D object model** (resolved in Step 3(B), matching
+  the 3D architecture): `RenderPage2D.h` and `RenderPage2D-DirectX12.{h,cpp}` no longer include
+  `डेटा-सामान्य-2D.h`. The engineering thread converts 2D objects into parametric GPU records
+  (`Cad2DLineGPURecord`, `Cad2DCurveGPURecord`, `Cad2DTextVertex`) and submits pure GPU commands
+  with zero mutexes in the copy or render pipelines.
 - **`डेटा-सामान्य-2D.h` still holds an earlier, unbuilt 2D schema** alongside the live records. It
   carries layers, line types, indexed colour palettes and explicit draw order — none of which the
   shipped records have — plus `DIMENSION`, `LEADER`, `TABLE` and a true `RECTANGLE`. Neither
@@ -437,304 +443,196 @@ complete; the command and soft-delete flag are not written. See `undo-redo.md`.
 
 **Moved here from `id.md` in August 2026**, when that page was narrowed to ids and references only.
 This is the record of how the 2D world's engineering records became the same kind of object as the
-3D world's, what it cost, and the half that has not happened yet. Identity, references and
-resolution are `id.md`'s subject; residency, sizes and the record types are this page's.
+3D world's — first identity (3A), then arena residency and pipeline decoupling (3B). Identity,
+references and resolution are `id.md`'s subject; residency, arena page types, sizes and the record
+types are this page's.
 
-**Status, 2026-08-26.** Steps 0, 1 and 2 are shipped. Step 3 is half done: all nine 2D record types
-now derive `META_DATA`, so there is ONE object model — but they still live by value in
-`std::vector` on the heap, not in the arena, which is the half `Optional64` waits on.
+**Status — COMPLETE (Steps 0, 1, 2, 3A, and 3B shipped).** All nine 2D record types derive
+`META_DATA`, live in the CPU RAM arena under `ArenaPageType::World2D` (with variable-length
+polyline points, UTF-8 text, and `Optional64` blocks in `ArenaPageType::DynamicBlob`), are indexed
+by `DATASETTAB::storageObjects2D` and reachable by `ResolveObject`, and are completely decoupled
+from `RenderPage2D-DirectX12` with zero mutexes in the 2D copy and render pipelines.
 
 ### The question, and the answer
 
 3D engineering objects derive `META_DATA` and are allocated out of the CPU RAM arena (`राम`, in
-`MemoryManagerCPU.h`). The nine Page2D record types did neither: they were plain structs living by
-value in `std::vector` members of `TabCad2DStorage`.
+`MemoryManagerCPU.h`). The nine Page2D record types originally did neither: they were plain structs
+living by value in `std::vector` members of `TabCad2DStorage`.
 
 That split cost twice. The Properties Pane had to widen its whole accessor contract to `void*`
 because the two worlds had no common base (`propertiesPane.md`, amendment), and `snapping.md` §14
 was about to plan a second candidate gatherer for the same reason — there was no one type to
 dispatch on.
 
-**Answered in two halves.** All nine types now derive `META_DATA`, so there is one object model and
-the second snapping gatherer was never written. They are still value types in `std::vector`, not
-arena objects, which is the half that remains.
+**Answered in full (Option D).** All nine 2D types derive `META_DATA`, are trivially destructible,
+and are allocated directly in the CPU RAM arena (`new (tab.tabNo, ArenaPageType::World2D)`), behind
+the tab's sorted `storageObjects2D` directory.
 
-### What 2D records are today — value records in contiguous vectors
+### What 2D records are today — arena objects with 2nd-level page-type isolation
 
-**STILL TRUE, and it is the half of step 3 that has not happened.** The records derive `META_DATA`
-now, but deriving it changed only their identity: they are still value types in `std::vector`, on
-the CRT heap, and all three consequences below still hold. That is why `Optional64` is still out of
-reach — it is residency, not inheritance, that the arena question is about.
+Every 2D object lives in a 4 MB `CPU_RAM_4MB` arena chunk tagged with `ArenaPageType::World2D` and
+owned by `memoryGroupNo == tab.tabNo`. Rather than creating per-`ObjectType` pages (which would
+fragment badly once thousands of object types exist), the arena adds a **2nd-level `ArenaPageType`
+dimension** orthogonal to `tabNo`:
 
-`std::vector<Cad2DLineRecordCPU>`, `…Circle…`, and seven more, all members of `TabCad2DStorage`.
-They go to the CRT heap, not the arena. Three consequences follow from that, and they are the real
-argument for the current design:
+| `ArenaPageType` | Holds |
+|---|---|
+| `Logical` | `FOLDER`, `PAGE2D`, `SCENE3D` |
+| `World3D` | 3D engineering primitives and members |
+| `World2D` | All nine `Cad2D*RecordCPU` types |
+| `DynamicBlob` | Variable-length `ArenaPoint2DArray`, `ArenaUtf8Text`, and `Optional64` blocks |
+| `IdList` | Reserved for future arena-backed ID lists |
+| `General` | Default fallback for untagged `new (tabNo)` allocations |
 
-1. **The rebuild is a streaming scan.** `RenderPage2D-DirectX12.cpp` walks every record of every
-   type to rebuild a page. Contiguous records stream; arena pointers would not.
-2. **The copy queue ships records by value.** `CommandToCopyThread2D` carries the record itself, so
-   what crosses the engineering→copy thread boundary is a snapshot: trivially safe, no lifetime
-   question, no fence discipline.
-3. **`upsert` is one assignment.** The copy-thread ingest is literally
-   `existing = std::move(updated)`.
+Three architectural properties make this fast and safe:
 
-Per-tab isolation still holds, but structurally (membership in a per-tab struct) rather than through
-the arena's `memoryGroupNo`. Nothing leaks — the vectors die with the tab's `cad2d`.
+1. **Direct per-object allocation + bulk `PrecommitPages`.** `राम` maintains a lock-free
+   `activeChunks[MV_MAX_TABS][kArenaPageTypeCount]` fast-path table (no `unordered_map` on the hot
+   path). Bulk producers (`Cad2DGenerateBulkLines`, `.yyy` load, DXF import) call
+   `cpu.PrecommitPages(tabNo, ArenaPageType::World2D, expectedBytes)` upfront so 1,000,000 objects
+   bump-allocate in ~70 ms without page-allocation stalls or template pool wrappers.
+2. **Option A self-describing `DynamicBlob` headers (16 B).** Every `DynamicBlob` allocation is
+   preceded by `DynamicBlobHeader { ownerMemoryID, slotKind, slotSubIndex, allocatedSize }` so
+   individual `DynamicBlob` pages can be compacted independently in `O(1 page)` by resolving
+   `ownerMemoryID` through the tab's directory — zero cross-page full-tab scans.
+3. **Trivially destructible 2D structs.** `Cad2DPolylineRecordCPU::points` (`ArenaPoint2DArray`)
+   and `Cad2DTextRecordCPU::text` (`ArenaUtf8Text`) store `{chunkIndex, offset, size}`
+   (`ByteArrayData`) pointing into `DynamicBlob`. All nine 2D structs are
+   `static_assert(std::is_trivially_destructible_v<...>)` — closing a tab calls
+   `cpu.notifyTabClosed(tabNo)`, which decommits every chunk across all page types in ~12 ms with
+   zero per-object destructors and zero CRT heap leaks.
 
-Because they are not arena objects, **2D has no id directory and is not reachable by
-`ResolveObject`** (`id.md` §2.2). When residency lands, 2D adopts `id.md` §3.4's sorted per-tab
-directory unchanged — there is no second id mechanism for 2D and no separate 2D id space.
+Per-tab storage mirrors 3D (`id.md` §3.4–3.5): `DATASETTAB::storageObjects2D` holds
+`StoredObject2D { objectType, memoryId, META_DATA* }` in strictly monotonic `memoryID` order (with
+`_DEBUG` sortedness checks), searched in `O(log N)` by `FindGeometryObject2D` and `ResolveObject`.
+Two tiny secondary pointer lists (`assetDefinitions2D`, `textObjects2D`) avoid scanning all 2D
+geometry when rendering the Insert Asset dropdown or rebuilding container MSDF text.
 
-### `Optional64` — built, and why 2D cannot use it yet
+### `Optional64` — built, and now reachable from 2D
 
-Real code in `OptionalProperties.h`, in the vcxproj, driver-tested — and with **no consumer**. The
-`LINE_MEMBER` pilot property was removed again in step 1, so nothing in the application declares an
-optional property today. Say so rather than letting it look wired.
+Real code in `OptionalProperties.h`, in the vcxproj, and now verified on 2D arena objects (though no
+shipped Page2D primitive declares optional properties yet — they arrive with intelligent P&ID / SLD
+types).
 
 **40 bytes inline, and 0 arena bytes until something is set.** Allocation is lazy: `x` and `y` stay
-null until the first `set`, which matters because the eager version would have cost a 100k-element
-DXF import ~9.6 MB and 200k allocations for properties nobody set. The schema is declared through
-an x-macro list per type, generating the enumerators, the byte-size table, `has/get/set/unset` and
-a schema hash.
+null until the first `set`. The schema is declared through an x-macro list per type, generating the
+enumerators, the byte-size table, `has/get/set/unset` and a schema hash.
 
-It needed four additions to the arena, all deriving their answer from an address alone:
+`Optional64` derives its owning tab from `this` via `राम::MemoryGroupOf(this)` and routes all three
+allocations (`OptionalFixedX`, `OptionalDynY`, `OptionalDynProp`) through
+`cpu.AllocateDynamicBlob(..., ownerMemoryID, slotKind, slotSubIndex)` into
+`ArenaPageType::DynamicBlob`. Because `memoryGroupNo == tabNo` was preserved untouched (page type is
+a separate field in `CHUNK_METADATA`, not a different group), `Optional64` stayed 40 bytes and works
+identically on 3D and 2D arena objects:
 
-```text
-राम::MemoryGroupOf(anyPointer)        which tab owns the chunk this address is in
-राम::ChunkIndexOf(anyPointer)         pool-relative chunk index, or kInvalidChunkIndex
-राम::OffsetInChunkOf(anyPointer)      byte offset within that chunk
-राम::AddressOf(chunkIndex, offset)    the inverse
-```
+- Fixed and dynamic properties on a 2D arena object land in the owning tab's `DynamicBlob` pages,
+  carry `ownerMemoryID == object->memoryID` in their 16-byte `DynamicBlobHeader`, and decommit
+  cleanly on `notifyTabClosed(tabNo)`.
 
-`MemoryGroupOf` is what keeps the class at 40 bytes: an **interior** pointer reports the enclosing
-object's group, so `Optional64` finds its own tab from `this` and stores neither a group nor a
-chunk index. The other three let `ByteArrayData` stay position-independent — it holds
-`{chunkIndex, offset}` rather than a pointer, so `DefragmentRAMChunks` can move a dynamic
-property's bytes and rewrite the pair instead of hunting down every copy of an address. Same
-reasoning as `id.md` §3.3's id-not-pointer rule, one level down.
+### Measured sizes and arena throughput
 
-**Copy and move are deleted**, deliberately — a shallow copy would double-free. That single fact is
-why the residency half exists: a type containing an `Optional64` cannot live in a `std::vector`,
-because growth moves its elements.
-
-**AND IT CANNOT BE REACHED FROM OUTSIDE THE ARENA — a correctness constraint, not a preference.**
-`Optional64::set` allocates with `cpu.Allocate(size, cpu.MemoryGroupOf(this))`, and
-`राम::MemoryGroupOf` **returns 0 for any pointer outside the chunk pool**. So an `Optional64` on a
-record living by value in a `std::vector` would not fail — it would silently allocate into **group
-0**, the Application Tab, which never closes. The properties would outlive their tab and
-`notifyTabClosed` would never de-commit them: a slow leak with cross-tab ownership, and no crash to
-find it by.
-
-Two consequences:
-
-1. **2D gets `Optional64` only after 2D objects live in the arena**, and after there is a lookup
-   mechanism to reach them by id. Until both exist, no 2D type declares an optional property.
-   Decided 2026-08-26.
-2. **`memoryGroupNo == tabNo` is load-bearing.** `CPU_RAM_4MB::reset(tabNo)` makes the group the
-   tab, and that identity is the whole reason the address-derived lookup works. Partitioning the
-   arena any other way — per world, per container — means `Optional64` needs a group-to-tab map and
-   stops being 40 bytes. This is the argument against giving 2D its own arena group when it moves:
-   separate accounting is worth a counter, not a partition. It is also what `id.md` §5.6 names as
-   the bill for a process-wide shared catalog.
-
-### Measured sizes
-
-Compiled against the real headers, x64 MSVC, 2026-08-26.
+Compiled against the real headers, x64 MSVC (`/O2`):
 
 ```text
 META_DATA base                              64 B   (was 56 before step 1)
-arena per-allocation overhead                8 B
+arena per-allocation overhead                8 B   (16 B DynamicBlobHeader for DynamicBlob)
 Optional64                                  40 B   (inline; 0 arena bytes until a property is set)
 
-2D CPU records, deriving META_DATA, still by value in std::vector on the heap
-  Cad2DLineRecordCPU       112  (was  88)    Cad2DArcRecordCPU              152  (was 128)
-  Cad2DCircleRecordCPU     104  (was  80)    Cad2DPolylineRecordCPU         112  (was  80)
-  Cad2DEllipseRecordCPU    120  (was  96)    Cad2DTextRecordCPU             160  (was 136)
-  Cad2DPolygonRecordCPU    120  (was  96)    Cad2DAssetDefinitionRecordCPU   88
+2D CPU records — arena-resident (ArenaPageType::World2D), trivially destructible, zero CRT heap
+  Cad2DLineRecordCPU       112               Cad2DArcRecordCPU              152
+  Cad2DCircleRecordCPU     104               Cad2DPolylineRecordCPU          88  (was 112 + vector heap)
+  Cad2DEllipseRecordCPU    120               Cad2DTextRecordCPU             128  (was 160 + string heap)
+  Cad2DPolygonRecordCPU    120               Cad2DAssetDefinitionRecordCPU   88
                                              Cad2DAssetInsertRecordCPU      112
-  (polyline and text carry heap allocations on top, for points and string)
 
-3D arena objects, for scale
+3D arena objects (ArenaPageType::World3D), for scale
   SPHERE 128    CYLINDER 160    CUBOID 152
 ```
 
-+24 bytes per record almost everywhere; polyline paid +32 because its old field order padded
-differently. `sizeof(Cad2DLineRecordCPU) == 112` is static_asserted, the way `META_DATA`'s 64 is.
+Bulk 1,000,000 `Cad2DLineRecordCPU` benchmark against the real arena (`/O2`):
 
-**The bytes were never the problem** — +2.4 MB on a 100k-line DXF, noise on the largest data set the
-application handles, and currently zero extra allocations because the records are not in the arena.
-What the residency half has to answer for is the 100k separate arena allocations it would add, which
-is what the risk list below still calls untested and what the fixed-block idea in step 3 is meant to
-avoid.
+- `PrecommitPages(tab, World2D, 1M * 112 B)`: **64.72 ms**
+- 1,000,000 `new (tab, ArenaPageType::World2D) Cad2DLineRecordCPU()`: **70.31 ms** (**70.3 ns/object**)
+- Resident arena memory: **29 × 4 MB chunks = 116 MB** (strictly `World2D`)
+- `cpu.notifyTabClosed(tab)`: **11.75 ms** → **0 chunks left**
 
-### Why the residency half still matters
+### Why residency mattered
 
-Not memory. **Optional properties on intelligent 2D objects.**
-
-Page2D today is dumb geometry, so it has no optional properties and the arena buys it nothing. That
-ends with P&ID, SLD, PFD and interlock diagrams. A P&ID line is not a line: it carries service,
-fluid, line number, pipe class, insulation spec, tracing, tag, and from/to equipment. Most lines
-carry a few of those; no line carries all of them. That is precisely the case `Optional64` was
-specified for — and the arena constraint above is why it cannot be reached until the records live
-in the arena.
-
-The hazard if that half is skipped is not fat records, it is **a second, parallel optional-property
-mechanism for the 2D side**. Two of everything is the pain the Properties Pane already felt; a
-second `Optional64` would make it structural.
+**Optional properties on intelligent 2D objects** (P&ID, SLD, PFD, interlock diagrams) without
+inventing a parallel 2D optional-property mechanism, **unified `ResolveObject` / `storageObjects2D`**
+without a ~50 MB `recordIndex` hash map, **instant O(chunks) tab teardown** with zero CRT heap
+fragmentation, and **accurate live memory accounting** in the Application Tab's Stats view.
 
 ### The options, and which one landed
 
-Four were weighed: **A** leave the split; **B** a common identity POD header in both types;
-**C** a separate `META_DATA2D`; **D** full unification, 2D deriving `META_DATA` and living in the
-arena behind a directory.
+Four were weighed: **A** leave the split; **B** a common identity POD header; **C** a separate
+`META_DATA2D` (rejected outright); **D** full unification — 2D deriving `META_DATA` and living in
+the arena behind a sorted directory.
 
-**C was rejected outright** — everything it would hold is common to both worlds, so it would have
-guaranteed two of everything forever. **D is the destination.** What has actually been built is
-**B's outcome by D's mechanism**: the records derive `META_DATA` (D's inheritance, not a separate
-header) but stayed value types in `std::vector` (B's residency). That was not a compromise so much
-as the discovery that step 3 is two migrations wearing one number — and it leaves the route to D
-open, because finishing it is now "change where they are allocated" rather than "change the type
-again".
+**Option D has now shipped in full** across Step 3(A) (identity) and Step 3(B) (direct per-object
+arena residency in `ArenaPageType::World2D` + `DynamicBlob` + mutex-free decoupled GPU pipeline).
 
-### Sequencing — and what it came to
+### Sequencing — complete
 
-Steps 0, 1 and 2 are shipped. Step 3 is half done. What follows is the state of each and the facts
-that constrain what is built next; the blow-by-blow of how each landed is in git history.
-
-**Step 0 — `Optional64`. DONE.** Built, driver-tested, and with no consumer — see above for what it
-is, what it cost the arena, and the constraint that governs when 2D can use it.
+**Step 0 — `Optional64`. DONE.** Built, routed to `ArenaPageType::DynamicBlob` with
+`DynamicBlobHeader`, and verified on both 3D and 2D arena objects.
 
 **Step 1 — parenthood. DONE.** `memoryIDContainer` is the container and `META_DATA::memoryIDGenerator`
-is the owner, in both worlds. `META_DATA` went 56 → 64 bytes, now static_asserted; a `uint64_t`
-cannot fit the 7 trailing pad bytes in any field order, so those 7 survive and the next *small*
-field is still free. **There is no `persistedGeneratorId`** — the file stores ONE parent id and the
-loader rebuilds the split from the stored parent's TYPE; `id.md` §2.4 carries that rule. 3D needed
-no change at all: every existing read of `memoryIDContainer` was already container semantics. The 3D
-save path still does not perform the collapse, because no 3D type can generate anything until
-templates exist; a `_DEBUG` `[3d][warn]` fires if one ever sets the field.
+is the owner in both worlds (`META_DATA` = 64 B, static_asserted; no `persistedGeneratorId`).
 
-**Step 2 — page the Page2D world. DONE.** **+5 lines on a 1M-line sheet: 3,386 ms → 1.29 ms,
-30.5 MB staged → 164 bytes. A selection click on a 2M-line sheet costs 4 bytes and 0.51 ms.** The
-design, the cost table, compaction and the full before/after numbers are in *Page2D memory paging —
-as built*, above.
+**Step 2 — page the Page2D world. DONE.** 1 MB per-(container, class) VRAM pages, O(1) append/modify/
+delete/select, GPU-to-GPU compaction.
 
-The RCU clone this step was named after never appeared: a 2D page holds fixed-stride records under
-ONE indirect command, so appends write the unpublished tail and patch `InstanceCount`, edits are
-≤8-byte flag stores, and the only copy is compaction's GPU-to-GPU pack. The word "clone" does not
-occur in the 2D code.
+**Step 3 — migrate the 2D object model. DONE (both 3A Identity and 3B Residency).**
 
-Four things that constrain anything built on top of it:
+- *(A) Identity — DONE.* All nine `Cad2D*RecordCPU` types derive `META_DATA`.
+- *(B) Residency & Decoupling — DONE.* All nine types allocate directly in
+  `ArenaPageType::World2D` (with `PrecommitPages` for bulk paths); `points` and `text` live in
+  `ArenaPageType::DynamicBlob` with 16 B self-describing `DynamicBlobHeader`s; `storageObjects2D`
+  replaces the nine vectors and `recordIndex`; `RenderPage2D-DirectX12` is decoupled from
+  `डेटा-सामान्य-2D.h` with **zero mutexes** in the copy and render pipelines; live preview uses
+  lock-free RCU (`activePreview`); and the Application Tab **Stats** view reports per-`ArenaPageType`
+  4 MB chunk counts live (verified climbing to 30 `World2D` + 1 `DynamicBlob` chunks at 1M lines and
+  returning to 0 across all page types on tab close).
 
-- **The `objectId -> page` registry is copy-thread-private and deliberately NOT a CPU object
-  directory.** It maps to a GPU location, which is what `id.md` §2.5 says `InstanceRegistry` is.
-  Same for `gpuLocation`, the per-page `placements` and `stampedSelection`: all unlocked, so
-  anything touching them lives inside `ProcessCad2DCopyBatch`.
-- **An object never straddles a page** — the registry names one run, so the filler places whole
-  objects and opens a new page for the remainder.
-- **Two commands for one object in one batch used to draw it twice.** The hide pre-pass cannot
-  catch it structurally, so `classify` drops a repeated MODIFY of an id it has already queued and
-  `RegisterPlacement` uses `insert` rather than `operator[]`. Reachable in practice — two clicks of
-  a polyline draining together.
-- **Editing an object moves it to the front of the overlap order**, because a modify is an append.
-  Invisible for opaque strokes on white; real for overlapping coloured geometry. Accepted.
+### Risks — retired / remaining
 
-What it cost that is new and resident: `recordIndex` ~50 MB at a million objects, `gpuLocation`
-another ~50 MB, per-page placement lists ~16 MB. All three are revisited by step 3's residency half.
-The `recordIndex` figure is also the measured datum behind `id.md` §3.4's rejection of a hash map
-as the id directory: ~50 bytes per entry is ~50 GB at a billion objects.
+- **Page2D surface area** — *RETIRED.* Both identity (3A) and residency/decoupling (3B) landed with
+  `validations/yyy_roundtrip` passing 5/5 throughout and 0 compiler warnings.
+- **Silent save/load corruption** — *RETIRED.* Verified by `validations/yyy_roundtrip` (5/5) plus a
+  102,001-object `.yyy` live round-trip benchmark.
+- **Bulk arena allocation throughput** — *RETIRED.* `PrecommitPages` + lock-free `activeChunks`
+  allocates 1,000,000 2D lines in 70.3 ms (70.3 ns/obj) and reclaims them in 11.75 ms.
+- **Arena defragmentation at scale** — *OPEN (future work).* `DefragmentRAMChunks` is not yet
+  wired for live compaction of long-edited tabs, though Option A's 16 B `DynamicBlobHeader`
+  (`ownerMemoryID`, `slotKind`, `slotSubIndex`) puts the self-describing back-link in place so
+  `DynamicBlob` pages can be compacted independently in `O(1 page)` without scanning the tab.
 
-**Step 3 — migrate the 2D object model. IDENTITY DONE, RESIDENCY NOT STARTED.** It is two migrations
-wearing one number, and only the second needs the arena:
+### Incidental findings — status
 
-*(A) Identity — DONE 2026-08-26.* All nine `Cad2D*RecordCPU` types derive `META_DATA`. One object
-model, one type to dispatch on, `dataVersion` in 2D, `dataType` set by every constructor (which
-retired the nine-overload `Cad2DKindOf` table). Records stay value types in `std::vector`. The
-round-trip oracle (`validations/yyy_roundtrip`) stayed green throughout.
-
-Two things worth not re-deriving:
-
-- **A phased migration needs an accessor bridge, and it is what a mechanical rename destroys.**
-  Migrating one type first meant generic code could name neither spelling, so getters and setters
-  overloaded on `const META_DATA&` versus each unmigrated type carried it — the overload set phases
-  itself. Eight generic sites needed it. The bridge was deleted the moment the ninth type landed.
-- **"0 means unassigned" stops being expressible** for memoryID, because `META_DATA`'s constructor
-  issues an id. Every `objectId == 0` sentinel went unreachable and was retired, and three lambdas
-  that set the id to 0 for later assignment now take a fresh one eagerly. No compiler error points
-  at any of it. `persistedId == 0` still means unassigned — `id.md` §2.3 has why that asymmetry is
-  correct.
-
-*(B) Residency — not started.* Payloads into the arena behind a directory; `CommandToCopyThread2D`
-stops shipping records by value and becomes a variant; `Optional64` becomes reachable, but only
-under the group-0 constraint above and once `ResolveObject` reaches 2D. **Worth deciding before
-committing to option D as written: arena-allocated fixed BLOCKS of records rather than one
-allocation per record.** It keeps streaming contiguity inside a block, keeps `MemoryGroupOf` correct
-because the blocks come from the tab's own group, and turns a 100k-object DXF import into ~100
-allocations rather than 100,000 — which is exactly the allocation pattern the risks below still call
-untested.
-
-Left over, cheap, unblocking nothing: decide whether upsert should *increment* `dataVersion` rather
-than overwrite it, and whether `META_DATA` wants a constructor that issues no id — the 912-byte
-`CommandToCopyThread2D` holds all seven geometry types as members and so burns seven ids per
-command constructed.
-
-### Risks
-
-- **Page2D is currently the more complete half of the application** — transforms, assets, DXF
-  import, printing, persistence all live there. Step 3 is weeks, not days.
-  *RETIRED for the identity half, which took hours rather than weeks — 234 mechanical renames the
-  compiler located. It stands for the residency half, which is where the weeks are.*
-- **It runs through the save/load path**, where a defect corrupts user files silently rather than
-  crashing. That path needs round-trip assertions before the migration, not after.
-  *DONE, and it earned its keep: `validations/yyy_roundtrip` was built first and stayed green
-  through every step. Two of its three initial red rounds were the TEST misunderstanding the
-  object model, not defects — which is exactly the confusion worth having before a migration
-  rather than during one.*
-- **Step 2 must justify itself on its own performance numbers** before step 3 is committed to.
-  *SATISFIED — the numbers are above.*
-- **The arena has no defragmentation in service yet** (`DefragmentRAMChunks` exists; the chunk
-  compaction path is not exercised at 2D volumes). A DXF import creating 100k arena objects is a
-  much heavier allocation pattern than anything the arena has carried so far.
-  *STILL LIVE, and now the main risk left in step 3, because it belongs entirely to the residency
-  half. It is also the argument for arena-allocated fixed BLOCKS of records rather than one
-  allocation per record: the same import becomes ~100 allocations instead of 100,000.*
-
-### Incidental findings
-
-Recorded because they surfaced during this analysis, not because they are part of the proposal.
-
-- **`CommandToCopyThread2D` is 912 bytes** — it was 736, and grew by 176 when the seven geometry
-  records it holds as simultaneous members each gained a `META_DATA` base. Six of the seven are dead
-  on every command, so a 100k-record DXF import now pushes ~91 MB through the queue instead of
-  ~11 MB. A variant or union fixes it; step 3's residency half forces the change anyway, because a
-  record that lives in the arena cannot be shipped by value.
-- **The Application Tab's Stats view under-reports.** It reads the arena's `liveChunkCount`, and 2D
-  records are not in the arena — so a 100k-line drawing is invisible to it today.
-- **The 2D object model used to live in a rendering header, and the reason it did is structural.**
-  The nine `Cad2D*RecordCPU` types were declared in `RenderPage2D.h`; they have since moved to
-  `डेटा-सामान्य-2D.h`, which is where the 3D half keeps its equivalents — `RenderScene3D.h` defines
-  no engineering object at all. But the *cause* outlives the file move: the two copy threads are fed
-  differently. `CommandToCopyThread` carries `GeometryData` — vertices baked by `GeometryForObject`
-  on the **engineering** thread — so 3D's render layer never learns what a `CUBOID` is.
-  `CommandToCopyThread2D` carries the engineering records themselves and the copy thread generates
-  the geometry, so 2D's render layer structurally must know the object model. That is also why the
-  command is so large. **Any fix that makes 2D's render layer stop depending on the object model has
-  to move geometry generation to the engineering thread first.**
-- **`डेटा-सामान्य-2D.h` holds an earlier, unbuilt 2D schema** — 18 types, referenced nowhere. Kept
-  rather than deleted, because it is not superseded junk: it carries **layers**, **line types**,
-  indexed colour palettes and explicit draw order, none of which exist in the shipped records, plus
-  `DIMENSION`, `LEADER`, `NURBS`, `TABLE`, `HATCH_STYLE`, `POINT2D` and a true `RECTANGLE`, which
-  have no counterpart at all. Neither generation is a superset of the other, so merging them is a
-  per-field decision belonging with step 3, not a refactor. Each dead type now names its live
-  replacement in a comment.
+- **`CommandToCopyThread2D` 912 B bloat — RESOLVED.** Now carries a pure GPU union payload
+  (`Cad2DLineGPURecord` 32 B / `Cad2DCurveGPURecord` 64 B) instead of seven simultaneous CPU records
+  and no longer burns `MemoryID`s on construction.
+- **Application Tab Stats view under-reporting — RESOLVED.** 2D objects now live in the CPU arena,
+  and the Stats view displays the live per-`ArenaPageType` breakdown (`Logical`, `World3D`,
+  `World2D`, `DynamicBlob`, `General`).
+- **`RenderPage2D-DirectX12` object-model coupling — RESOLVED.** Geometry conversion moved to
+  `RenderPage2D.cpp` on the engineering thread; `RenderPage2D.h` and `RenderPage2D-DirectX12.{h,cpp}`
+  no longer include `डेटा-सामान्य-2D.h`, matching the 3D pipeline.
+- **`डेटा-सामान्य-2D.h` legacy unbuilt schema — STILL PRESENT.** Kept alongside the live records
+  until layers, linetypes, dimensions, leaders, and tables are merged per-field.
 
 ### Settled — do not re-litigate
 
 1. **No `META_DATA2D`.** One object model. The dividing line is containment, not dimensionality —
    `id.md` §2.4.
-2. **No 2D type declares an optional property** until 2D objects are in the arena and a lookup
-   mechanism exists.
-3. **2D adopts `id.md`'s directory and resolution unchanged** when residency lands. No second id
-   mechanism, no separate 2D id space.
+2. **2D types may now declare `Optional64` properties.** Both prerequisites (arena residency under
+   `memoryGroupNo == tabNo` and `ResolveObject` lookup) are satisfied.
+3. **2D uses `id.md`'s sorted per-tab directory (`storageObjects2D`) unchanged.** No second id
+   mechanism, no separate 2D id space, no hash-map `recordIndex`.
+4. **No per-`ObjectType` arena pages and no template block pools.** 2nd-level isolation is by
+   coarse `ArenaPageType` (`Logical`, `World3D`, `World2D`, `DynamicBlob`, `IdList`), with
+   `PrecommitPages` for bulk operations.
 
 ## GPU Tesselation Pros and cons
 ### Pros

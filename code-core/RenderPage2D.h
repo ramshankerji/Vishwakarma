@@ -11,15 +11,15 @@
 
 #include "CommonNamedNumbers.h"   // VishwakarmaStorage::ObjectType
 #include "UserInputProcessing.h"
-/* The nine Cad2D*RecordCPU engineering records, Cad2DPoint2D and the two presentation enums used
-to be declared HERE. They are the 2D object model, not a rendering concern, so they moved to the
-2D data header alongside the original 2D schema - matching the 3D half, where RenderScene3D.h
-defines no engineering object at all and the types live in the 3D data header. This file still
-needs them because CommandToCopyThread2D carries records by value. */
-#include "डेटा-सामान्य-2D.h"
+/* Fully decoupled from the 2D object model (डेटा-सामान्य-2D.h): this header carries only the
+GPU parametric record ABI, view state, lock-free preview payload, and the copy-thread command
+queue - matching RenderScene3D.h, which defines no engineering object at all. */
 
 struct DATASETTAB;
+struct META_DATA;
+struct StoredObject2D;
 struct PropertyTypeDescriptor;
+namespace ExtensionCommunications { struct ImportedAsset2DDefinition; }
 
 // Page2D zoom bounds in pixels per ComputerUnit, shared by every place that clamps or
 // defaults the view zoom (input mapping, wheel zoom, zoom max/window, render constants,
@@ -29,16 +29,15 @@ constexpr float kCad2DZoomMinPixelsPerCU = 0.0001f;
 constexpr float kCad2DZoomMaxPixelsPerCU = 5000.0f;
 
 enum class CommandToCopyThread2DType : uint8_t {
-    AddLine = 0,
-    AddText = 1,
-    AddPolyline = 2,
-    AddPolygon = 3,
-    AddCircle = 4,
-    AddEllipse = 5,
-    AddArc = 6,
-    SelectionRefresh = 7, // No geometry; wakes the copy thread so it notices the selection changed.
-    ReportIngestStats = 8 // Debug diagnostics: print the container's record counts + bbox once
-                          // every command queued before it has been ingested.
+    UpsertLine = 0,           // Single parametric Cad2DLineGPURecord (Line2D)
+    UpsertMultiLines = 1,     // Multiple parametric Cad2DLineGPURecord (Polyline2D / Polygon2D)
+    UpsertCurve = 2,          // Single analytic Cad2DCurveGPURecord (Circle2D / Ellipse2D / Arc2D)
+    AppendText = 3,           // Baked MSDF glyph quads for one newly added Text2D
+    RebuildContainerText = 4, // Baked MSDF glyph quads for all live Text2D of a container
+    HideObject = 5,           // Hide existing GPU run (soft-delete or degenerate geometry)
+    SetSelection = 6,         // Authoritative selected IDs for this tab (eliminates selection mutex on copy thread)
+    ClearTab = 7,             // Retire all active GPU pages/locations for this tab (.yyy reload)
+    ReportIngestStats = 8     // Debug diagnostics
 };
 
 // GPU record 'flags' bit set for the currently selected 2D objects; the 2D vertex shaders read it
@@ -60,6 +59,11 @@ constexpr uint32_t kCad2DHiddenFlag = 2u;
 struct Cad2DFloat2 {
     float x;
     float y;
+};
+
+struct Cad2DDouble2 {
+    double x = 0.0;
+    double y = 0.0;
 };
 
 struct Cad2DLineGPURecord {
@@ -141,93 +145,75 @@ enum class Cad2DTransformKind : uint32_t {
     Move = 5
 };
 
-/* One frame's worth of "what the armed 2D tool would commit if the user clicked right now",
-published by the engineering thread and read by every render thread showing this Page2D. Same
-one-direction, one-frame-stale contract as SnapHoverState: a CLICK never reads this back - the
-click re-resolves from its own pixel, so a stale preview can never become a stale object.
-
-Engineering records rather than a parametric description or ready-made GPU records, deliberately.
-A preview is only worth drawing if it is what lands, so it is BUILT by the same Build*Record code
-the click path uses and CONVERTED by the same ToGpu* / Append* converters the copy thread uses.
-Neither half owns a second copy of the geometry that could drift from the first.
-
-Guarded by TabCad2DStorage::previewMutex, which the render thread holds while it converts straight
-into its upload buffer - so a large selection's preview is never deep-copied per window per frame. */
-struct Cad2DPreviewContent {
+/* One frame's worth of live tool preview, already converted to parametric GPU records (lines/curves)
+and text glyph quads on the engineering thread and published lock-free via atomic RCU pointer swap.
+The render thread reads activePreview with zero mutexes and copies straight into its frame upload
+buffer. Never holds META_DATA / Cad2D*RecordCPU values, so Optional64's deleted copy/move never
+conflicts with previews and mouse moves burn zero MemoryIDs. */
+struct Cad2DPreviewGpu {
     int32_t subTabSlot = -1;      // The view whose cursor produced it; other views must not draw it.
     uint64_t containerMemoryId = 0;
-    std::vector<Cad2DLineRecordCPU> lines;
-    std::vector<Cad2DPolylineRecordCPU> polylines;
-    std::vector<Cad2DPolygonRecordCPU> polygons;
-    std::vector<Cad2DCircleRecordCPU> circles;
-    std::vector<Cad2DEllipseRecordCPU> ellipses;
-    std::vector<Cad2DArcRecordCPU> arcs;
-    std::vector<Cad2DTextRecordCPU> texts;
+    std::vector<Cad2DLineGPURecord> lines;
+    std::vector<Cad2DCurveGPURecord> curves;
+    std::vector<Cad2DTextVertex> textVertices;
+    std::vector<uint32_t> textIndices;
 
-    // clear(), never shrink: this is rewritten at input rate and reuses its capacity every time.
     void Clear() {
         subTabSlot = -1;
         containerMemoryId = 0;
         lines.clear();
-        polylines.clear();
-        polygons.clear();
-        circles.clear();
-        ellipses.clear();
-        arcs.clear();
-        texts.clear();
+        curves.clear();
+        textVertices.clear();
+        textIndices.clear();
     }
     bool Empty() const {
-        return lines.empty() && polylines.empty() && polygons.empty() && circles.empty() &&
-            ellipses.empty() && arcs.empty() && texts.empty();
-    }
-    // Publishing is a swap, not a copy: the engineering thread hands over the buffers it just
-    // filled and takes back the ones the render threads are done with, so a publish every mouse
-    // move allocates nothing after the first.
-    void Swap(Cad2DPreviewContent& other) {
-        std::swap(subTabSlot, other.subTabSlot);
-        std::swap(containerMemoryId, other.containerMemoryId);
-        lines.swap(other.lines);
-        polylines.swap(other.polylines);
-        polygons.swap(other.polygons);
-        circles.swap(other.circles);
-        ellipses.swap(other.ellipses);
-        arcs.swap(other.arcs);
-        texts.swap(other.texts);
+        return lines.empty() && curves.empty() && textIndices.empty();
     }
 };
 
+/* Pure GPU-domain command carrying parametric GPU records (never Cad2D*RecordCPU or META_DATA).
+Single Line2D (32 B) and Circle/Ellipse/Arc (64 B) travel inline with zero heap allocation;
+multi-segment polylines/polygons and text quads use their vectors only when needed. */
 struct CommandToCopyThread2D {
-    CommandToCopyThread2DType type = CommandToCopyThread2DType::AddLine;
+    CommandToCopyThread2DType type = CommandToCopyThread2DType::UpsertLine;
     uint64_t id = 0;
     uint64_t tabID = 0;
     uint64_t containerMemoryId = 0;
-    Cad2DLineRecordCPU line;
-    Cad2DPolylineRecordCPU polyline;
-    Cad2DPolygonRecordCPU polygon;
-    Cad2DCircleRecordCPU circle;
-    Cad2DEllipseRecordCPU ellipse;
-    Cad2DArcRecordCPU arc;
-    Cad2DTextRecordCPU text;
+    union {
+        Cad2DLineGPURecord line;
+        Cad2DCurveGPURecord curve;
+    };
+    std::vector<Cad2DLineGPURecord> multiLines;
+    std::vector<Cad2DTextVertex> textVertices;
+    std::vector<uint32_t> textIndices;
+    std::vector<uint64_t> selectionIds;
+
+    CommandToCopyThread2D() : curve{} {}
 };
 
-void EnqueueCad2DLine(uint64_t tabID, uint64_t containerMemoryId, Cad2DLineRecordCPU line);
-void EnqueueCad2DPolyline(uint64_t tabID, uint64_t containerMemoryId, Cad2DPolylineRecordCPU polyline);
-void EnqueueCad2DPolygon(uint64_t tabID, uint64_t containerMemoryId, Cad2DPolygonRecordCPU polygon);
-void EnqueueCad2DCircle(uint64_t tabID, uint64_t containerMemoryId, Cad2DCircleRecordCPU circle);
-void EnqueueCad2DEllipse(uint64_t tabID, uint64_t containerMemoryId, Cad2DEllipseRecordCPU ellipse);
-void EnqueueCad2DArc(uint64_t tabID, uint64_t containerMemoryId, Cad2DArcRecordCPU arc);
-void EnqueueCad2DText(uint64_t tabID, uint64_t containerMemoryId, Cad2DTextRecordCPU text);
-void EnqueueCad2DSelectionRefresh(uint64_t tabID, uint64_t containerMemoryId);
+void EnqueueCad2DGpuCommand(CommandToCopyThread2D command);
+void EnqueueCad2DGpuCommandBatch(std::vector<CommandToCopyThread2D>& commands);
+void EnqueueCad2DSelectionSnapshot(uint64_t tabID, uint64_t containerMemoryId,
+    std::vector<uint64_t> selectedIds);
+void EnqueueCad2DClearTab(uint64_t tabID);
 void EnqueueCad2DIngestStatsReport(uint64_t tabID, uint64_t containerMemoryId);
 bool HasPendingCad2DCopyCommands();
 void PopAllCad2DCopyCommands(std::vector<CommandToCopyThread2D>& outCommands);
+
+// Engineering-side arena registration & parametric GPU conversion helpers (implemented in RenderPage2D.cpp).
+void Cad2DAppendObjectToTab(DATASETTAB& tab, VishwakarmaStorage::ObjectType type, META_DATA* object);
+void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
+    const META_DATA* object, bool isModify = false);
+void Cad2DEnqueueObjectsBatchForGpu(DATASETTAB& tab, const std::vector<StoredObject2D>& objects);
+void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId);
+uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
+    const ExtensionCommunications::ImportedAsset2DDefinition& definition);
 
 uint64_t Cad2DFindTargetPage2DMemoryId(DATASETTAB& tab);
 bool Cad2DIsActivePage2D(DATASETTAB& tab);
 
 /* One frame's worth of Page2D selection, for the properties pane. The pane runs on a render thread
-and must not hold a pointer into the record vectors, so the field values are COPIED OUT while
-cpuRecordsMutex is held.
+and copies the field values out while tab.storageObjectsMutex is held.
 
 Cad2DReadPaneSelection returns false when the input view is not a Page2D at all - that is the
 caller's signal to fall back to the 3D selection. It returns true with count == 0 for an empty 2D
@@ -265,18 +251,11 @@ void Cad2DBeginAssetInsert(DATASETTAB& tab);
 // instance transform baked in (member = insert + R(rotation) * S(scale) * (master - base),
 // parentObjectId = the new insert), enqueued for rendering. Negative scale mirrors along that
 // axis. Returns false if the definition id is unknown or a scale is zero / non-finite. Locks the
-// tab's cpuRecordsMutex internally.
+// tab's storageObjectsMutex internally.
 bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t definitionObjectId,
     double xCU, double yCU, double scaleX = 1.0, double scaleY = 1.0, double rotationDegrees = 0.0);
-// Creates an asset definition from imported master geometry (DXF BLOCK). The master records are
-// stored hidden (containerMemoryId = 0, parentObjectId = the new definition) and never rendered;
-// their coordinates stay in the block's own frame, baseX/baseY is the insert base point. Assigns a
-// random unique assetNumber. Returns the new definition's memory id (0 on empty masters). Locks the
-// tab's cpuRecordsMutex internally.
-uint64_t Cad2DCreateAssetDefinition(DATASETTAB& tab, double baseX, double baseY,
-    const std::vector<Cad2DLineRecordCPU>& masterLines,
-    const std::vector<Cad2DTextRecordCPU>& masterTexts,
-    const std::vector<Cad2DPolygonRecordCPU>& masterPolygons);
+// Creates an asset definition from imported master geometry (DXF BLOCK) - declared above as
+// Cad2DCreateAssetDefinitionFromImported so RenderPage2D.h stays decoupled from डेटा-सामान्य-2D.h.
 bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input);
 /* Resolves the snap under `input` ONCE and publishes both things that depend on it: the hover
 marker (snapping.md sections 8 and 12) and the in-progress creation / transform preview

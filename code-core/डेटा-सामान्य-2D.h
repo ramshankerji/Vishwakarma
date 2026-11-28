@@ -2,7 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 #include <iostream>
 
@@ -67,27 +70,90 @@ struct Cad2DPoint2D {
     double y = 0.0;
 };
 
-/* ALL NINE 2D RECORD TYPES DERIVE META_DATA. See mv.ramshanker.in/software/2drendering,
-"The 2D object model". This one went first, alone, so the true cost per type was known before the
-other eight followed.
+/* Arena-resident dynamic buffers for variable-length 2D fields (polyline points & text UTF-8).
+Allocated inside ArenaPageType::DynamicBlob with a 16-byte DynamicBlobHeader carrying the owning
+META_DATA::memoryID and slotKind so individual DynamicBlob pages can be compacted without scanning
+the tab. Because neither holds a CRT-heap pointer, all nine Cad2D*RecordCPU structs are trivially
+destructible and decommit with zero leaks on notifyTabClosed. */
+struct ArenaPoint2DArray {
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 }; // blob.size = count * sizeof(Cad2DPoint2D)
 
-There is now ONE object model: 2D and 3D objects share identity, soft-delete, schema version and
-dataVersion, and generic code can dispatch on META_DATA instead of on which vector a record came
-out of. What is NOT yet shared is RESIDENCY - these records still live by value in std::vector on
-the heap, not in the arena - which is the second half of step 3 and what Optional64 waits on.
+    uint32_t count() const { return blob.size / static_cast<uint32_t>(sizeof(Cad2DPoint2D)); }
+    bool empty() const { return count() == 0; }
 
-The seven fields that came out of each type, and what they became:
-    objectId          -> memoryID              parentObjectId -> memoryIDGenerator
-    containerMemoryId -> memoryIDContainer     persistedId, persistedParentId,
-                                               schemaVersion, isDeleted  (same names, inherited)
+    const Cad2DPoint2D* data() const {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const Cad2DPoint2D*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    Cad2DPoint2D* data() {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<Cad2DPoint2D*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
 
-ONE BEHAVIOUR CHANGE TO KNOW ABOUT: META_DATA's constructor issues a memoryID, so `memoryID` is
-NEVER 0 on a fresh record. Code that tested `objectId == 0` to mean "not yet assigned" therefore
-cannot be transliterated - each such site had to be re-read and decided individually. */
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID,
+        const Cad2DPoint2D* src, uint32_t pointCount) {
+        release();
+        if (!src || pointCount == 0) return;
+        const uint64_t bytes = static_cast<uint64_t>(pointCount) * sizeof(Cad2DPoint2D);
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::PolylinePoints, 0);
+        std::memcpy(dst, src, static_cast<size_t>(bytes));
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+struct ArenaUtf8Text {
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 }; // UTF-8 byte sequence (blob.size bytes)
+
+    uint32_t size() const { return blob.size; }
+    bool empty() const { return blob.size == 0; }
+
+    const char* data() const {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const char*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    std::string_view view() const {
+        const char* p = data();
+        return p ? std::string_view(p, blob.size) : std::string_view{};
+    }
+
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, const char* src, uint32_t byteLen) {
+        release();
+        if (!src || byteLen == 0) return;
+        if (byteLen > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(byteLen, memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::TextUtf8, 0);
+        std::memcpy(dst, src, byteLen);
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), byteLen };
+    }
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, std::string_view sv) {
+        assign(memoryGroupNo, ownerMemoryID, sv.data(), static_cast<uint32_t>(sv.size()));
+    }
+
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+/* ALL NINE 2D RECORD TYPES DERIVE META_DATA AND LIVE IN THE CPU RAM ARENA (ArenaPageType::World2D).
+See Migrate2DtoAreana.md and mv.ramshanker.in/software/2drendering, "The 2D object model".
+All nine types are trivially destructible: variable-length payloads (polyline points, text UTF-8)
+live in ArenaPageType::DynamicBlob with 16-byte self-describing headers carrying ownerMemoryID. */
 struct Cad2DLineRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Line2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
     Cad2DLineRecordCPU() {
-        // META_DATA asks every derived type to declare itself; nothing reads this for 2D yet, but
-        // it is what lets generic code stop switching on which vector a record came out of.
         dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Line2D);
     }
     double x1 = 0.0;
@@ -98,21 +164,29 @@ struct Cad2DLineRecordCPU : META_DATA {
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
 };
-/* 88 -> 112 bytes: 43 bytes of hand-rolled identity fields replaced by META_DATA's 64, plus
-padding. Asserted so the next field added here is a deliberate decision rather than a discovery,
-exactly as sizeof(META_DATA) is. Sizes for all nine: 2Drendering.md, "Measured sizes". */
 static_assert(sizeof(Cad2DLineRecordCPU) == 112,
     "Cad2DLineRecordCPU grew - see 2Drendering.md, Measured sizes.");
 
 struct Cad2DPolylineRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Polyline2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
     Cad2DPolylineRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Polyline2D); }
-    std::vector<Cad2DPoint2D> points;
+    ArenaPoint2DArray points;
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    void setPoints(const Cad2DPoint2D* src, uint32_t count) {
+        points.assign(cpu.MemoryGroupOf(this), memoryID, src, count);
+    }
+    void setPoints(const std::vector<Cad2DPoint2D>& src) {
+        points.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()));
+    }
 };
 
 struct Cad2DPolygonRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Polygon2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
     Cad2DPolygonRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Polygon2D); }
     uint32_t lineSegmentCount = 4;
     double centerX = 0.0;
@@ -125,6 +199,8 @@ struct Cad2DPolygonRecordCPU : META_DATA {
 };
 
 struct Cad2DCircleRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Circle2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
     Cad2DCircleRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Circle2D); }
     double centerX = 0.0;
     double centerY = 0.0;
@@ -135,6 +211,8 @@ struct Cad2DCircleRecordCPU : META_DATA {
 };
 
 struct Cad2DEllipseRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Ellipse2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
     Cad2DEllipseRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Ellipse2D); }
     double centerX = 0.0;
     double centerY = 0.0;
@@ -147,6 +225,8 @@ struct Cad2DEllipseRecordCPU : META_DATA {
 };
 
 struct Cad2DArcRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Arc2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
     Cad2DArcRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Arc2D); }
     double centerX = 0.0;
     double centerY = 0.0;
@@ -165,6 +245,8 @@ struct Cad2DArcRecordCPU : META_DATA {
 };
 
 struct Cad2DTextRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Text2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
     Cad2DTextRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Text2D); }
     double x = 0.0;
     double y = 0.0;
@@ -175,13 +257,19 @@ struct Cad2DTextRecordCPU : META_DATA {
     Cad2DTextJustification justification = Cad2DTextJustification::Center;
     float xOffsetCU = 0.0f;
     float yOffsetCU = 0.0f;
-    std::string text;
+    ArenaUtf8Text text;
+
+    void setText(std::string_view sv) {
+        text.assign(cpu.MemoryGroupOf(this), memoryID, sv);
+    }
 };
 
 // Non-parametric asset definition. Virtual container object: never rendered or hit-tested itself.
-// Its master geometry is regular Cad2D*RecordCPU records with parentObjectId = this objectId and
-// containerMemoryId = 0 (so no page ever draws them). assetNumber is the user-visible numeric id.
+// Its master geometry is regular Cad2D*RecordCPU records with memoryIDGenerator = this memoryID and
+// memoryIDContainer = 0 (so no page ever draws them). assetNumber is the user-visible numeric id.
 struct Cad2DAssetDefinitionRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Asset2DDefinition;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kAsset2DDefinitionSchemaVersion;
     Cad2DAssetDefinitionRecordCPU() {
         dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Asset2DDefinition);
     }
@@ -194,9 +282,11 @@ struct Cad2DAssetDefinitionRecordCPU : META_DATA {
 };
 
 // One placed instance of an asset on a Page2D. Virtual container object: never rendered itself;
-// its member records live on the page (containerMemoryId = page) with parentObjectId = this
-// objectId, so the draw side needs no asset awareness. Selection expands through the parent.
+// its member records live on the page (memoryIDContainer = page) with memoryIDGenerator = this
+// memoryID, so the draw side needs no asset awareness. Selection expands through the parent.
 struct Cad2DAssetInsertRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Asset2DInsert;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kAsset2DInsertSchemaVersion;
     Cad2DAssetInsertRecordCPU() {
         dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Asset2DInsert);
     }
@@ -211,6 +301,18 @@ struct Cad2DAssetInsertRecordCPU : META_DATA {
     double scaleY = 1.0;
     double rotationDegrees = 0.0; // Counter-clockwise.
 };
+
+// Arena decommit never invokes C++ destructors (notifyTabClosed decommits whole 4 MB chunks).
+// Asserting trivial destructibility guarantees zero CRT-heap leaks across all nine 2D types.
+static_assert(std::is_trivially_destructible_v<Cad2DLineRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DPolylineRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DPolygonRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DCircleRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DEllipseRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DArcRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DTextRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DAssetDefinitionRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DAssetInsertRecordCPU>);
 
 /* ================================================================================================
    PART 2 - THE ORIGINAL 2D SCHEMA. NOT IN SERVICE. KEPT FOR THE MERGE.

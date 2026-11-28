@@ -18,129 +18,144 @@ once; the two readers just have slightly different views of it.
 
 ## 0. Scope of this iteration
 
-In scope: a per-tab, RAM-only transaction log; undo/redo of property edits, in-place 2D
-transforms, object creation, object deletion, and bulk imports; the ribbon buttons and Ctrl+Z /
-Ctrl+Y routing.
+In scope: a per-tab, RAM-only transaction log; undo/redo of property edits, 3D placement moves,
+in-place 2D transforms, object creation, object deletion, and bulk imports; the ribbon buttons
+and Ctrl+Z / Ctrl+Y / Delete routing.
 
 Out of scope, deliberately: persisting the log to the `.yyy` file (the `object_undo_log` table
 specified in `storage.md` §14.10 is **not** implemented by this work), and the network layer
 itself. The undo history is born when a tab opens and dies when it closes. Saving a file does
 not clear it. The log's *format and retention rules* are nevertheless written so that the future
 network layer can attach to it without reshaping it — that is the point of building one log with
-two readers (§7).
+two readers (§7, §8).
 
 ## 1. What the code looks like today
 
-These facts about the existing code drive every decision below. Each was re-verified against the
-source on 2026-07-20.
+These facts about the existing code drive every decision below. Re-verified against the source
+after the 10M GPU plan and Step 3A/3B 2D Arena unification (2026-11-28).
 
-**1.1 There are two mutation worlds, not one.** 3D engineering objects are `META_DATA`-derived
-structs allocated in the `राम` arena under the tab's `memoryGroupNo`, registered in
-`tab.storageObjects3D` / `tab.storageLogicalObjects`, mutated on the engineering thread under
-`storageObjectsMutex`, and pushed to the GPU as `CommandToCopyThread{ADD|MODIFY|REMOVE}`. 2D CAD
-objects are plain `Cad2D*RecordCPU` structs living in `std::vector`s inside `tab.cad2d`, guarded
-by `cpuRecordsMutex`. The 2D vectors have a subtlety the transaction log must respect: **new 2D
-records are inserted into those vectors by the copy thread**, not the engineering thread. The
-`EnqueueCad2D*` functions push commands onto a FIFO queue; the copy thread drains it and upserts
-by `objectId` into the vectors (`RenderPage2D-DirectX12.cpp:863`). The engineering thread mutates
-*existing* records in place under the mutex (the transform path), but a just-created record may
-still be in flight on the queue. §5 and §9 deal with this.
+**1.1 Both worlds now share one unified arena model.** 3D geometry (`ArenaPageType::World3D`),
+logical containers (`ArenaPageType::Logical`), and all nine 2D `Cad2D*RecordCPU` types
+(`ArenaPageType::World2D`, with variable-length polyline points and UTF-8 text in
+`ArenaPageType::DynamicBlob`) all derive from `META_DATA`, live in the `राम` CPU RAM arena under
+the tab's `memoryGroupNo`, and are indexed in `tab.storageObjects3D`, `tab.storageLogicalObjects`,
+and `tab.storageObjects2D` — all kept strictly sorted by `memoryID` for `O(log N)` lookup via
+`ResolveObject` / `FindGeometryObject3D` / `FindGeometryObject2D`.
+
+The engineering thread is the **sole writer** of CPU truth in both worlds. The earlier
+`cpuRecordsMutex` and copy-thread 2D CPU record ingestion path no longer exist:
+`CommandToCopyThread2D` now carries only GPU-baked parametric records (`UpsertLine`,
+`UpsertMultiLine`, `UpsertCurve`, `AppendText`, `RebuildContainerText`, `HideObject`,
+`SetSelection`). Consequently, there is **no 2D CPU ingestion race** — undo/redo mutates the
+arena object directly on the engineering thread and ships the matching GPU command, identical in
+structure to 3D.
 
 **1.2 There is no delete operation anywhere in the application.** No `Commands::EDIT_DELETE`, no
 `ACTION_TYPE` for it, and nothing in the codebase pushes `CommandToCopyThreadType::REMOVE` —
-the handler at `RenderScene3D-DirectX12.cpp:787` is complete but unreachable. Since undo of a
-create *is* a delete, the delete primitive is on the critical path and is planned here (§6) even
-though it ships as a later phase.
+the 3D copy-thread handler at `RenderScene3D-DirectX12.cpp:1566` is complete (including
+`tabRes.registry` cleanup and fence-gated retirement of `gpuInstanceIndex` and `instanceSlot`)
+but currently unreachable. On the 2D GPU side, `CommandToCopyThread2DType::HideObject`
+(`RenderPage2D-DirectX12.cpp:913`) and `RebuildContainerText` (`RenderPage2D-DirectX12.cpp:900`)
+already exist and handle hiding deleted lines/curves and re-laying out text. **Neither GPU copy
+pipeline needs new command types to support Delete/Restore.** Since undo of a create *is* a
+delete, the delete primitive is on the critical path (§6).
 
-**1.3 Every object type already has protobuf Encode/Decode.** `DataStorage.cpp` contains
-`EncodeSphere` / `DecodeSphere`, `EncodeLine2D` / `DecodeLine2D` and so on for the full type set,
-3D and 2D alike. They are locked inside an anonymous namespace (reopened twice, lines 56 and
-1389) and are therefore unreachable from outside that translation unit. Lifting them out is
-Phase 0.
+**1.3 Protobuf Encode/Decode is already half-lifted.** Every 3D geometry struct already exposes
+public `encode()` and `decode()` member functions beside its geometry code
+(`डेटा-सामान्य-3D.cpp`, `डेटा-पाइप.cpp`, `डेटा-संरचना.cpp`) — including 3D `placement`. The
+remaining 3 logical codecs (`EncodeFolder`/`Page2D`/`Scene3D`) and 9 2D codecs
+(`EncodeLine2D`..`DecodeAsset2DInsert`) still live in the anonymous namespace of
+`DataStorage.cpp:59` (lines 247–609). Phase 0 lifts those out and exposes a single uniform
+`EncodeObjectPayload` / `DecodeObjectPayload` dispatcher across all object types.
 
-**1.4 The arena never frees, and `isDeleted` is a soft flag on both `META_DATA` and every
-`Cad2D*RecordCPU`.** The 2D page rebuild already skips deleted records (`wanted()` in
-`RenderPage2D-DirectX12.cpp:757`) and the 3D copy thread's REMOVE path already soft-deletes the
-GPU record and frees its matrix slot. This means:
+One important boundary in those codecs: **`memoryIDContainer` and `memoryIDGenerator` are NOT
+stored inside the protobuf payload** (in `.yyy`, they live in `object_store` columns rather than
+the blob). Because `Cad2DCreateAssetFromSelection` mutates `memoryIDGenerator` when re-parenting
+selected shapes onto an `Asset2DInsert`, `OBJECT_CHANGE_RECORD` must capture
+`generatorIdBefore` / `generatorIdAfter` explicitly (§3).
+
+**1.4 The arena never frees individual objects, and `isDeleted` is a unified soft flag on
+`META_DATA` (`डेटा.h:249`).** Both 3D and 2D objects inherit `META_DATA::isDeleted` and
+`META_DATA::dataVersion` (`डेटा.h:248`). Because `राम` reclaims memory at tab close via
+`notifyTabClosed` (`MemoryManagerCPU.h:358`) rather than per-object free:
 
 > Undo of a create, and redo of a delete, need **no stored payload at all** — only a list of
-> object ids and a flag to flip. Only *modify* transactions carry before/after bytes.
+> object ids and an `isDeleted` flag flip. Only *update* transactions carry before/after bytes.
 
 That single observation is what makes a 50,000-object DXF import cheap to undo. The same fact
-has a sharp edge, though: `राम` exposes exactly `Allocate` and `notifyTabClosed`
-(`MemoryManagerCPU.h:303-305`). **There is no per-allocation free.** An earlier draft of this
-document placed undo payloads in the arena and "freed them on eviction" — that is
-unimplementable. Payload ownership is resolved in §3.
+still has two edges:
+- **Undo payloads live on the CRT heap, owned by their ring slot** (§2.5), not in `राम`, so
+  eviction actually reclaims the 256 MB payload budget over a long session.
+- **Decoding an updated `Polyline2D` or `Text2D`** calls `setPoints()` / `setText()`, which
+  allocates a fresh `DynamicBlob` in `राम` (`ArenaPageType::DynamicBlob`). The old blob stays
+  dead in the page until future `DynamicBlob` compaction or tab close — the same accepted cost
+  as soft-deleted objects (§6.4).
 
-**1.5 Bulk imports are synchronous on the engineering thread.** The DXF and STD importers do run
-in a separate worker process (`VishwakarmaExtension.exe`), but
-`ExtensionCommunications::RunQueuedStdImport` / `RunQueuedDxfImport` are *blocking* calls: they
-return the complete parsed model, and `ImportStdFileIntoTab` / `ImportDxfFileIntoTab`
-(`विश्वकर्मा.cpp:1144`, `1244`) then materialise every object in one loop on the engineering
-thread. An import is therefore an ordinary transaction — begin before the loop, commit after —
-not the streaming special case an earlier draft designed around (§6.4). A worker crash returns
-null before anything is materialised, so no transaction is ever left open.
+**1.5 Bulk imports are synchronous on the engineering thread.** `VishwakarmaExtension.exe` runs
+out-of-process, but `RunQueuedStdImport` / `RunQueuedDxfImport` block until the parsed model is
+returned, and `ImportStdFileIntoTab` (`विश्वकर्मा.cpp:1890`) / `ImportDxfFileIntoTab`
+(`विश्वकर्मा.cpp:1990`) materialise every object in one loop on the engineering thread. An import
+is therefore an ordinary transaction — begin before the loop, commit after (§6.5). A worker crash
+returns null before anything is materialised, so no transaction is left open.
 
 **1.6 Keyboard shortcuts are mapped on the engineering thread, not in WndProc.** WndProc pushes
-raw `KEYDOWN` into the per-tab `userInputQueue`, and already suppresses that push while a UI text
-field has focus (`uiKeyboardCaptureCount` gate, `Main.cpp:1087`). The engineering thread's
-`KEYDOWN` switch does the mapping — the 'P'-spawns-pyramid example at `विश्वकर्मा.cpp:1930` —
-with Ctrl/Shift/Alt state already tracked in `tab.isCtrlDown` etc. Ctrl+Z, Ctrl+Y and Delete
-follow this exact pattern; they get text-field suppression for free at the WndProc gate.
+raw `KEYDOWN` into the per-tab `userInputQueue` and already suppresses that push while a UI text
+field has focus (`uiKeyboardCaptureCount != 0`, `Main.cpp:1370`, `1410`). The engineering
+thread's `KEYDOWN` switch (`विश्वकर्मा.cpp:2678`) does the mapping, with modifier state already
+tracked in `tab.isCtrlDown` etc. Ctrl+Z, Ctrl+Y, and Delete follow this exact route and inherit
+text-field suppression for free.
 
-**1.7 Ribbon enabled/disabled state is compile-time.** `AllUIControls[]` is `constexpr`
-(`UserInterface.h:463`) and `isEnabled` is a static field. There is currently **no mechanism to
-grey a button at runtime.** Undo/Redo are the first controls whose enabled state changes moment
-to moment, so Phase 2 must add a small runtime-enable hook to the ribbon renderer (§9).
+**1.7 Ribbon runtime state already has an established hook pattern.** `AllUIControls[]` is
+`constexpr` (`UserInterface.h:559`) and `ctrl.isEnabled` is static, so there is no runtime
+greying hook yet — however, `SnapControlLatched(*ribbonTab, ctrl.action)`
+(`UserInterface.cpp:1537`) already demonstrates the exact pattern. Phase 2 adds a sibling
+`ControlRuntimeEnabled(*ribbonTab, ctrl.action)` helper consulted by the hover, click, icon, and
+text paths (`UserInterface.cpp:1540–1610`).
 
 ## 2. Locked design decisions
 
-1. **One chokepoint.** Every mutation to engineering data passes through
+1. **One chokepoint.** Every user mutation to engineering data passes through
    `TransactionBegin` / `RecordObjectChange` / `TransactionCommit` on the engineering thread. No
    mutation site writes an object field without an open transaction. Undo reads the log backwards;
-   the collaboration outbox reads it forwards. The sole sanctioned exception is
-   `Cad2DAutoGenerateDemoContent` and the auto-random-geometry debug scaffolding (§4), which
-   bypass the log entirely.
+   the collaboration outbox reads it forwards. The sole sanctioned exclusions are
+   `Cad2DAutoGenerateDemoContent`, `Cad2DGenerateBulkLines`, `Cad2DModifyBulkLines`, and the
+   debug/stress hotkeys (`विश्वकर्मा.cpp` `#ifdef _DEBUG` block), which bypass the log so dev
+   scaffolding never floods the undo ring.
 2. **Optimistic local-first commit.** Every user action mutates local RAM state immediately and
-   unconditionally, in every mode — solo, offline, or connected. Committing to the upstream
-   authority is asynchronous: the network layer (future) reads committed transactions from the
-   log and submits them; the user is never blocked waiting for the authority. Only when the
-   authority *rejects* a transaction is the user interrupted: they are notified and the rejected
-   work is rolled back on screen (§8). This is what makes the client fully usable as a RAM-only
-   offline client of a centralised data server — disconnected editing is not a special mode, it
-   is just an outbox that has not drained yet (`storage.md` §5's 24-hour grace period bounds it).
-3. **Version-guarded undo.** Each change record stores a guard version (§3, §5). An undo that
-   would write over a version it does not recognise is refused, and the user is told why. Undo
+   unconditionally in every writable mode — solo, offline, or connected. Committing to the
+   upstream authority is asynchronous: the network layer (future) reads committed transactions
+   from the log and submits them; the user is never blocked waiting for the authority. Only when
+   the authority *rejects* a transaction is the user interrupted: they are notified and the
+   rejected work is rolled back on screen (§8). Disconnected editing is not a special mode; it is
+   just an outbox that has not drained yet (`storage.md` §5's 24-hour grace period bounds it).
+3. **Version-guarded undo.** Each change record stores `guardVersion` (§3, §5). An undo that
+   would overwrite a version it does not recognise is refused, and the user is told why. Undo
    never silently discards another author's work. This reuses the
-   `current_object_version == base_object_version` rule from `storage.md` §10.3
-   rather than inventing a second conflict model.
+   `current_object_version == base_object_version` rule from `storage.md` §10.3 rather than
+   inventing a second conflict model.
 4. **Protobuf payloads.** Before/after state is captured as protobuf bytes using the existing
-   `Encode*` / `Decode*` functions, lifted into a shared header. One byte format for the undo log,
-   the `.yyy` file, and future network transport. Schema-versioned for free.
+   object codecs (§1.3). One byte format for the undo log, the `.yyy` file, and future network
+   transport. Schema-versioned for free.
 5. **RAM only, per tab, heap-owned payloads.** The log lives in a fixed-slot ring on
    `DATASETTAB`. Payload bytes and change arrays are **plain heap allocations owned by their ring
-   slot** — not arena allocations, because `राम` cannot free (§1.4) and a churning 256 MB payload
-   budget would otherwise leak without bound over a long session. They are freed at eviction,
-   redo-stack discard, rejection rollback, and tab close (the engineering thread's shutdown path
-   walks the ring). This is a deliberate, documented exception to the arena house style;
-   transaction commit is not a per-frame hot path. Engineering objects themselves stay in the
-   arena. Nothing is written to disk.
-6. **One user gesture, one transaction.** A ribbon click, a committed property edit, or a
-   completed modal transform is exactly one undo step, however many objects it touched. A bulk
-   import is likewise **one** transaction, undone as a single lot. Export is *not* a transaction:
-   it mutates nothing, so under rule 7 it never enters the log (this resolves an inconsistency in
-   an earlier draft that grouped export with import).
+   slot** — not `राम` arena allocations, because `राम` cannot free individual records (§1.4). They
+   are freed at eviction, redo-stack discard, rejection rollback, and tab close. Engineering
+   objects themselves stay in the arena. Nothing is written to disk.
+6. **One user gesture, one transaction.** A ribbon click, a committed property edit, a 3D
+   placement move, a completed modal 2D transform, or a delete is exactly one undo step, however
+   many objects it touched. A bulk import is likewise **one** transaction, undone as a single lot.
+   Export is *not* a transaction: it mutates nothing.
 7. **View state is not undoable.** Camera position, Page2D pan/zoom, selection, sub-tab
-   open/close, pane toggles, and visibility flags are not engineering data and never enter the
-   log. This matches CAD convention: Ctrl+Z after a zoom must undo the last *edit*, not the zoom.
+   open/close, pane toggles, snap settings, and per-viewport hide/show visibility masks are not
+   engineering data and never enter the log.
 8. **Redo is cleared by new local gestures only.** Committing a new *user-initiated* transaction
-   while the redo stack is non-empty discards the redo stack. Two things explicitly do **not**
-   clear it: the inverse transaction an undo publishes to the outbox when connected (§5), and
-   incoming remote deltas (rule 9). No undo trees, no branching history.
+   while `undoCursor > 0` discards the redo stack. Two things explicitly do **not** clear it: the
+   inverse transaction an undo publishes to the outbox when connected (§5), and incoming remote
+   deltas (rule 9). No undo trees, no branching history.
 9. **Remote deltas never enter the undo ring.** Changes published by the authority on behalf of
-   other authors are applied to local state but are not undoable here. Ctrl+Z operates on *my*
-   gestures only; another author's change can only be reversed by editing it, which creates a new
-   transaction of mine. This matches the guard model of §8.
+   other authors are applied to local state (via `todoCPUQueue` on the engineering thread) but are
+   not undoable here. Ctrl+Z operates on *my* gestures only; another author's change can only be
+   reversed by editing it, which creates a new transaction of mine (§8).
 
 ## 3. Data structures
 
@@ -150,17 +165,18 @@ Two records, mirroring `transaction_log` and `object_change_log` from
 ```cpp
 // One entry per changed object within a transaction.
 struct OBJECT_CHANGE_RECORD {
-    uint64_t objectId = 0;          // memoryID. Process-scoped, which is all a RAM-only log needs.
-    uint64_t containerMemoryId = 0; // 2D: owning Page2D (0 for asset masters). 3D: memoryIDContainer.
-                                    // The apply path and the copy-thread commands need it (§5).
-    uint8_t  operationType = 0;     // storage.md §14.8: 1=insert 2=update 4=soft_delete.
-                                    // 3=move and 8=restore are reserved and unused in this
-                                    // iteration; re-parenting travels inside update payloads.
-    uint8_t  world = 0;             // 0 = 3D META_DATA object, 1 = 2D Cad2D record. Selects the apply path.
-    uint16_t objectType = 0;        // VishwakarmaStorage::ObjectType, so the decoder knows which Decode* to call.
-    uint64_t guardVersion = 0;      // The dataVersion the next traversal (undo or redo) must find
-                                    // on the live object. Written at commit as the post-edit
-                                    // version; re-stamped by every undo/redo application (§5).
+    uint64_t objectId = 0;           // memoryID (never reassigned across undo/redo — §9).
+    uint64_t containerMemoryId = 0;  // memoryIDContainer (0 for Asset2DDefinition / root logicals).
+    uint64_t generatorIdBefore = 0;  // memoryIDGenerator before the edit (storage.md §14.8 parent_id_before).
+    uint64_t generatorIdAfter = 0;   // memoryIDGenerator after the edit  (storage.md §14.8 parent_id_after).
+    uint8_t  operationType = 0;      // storage.md §14.8: 1=insert 2=update 4=soft_delete.
+                                     // 3=move and 8=restore are reserved; re-parenting travels via
+                                     // generatorIdBefore/After on update records.
+    uint8_t  world = 0;              // 0 = 3D geometry, 1 = 2D record, 2 = Logical object.
+    uint16_t objectType = 0;         // VishwakarmaStorage::ObjectType for Encode/Decode dispatch.
+    uint64_t guardVersion = 0;       // dataVersion the next traversal (undo or redo) must find on
+                                     // the live object. Written at commit as the post-edit version;
+                                     // re-stamped by every undo/redo application (§5).
 
     // Heap-owned payload bytes (§2.5). Both null for insert/soft_delete — see §1.4.
     std::byte* beforePayload = nullptr;
@@ -172,13 +188,12 @@ struct OBJECT_CHANGE_RECORD {
 // One entry per user gesture.
 struct TRANSACTION_RECORD {
     uint64_t transactionSeq = 0;  // Provisional, tab-local, monotonic. Never a real transaction_seq:
-                                  // the authority assigns those on accept. This value is only the
-                                  // outbox correlation handle. See §7.
+                                  // the authority assigns those on accept. Outbox correlation handle.
     uint16_t transactionKind = 1; // storage.md §14.7: 1=user_edit 3=import 5=delete ...
     uint8_t  outboxState = 0;     // 0=solo/no session, 1=pending send, 2=sent unacked, 3=acked,
-                                  // 4=rejected. Always 0 in this iteration; the field exists so the
-                                  // eviction rule below is written against it from day one.
-    uint32_t commandId = 0;       // Commands:: enum value, so the UI can label the button "Undo Move".
+                                  // 4=rejected. Always 0 in Phases 0-6; present so eviction honours
+                                  // the ack frontier from day one.
+    uint32_t commandId = 0;       // Commands:: enum value, for "Undo Move" / diagnostics.
     uint64_t commitTimeMs = 0;    // GetTickCount64(). Display and diagnostics only, never ordering.
 
     OBJECT_CHANGE_RECORD* changes = nullptr; // Heap-owned array, freed with its payloads.
@@ -190,31 +205,36 @@ struct TRANSACTION_RECORD {
 On `DATASETTAB`, a fixed-slot ring in the house style (no `std::vector` growth in the hot path):
 
 ```cpp
-static constexpr uint32_t MV_MAX_UNDO_TRANSACTIONS = 128;            // ConstantsApplication.h
-static constexpr uint64_t MV_UNDO_PAYLOAD_BUDGET = 256ull << 20;     // 256 MB per tab. ConstantsApplication.h
+static constexpr uint32_t MV_MAX_UNDO_TRANSACTIONS = 128;        // ConstantsApplication.h
+static constexpr uint64_t MV_UNDO_PAYLOAD_BUDGET = 256ull << 20; // 256 MB per tab. ConstantsApplication.h
+
 TRANSACTION_RECORD undoRing[MV_MAX_UNDO_TRANSACTIONS];
-uint32_t undoRingHead = 0;    // Next slot to write.
-uint32_t undoRingCount = 0;   // Live entries, <= MV_MAX_UNDO_TRANSACTIONS.
-uint32_t undoCursor = 0;      // Entries undone but not yet re-done, counted back from head.
+uint32_t undoRingHead = 0;      // Next slot to write (monotonic index; physical slot = index % N).
+uint32_t undoRingCount = 0;     // Live entries, <= MV_MAX_UNDO_TRANSACTIONS.
+uint32_t undoCursor = 0;        // Entries undone but not yet re-done, counted back from head.
 uint64_t undoPayloadBytes = 0;
-std::atomic<bool> canUndo{ false }, canRedo{ false }; // Published for the ribbon (§1.7).
+std::atomic<bool> canUndo{ false };
+std::atomic<bool> canRedo{ false };
+// False when a connected network-child tab is read-only, permission-denied, or past the 24h
+// offline grace period (storage.md §4-6). Always true in solo local editing; gates undo/redo
+// and future edit commands uniformly (§8).
+std::atomic<bool> sessionEditable{ true };
 ```
 
 **Bounds and eviction.** Two independent bounds, whichever binds first: `MV_MAX_UNDO_TRANSACTIONS`
-slots, and the payload budget. Evicting the oldest transaction `delete[]`s its payloads and change
-array and permanently shortens the reachable history — which is correct behaviour, not an error.
-Three refinements:
+slots, and `MV_UNDO_PAYLOAD_BUDGET`. Evicting the oldest transaction `delete[]`s its payloads and
+change array and permanently shortens the reachable history — which is correct behaviour, not an
+error. Three refinements:
 
 - **The ack frontier.** Once a collaboration session exists, eviction may not reclaim a
-  transaction whose `outboxState` is pending or sent-unacked — those entries are the offline
-  work waiting to reach the server, and evicting them would silently lose it. (At minimum the
-  `afterPayload` and guard metadata must survive; the `beforePayload` serves only undo and may be
+  transaction whose `outboxState` is pending (`1`) or sent-unacked (`2`) — those entries are the
+  offline work waiting to reach the server, and evicting them would silently lose it. (At minimum
+  `afterPayload` and guard metadata must survive; `beforePayload` serves only undo and may be
   freed under budget pressure, sacrificing undo-reachability but never the outbox.) A tab that
-  has never connected has no frontier and evicts freely. Extended offline editing therefore grows
-  RAM with unsent transactions; that is the accepted cost of offline-first working, bounded by
-  the 24-hour editing grace period of `storage.md` §5.
+  has never connected (`outboxState == 0`) has no frontier and evicts freely.
 - **Oversized transactions.** A single transaction larger than the whole payload budget still
-  commits — it simply evicts everything else and becomes the only reachable undo step.
+  commits — it simply evicts everything else (subject to the ack frontier) and becomes the only
+  reachable undo step.
 - **Redo discard arithmetic.** When a new gesture commits while `undoCursor > 0` (§2.8), the
   slots in `[head - undoCursor, head)` are freed, `undoRingHead -= undoCursor`,
   `undoRingCount -= undoCursor`, `undoCursor = 0`, and only then is the new entry written.
@@ -225,12 +245,9 @@ No mutex is required for the ring itself. The UI thread never touches it; it pos
 `ACTION_TYPE::UNDO` / `REDO` into `todoCPUQueue` like every other command, and reads the published
 `canUndo` / `canRedo` atomics to grey out the ribbon buttons.
 
-**2D records need a version field.** `META_DATA::dataVersion` already exists (`डेटा.h:103`) and
-already increments on modify (`विश्वकर्मा.cpp:742`). The `Cad2D*RecordCPU` structs have
-`schemaVersion` (the *schema's* version) but no object version. Phase 1 must add a `dataVersion`
-field to each 2D record struct — all nine: the seven shape records plus
-`Cad2DAssetDefinitionRecordCPU` and `Cad2DAssetInsertRecordCPU`. This is the only change to an
-existing data structure that this work requires. Who bumps it is specified in §4.
+**`dataVersion` is already present on every 3D, 2D, and Logical object.** All types derive from
+`META_DATA`, which initialises `uint64_t dataVersion = 1` (`डेटा.h:248`). No existing data
+structure needs new fields for undo/redo.
 
 ## 4. The chokepoint
 
@@ -238,350 +255,372 @@ existing data structure that this work requires. Who bumps it is specified in §
 // All four run on the engineering thread that owns the tab.
 void TransactionBegin(DATASETTAB& tab, Commands commandId, uint16_t transactionKind);
 void RecordObjectChange(DATASETTAB& tab, uint64_t objectId, uint8_t operationType,
-                        uint8_t world, uint16_t objectType);
+                        VishwakarmaStorage::ObjectType objectType);
 void TransactionCommit(DATASETTAB& tab);   // Empty transactions are dropped, not committed.
 void TransactionAbort(DATASETTAB& tab);    // Modal gesture cancelled by ESC.
 ```
 
 Timing rules, by operation:
 
-- **update / soft_delete:** `RecordObjectChange` is called **before** the mutation, while the
-  object still holds its old state: it encodes `beforePayload` there and then. There is no way to
-  accidentally record a "before" that is already modified.
-- **insert:** called **after** the object exists under its final id (there is no before-state to
-  capture and no id until creation). No payloads are stored.
-- Calling `RecordObjectChange` twice for the same object inside one transaction is a no-op the
-  second time: the first capture wins, and the after-payload encoded at commit reflects the final
-  state. One change record per object per transaction.
+- **update (`2`):** `RecordObjectChange` is called **before** the mutation, while the live object
+  still holds its old state: it encodes `beforePayload` and captures `generatorIdBefore` there and
+  then. There is no way to accidentally record a "before" that is already modified.
+- **soft_delete (`4`):** called **before** flipping `isDeleted = true` (or before the loop). No
+  payloads are stored — only the object id, type, container, and `guardVersion` stamped at commit.
+- **insert (`1`):** called **after** the arena object is constructed and registered in
+  `storageObjects3D` / `storageObjects2D` / `storageLogicalObjects` under its final `memoryID`.
+  Because 2D objects are now allocated directly in `राम` by the engineering thread, their
+  `memoryID` is known immediately — no return-value plumbing through `EnqueueCad2D*` is needed.
+  No payloads are stored.
+- Calling `RecordObjectChange` twice for the same `objectId` inside one transaction is a no-op
+  the second time: the first capture wins, and `TransactionCommit` encodes the final after-state.
+  One change record per object per transaction.
 
-`TransactionCommit` walks its own change list, encodes the after-payloads of *update* records
-from the now-mutated objects, and stamps each record's `guardVersion` with the object's post-edit
-`dataVersion`. Call sites therefore need one line before the edit and nothing after it.
+`TransactionCommit` walks its open change list, encodes `afterPayload` and `generatorIdAfter` for
+*update* records from the now-mutated arena objects, stamps each record's `guardVersion` with the
+object's post-edit `dataVersion`, commits the slot to `undoRing`, and refreshes `canUndo` /
+`canRedo`.
 
-**Version-bump responsibility.** Every update site must leave `dataVersion` incremented before
-`TransactionCommit` runs. `ModifyObjectProperty` already does this for 3D
-(`विश्वकर्मा.cpp:742`); the 2D mutation sites gain their bump (under `cpuRecordsMutex`)
-alongside the Phase 1 `dataVersion` field. Insert sites initialise it to 1.
-
-**2D id materialisation.** The `EnqueueCad2D*` functions assign fresh ids *internally* to
-by-value copies — a call site that passes `objectId = 0` never learns the id it just created
-(see the comment at `RenderPage2D.cpp:1113`). Insert records need that id. Phase 1 therefore
-changes the `EnqueueCad2D*` functions to **return the assigned `uint64_t` id**. Call sites that
-do not record transactions simply ignore the return value; nothing else changes.
+**Version-bump responsibility.** Every update and soft-delete site must leave `dataVersion`
+incremented before `TransactionCommit` runs. `ModifyObjectProperty` (`विश्वकर्मा.cpp:934`) and
+`TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1660`) already do this for 3D; Phase 3/4 adds
+`obj->dataVersion++` to the 2D in-place transform, asset re-parenting, and delete sites. Insert
+sites already start at `dataVersion = 1` from `META_DATA`.
 
 Existing mutation sites and where they hook in:
 
 | Site | File | Transaction shape |
 | --- | --- | --- |
-| `ModifyObjectProperty` | `विश्वकर्मा.cpp:711` | 1 update. The cleanest site; Phase 2 wires it first. |
-| `ApplyTransform2DToSelection` (Move, Rotate) | `RenderPage2D.cpp:1065` | N updates. |
-| `ApplyTransform2DToSelection` (Copy, Offset, Mirror) | `RenderPage2D.cpp:1065` | N inserts; sources untouched. |
-| `RegisterGeneratedGeometryElement` | `विश्वकर्मा.cpp:681` | 1 insert per 3D primitive. |
-| `CreateLogicalElement` | `विश्वकर्मा.cpp:524` | 1 insert (Folder / Page2D / Scene3D). |
-| `Cad2DHandleInput` creation paths | `RenderPage2D.cpp:1550` | 1 insert per completed shape. |
-| `Cad2DInstantiateAsset` | `RenderPage2D.cpp:1369` | 1 insert for the insert record + N for its member copies. |
-| `Cad2DCreateAssetFromSelection` | `RenderPage2D.cpp:711` | Mixed: inserts (definition, insert, masters) + updates (re-parented sources). |
-| `ImportStdFileIntoTab` / `ImportDxfFileIntoTab` | `विश्वकर्मा.cpp:1144` / `1244` | 1 transaction, N inserts, begin/commit around the materialisation loop (§1.5, §6.4). |
-| `Cad2DAutoGenerateDemoContent` | `RenderPage2D.cpp:1736` | **Excluded.** Debug scaffolding, not user data. |
-
-The demo/random-geometry generator is deliberately left outside the log. It fires continuously on
-a timer; letting it in would flood the ring and make Ctrl+Z useless during development.
+| `ModifyObjectProperty` | `विश्वकर्मा.cpp:908` | 1 update (3D). Cleanest site; Phase 2 wires it first. |
+| `TranslateSelectedSceneObjects` | `विश्वकर्मा.cpp:1627` | N updates (3D placement). Phase 2. |
+| `ApplyTransform2DToSelection` (Move, Rotate) | `RenderPage2D.cpp:2712` | N updates (2D). Phase 3. |
+| `DeleteSelectedObjects` (**new**) | `विश्वकर्मा.cpp` + `RenderPage2D.cpp` | N soft_deletes (3D geometry + 2D shapes/asset inserts). Phase 4. |
+| `ApplyTransform2DToSelection` (Copy, Offset, Mirror) | `RenderPage2D.cpp:2712` | N inserts (2D); sources untouched. Phase 5. |
+| `RegisterGeneratedGeometryElement` | `विश्वकर्मा.cpp:801` | 1 insert per interactive 3D primitive (or part of an open import tx). Phase 5. |
+| `CreateLogicalElement` | `विश्वकर्मा.cpp:621` | 1 insert (user-triggered Folder / Page2D / Scene3D; skip initial default-tab setup). Phase 5. |
+| `Cad2DHandleInput` creation paths | `RenderPage2D.cpp:3326` | 1 insert per completed 2D shape. Phase 5. |
+| `Cad2DInstantiateAsset` | `RenderPage2D.cpp:3076` | 1 insert for the `Asset2DInsert` + N inserts for its member copies. Phase 5. |
+| `Cad2DCreateAssetFromSelection` | `RenderPage2D.cpp:1188` | Mixed: inserts (definition, hidden masters, insert) + updates (`memoryIDGenerator` re-parent on sources). Phase 5. |
+| `ImportStdFileIntoTab` / `ImportDxfFileIntoTab` | `विश्वकर्मा.cpp:1890` / `1990` | 1 transaction, N inserts, begin/commit around the materialisation loop (§1.5, §6.5). Phase 6. |
+| `Cad2DAutoGenerateDemoContent`, `Cad2DGenerateBulkLines`, `Cad2DModifyBulkLines`, debug stress keys | `RenderPage2D.cpp:3548` / `3592` / `3649`, `विश्वकर्मा.cpp` | **Excluded.** Debug/benchmark scaffolding, not user data. |
 
 ## 5. Executing an undo
 
 Undo pops the transaction at `undoRingHead - undoCursor - 1`, walks its changes **in reverse
-order**, and applies the inverse of each:
+order**, and applies the inverse of each (Redo walks `undoRingHead - undoCursor` **forward**):
 
 | operationType | Undo does | Redo does |
 | --- | --- | --- |
-| insert (1) | `isDeleted = true`; 3D: push `REMOVE`. 2D: `SoftDelete2D` command. | `isDeleted = false`; 3D: re-`ADD` same id. 2D: `Restore2D` command. |
-| update (2) | `Decode*(beforePayload)` into the live object; bump version; regenerate geometry; push `MODIFY` / re-enqueue. | Same with `afterPayload`. |
-| soft_delete (4) | `isDeleted = false`; 3D: re-`ADD`. 2D: `Restore2D`. | `isDeleted = true`; 3D: `REMOVE`. 2D: `SoftDelete2D`. |
+| insert (`1`) | `isDeleted = true`, `dataVersion++`; 3D: push `REMOVE`. 2D: push `HideObject` (or `RebuildContainerText` for `Text2D`). | `isDeleted = false`, `dataVersion++`; 3D: re-`ADD` same `memoryID`. 2D: `Cad2DEnqueueObjectForGpu(..., false)` (or `RebuildContainerText`). |
+| update (`2`) | `DecodeObjectPayload(beforePayload)` + restore `memoryIDGenerator = generatorIdBefore`, `dataVersion++`; 3D: regenerate geometry + push `MODIFY`. 2D: `Cad2DEnqueueObjectForGpu(..., true)` (or `RebuildContainerText`). | Same with `afterPayload` + `generatorIdAfter`. |
+| soft_delete (`4`) | `isDeleted = false`, `dataVersion++`; 3D: re-`ADD` same `memoryID`. 2D: `Cad2DEnqueueObjectForGpu(..., false)` (or `RebuildContainerText`). | `isDeleted = true`, `dataVersion++`; 3D: push `REMOVE`. 2D: push `HideObject` (or `RebuildContainerText`). |
 
 Reverse order matters within a transaction: `Cad2DCreateAssetFromSelection` creates a definition,
-then an insert, then re-parents members. Undoing forward would orphan the members before their
-parent is removed.
+hidden masters, an insert, and then re-parents source shapes onto that insert. Undoing in reverse
+un-parents the source shapes *before* hiding the insert and definition.
 
 **The version guard, both directions.** Before applying a change record (either direction),
 compare the live object's `dataVersion` against the record's `guardVersion`. On refusal the
-transaction is marked non-undoable, the user is told why, and the cursor skips past it (§8). On
+transaction is rejected, the user is told why, and the cursor handles the conflict per §8. On
 success the apply *bumps* the live `dataVersion` (versions are history — they never decrement)
 and **re-stamps `guardVersion` with the version it just produced**, which is exactly what the
 opposite traversal must find. Without the re-stamp, redo would have no valid guard: undo bumps
 the version, so the commit-time value could never match again. In single-user linear undo the
-guard always matches by construction — locally it is an assertion that catches bugs, not a gate
-that fires. It becomes a real gate the moment a peer connects (§8), and costs one atomic read
-either way, which is why it is captured unconditionally from day one rather than retrofitted.
+guard always matches by construction — locally it acts as a consistency check that catches bugs.
+It becomes a live conflict gate the moment a peer connects (§8), and costs one plain integer
+comparison either way.
 
-**3D apply path.** Undo of a 3D update must call `GeometryForObject` and push a `MODIFY`
-exactly as `ModifyObjectProperty` does — decoding the payload only restores the CPU-side struct.
-Undo of a 3D insert pushes `REMOVE`; redo re-pushes `ADD` with the same geometry and the same
-`memoryID` (§9).
+**3D apply path.** Undo/redo of a 3D update decodes the payload (which includes `placement`) under
+a brief `storageObjectsMutex` lock, bumps `dataVersion`, regenerates `GeometryData` via
+`GeometryForObject`, and pushes `CommandToCopyThreadType::MODIFY`. Undo of a 3D insert (or redo
+of delete) flips `isDeleted = true` and pushes `REMOVE`; redo of a 3D insert (or undo of delete)
+flips `isDeleted = false` and re-pushes `ADD` with the **same `memoryID`** (§9).
 
-**2D apply path — always through the copy-thread queue.** All 2D undo/redo mutations flow through
-the same FIFO queue as forward edits, never as direct flag-flips on the vectors:
+**2D apply path.** Because the engineering thread owns `storageObjects2D` directly in `राम`
+(§1.1), every 2D undo/redo mutates the arena object under a brief `storageObjectsMutex` lock and
+ships the matching GPU command on the existing FIFO queue:
+- *Lines / Polylines / Polygons / Circles / Ellipses / Arcs:* `HideObject` on soft-delete /
+  insert-undo; `Cad2DEnqueueObjectForGpu(..., isModify=false)` on restore / insert-redo;
+  `Cad2DEnqueueObjectForGpu(..., isModify=true)` on update.
+- *Text2D:* track dirty text containers across the transaction and call
+  `Cad2DRebuildContainerTextForGpu(tab, container)` **once per affected container** at the end of
+  the transaction (not once per text object, so undoing a 5,000-text DXF import does 1 rebuild
+  instead of 5,000).
+- *Asset2DDefinition / Asset2DInsert:* CPU-only (never drawn on GPU directly); flipping
+  `isDeleted` or decoding their payload updates CPU truth with no GPU command needed.
+- **Batching GPU commands:** an undo/redo touching N objects enqueues all 3D/2D GPU commands under
+  one queue lock so the copy thread drains the entire undo step in a single batch without
+  mid-undo flicker.
 
-- *update:* decode the payload into the live record under `cpuRecordsMutex`, bump `dataVersion`,
-  and re-enqueue it via the existing `Add*` upsert — the pattern the transform path already uses
-  (`RenderPage2D.cpp:1300`).
-- *insert-undo / delete / restore:* two new command types, `CommandToCopyThread2DType::SoftDelete2D`
-  and `Restore2D`, carrying only object ids + container. The copy thread's ingest switch flips
-  `isDeleted` on the stored records; the page rebuild's `wanted()` filter does the rest.
-
-The queue is mandatory because of §1.1: a record created moments ago may not have been ingested
-into the vectors yet. A direct flag-flip on the engineering thread could miss it, and the
-in-flight `Add`'s upsert would then resurrect it. FIFO ordering makes the race impossible — the
-`SoftDelete2D` is always processed after the `Add` it reverses. (The engineering thread's own
-CPU-truth view lags by at most one copy-thread batch; acceptable, and no different from forward
-edits.)
-
-**Bookkeeping that must follow every delete/undo-of-create:** remove the affected ids from the 3D
-selection (`tab.selection`) and the 2D selection set (`selectedObjectIds` under
-`selection2DMutex`), and note that the data tree builder (`UserInterface.cpp:1557`) currently has
-**no `isDeleted` filter** — without adding one, soft-deleted 3D objects remain as ghost nodes in
-the tree (§9, §12).
+**Bookkeeping that must follow every delete / undo-of-create:**
+- Remove affected IDs from 3D selection (`tab.selection`) and 2D selection (`selectedObjectIds`
+  under `selection2DMutex`, plus `EnqueueCad2DSelectionSnapshot`).
+- Every reader of `storageObjects3D`, `storageLogicalObjects`, and `storageObjects2D` must skip
+  `obj->isDeleted`:
+  - Data-tree builder (`UserInterface.cpp:1787–1806`) — currently has **no** `isDeleted` filter!
+  - 2D hit-testing, snap candidate gathering, zoom-to-extents, `Cad2DRebuildContainerTextForGpu`,
+    and 3D snap / zoom-to-extents / properties pane (audit all in Phase 4).
 
 **Undo is itself a transaction, but not a logged one.** An undo does not push a new entry onto the
 ring; it moves `undoCursor`. When peers are connected the undo *is* published to the authority as
-a synthesised forward transaction — a new update whose payload happens to be an older state —
-because the peer has no concept of our local cursor (§8). That publication does **not** clear the
-redo stack (§2.8); only a new local gesture does.
+a synthesised forward transaction — a new update / soft_delete / restore whose payload happens to
+be an older state — because the peer has no concept of our local cursor (§8). That publication
+does **not** clear the redo stack (§2.8); only a new local gesture does.
 
 ## 6. Delete and restore (planned, phased)
 
-Undo of a create requires a delete path, which does not exist. It is designed here and built in
-Phase 4.
+Undo of a create requires a delete path, which does not exist yet. It is designed here and built
+in Phase 4.
 
-**6.1 The command.** A new `Commands::EDIT_DELETE` (random unused 10-digit id) plus
-`ACTION_TYPE::DELETE_SELECTED`, wired through the standard ribbon recipe: `ListOfCommands.h`,
-the translation CSVs + compiled header, `AllUIControls[]` (with `isEnabled = true`), an SVG icon
-+ `SVGIconManifest.h` entry, dispatch in `ProcessPendingUIActions` (`Main.cpp:365`), and a
-handler in the `todoCPUQueue` loop (`विश्वकर्मा.cpp:1986`). The Delete key is mapped in the
-engineering thread's `KEYDOWN` switch (`विश्वकर्मा.cpp:1930`), the same pattern as the 'P' key —
-*not* in WndProc. Text-field suppression comes free: WndProc already withholds `KEYDOWN` from the
-tab while `uiKeyboardCaptureCount != 0` (`Main.cpp:1087`). Ctrl+Z / Ctrl+Y take the identical
-route, using the already-tracked `tab.isCtrlDown`.
+**6.1 The command.** Add `Commands::EDIT_DELETE` (random unused 10-digit id) plus
+`ACTION_TYPE::DELETE_SELECTED = 30041` (alongside `UNDO = 30039` and `REDO = 30040`, the next
+free values after `SNAP_SET_WORKPLANE = 30038` in `UserInputProcessing.h:150`), wired through the
+standard 8-file ribbon recipe: `ListOfCommands.h`, the translation CSVs + compiled header,
+`AllUIControls[]`, an SVG icon + `SVGIconManifest.h`, dispatch in `ProcessPendingUIActions`
+(`Main.cpp:450`), and a handler in the `todoCPUQueue` loop (`विश्वकर्मा.cpp:2933`). The Delete
+key is mapped in the engineering thread's `KEYDOWN` switch (`विश्वकर्मा.cpp:2678`) — *not* in
+WndProc — inheriting `uiKeyboardCaptureCount` text-field suppression automatically. Ctrl+Z and
+Ctrl+Y take the identical route using `tab.isCtrlDown`.
 
-**6.2 The mechanics.** 2D: enqueue `SoftDelete2D` with the selected ids (§5); the page rebuild's
-`wanted()` filter already excludes deleted records. 3D: `isDeleted = true` on the `META_DATA`
-plus a `CommandToCopyThreadType::REMOVE` push — the copy thread's handler is already written and
-correct, including freeing the matrix slot and erasing from `objectLocation`, which is precisely
-what a later redo-of-create needs in order to re-`ADD` under the same id. In both worlds, clear
-the deleted ids from the selection sets and let the data tree filter hide them.
+**6.2 The mechanics.**
+- **3D:** set `obj->isDeleted = true; obj->dataVersion++;`, clear from `tab.selection`, push
+  `CommandToCopyThreadType::REMOVE`. The copy thread handler (`RenderScene3D-DirectX12.cpp:1566`)
+  already soft-deletes the page slot, releases `gpuInstanceIndex` and `instanceSlot` into their
+  fence-gated zombie queues, erases `tabRes.registry.indexOfMemoryId[id]`, and clears
+  `hiddenInstanceMasks` — leaving everything clean for a later `ADD` under the same `memoryID`.
+- **2D:** set `obj->isDeleted = true; obj->dataVersion++;`, remove from `selectedObjectIds`, push
+  `HideObject` for lines/curves and `Cad2DRebuildContainerTextForGpu` once per container with
+  deleted `Text2D`. GPU page compaction (`RenderPage2D-DirectX12.cpp:1328`) already packs out
+  hidden runs automatically once holes reach 25% of page capacity.
 
-**6.3 Scope of v1 delete: geometry only.** `EDIT_DELETE` applies to selected 2D records and 3D
-geometry objects. Logical containers — Folder, Page2D, Scene3D — are **not deletable in v1**:
-deleting a container implies cascade semantics (what happens to its children, its open sub-tab,
-its view state) that deserve their own design pass. The linear undo discipline itself never needs
-container deletion: a container's children were created after it, so undo always reaches them
-first.
+**6.3 Scope of v1 delete: geometry + Asset2D inserts only.**
+- `EDIT_DELETE` applies to selected 3D geometry objects and selected 2D records on the active
+  `Scene3D` / `Page2D`.
+- **Asset2D insert cascade:** per `डेटा.h:225–229`, members of a placed asset belong to their
+  insert via `memoryIDGenerator`. Deleting a selected `Asset2DInsert` (or any member belonging to
+  it) soft-deletes the `Asset2DInsert` and all its live members together in **one** transaction,
+  leaving the `Asset2DDefinition` and its hidden masters untouched so other inserts and future
+  placements keep working.
+- **Logical containers** (`Folder`, `Page2D`, `Scene3D`) are **not deletable in v1**: deleting a
+  container implies cascade semantics (children, open sub-tabs, viewports) that deserve their own
+  design pass. Linear undo never needs container deletion: a container's children were created
+  after it, so undo always reaches them first.
 
-**6.4 Consequence: soft-deleted objects accumulate.** Nothing is ever freed from the arena. A
-long session of create-then-undo leaves dead objects occupying arena bytes and matrix slots. This
-is an accepted cost of the design, bounded in practice by the ring eviction policy. The eventual
-fix is the lifecycle compaction described in `storage.md` §9 (`tombstone_retained` →
-`purged_stub`), which is a file-level operation and out of scope here. It should be recorded as a
-known cost, not discovered later as a leak.
+**6.4 Consequence: soft-deleted objects (and superseded `DynamicBlob`s) accumulate.** Nothing is
+freed from `राम` until tab close. A long session of create-then-undo leaves dead objects in
+`World3D`/`World2D` pages and superseded blobs in `DynamicBlob` pages (GPU memory *is* reclaimed
+via page compaction and zombie-slot recycling). This is an accepted cost of the arena design,
+bounded by tab close in RAM and addressed on disk by `storage.md` §9 lifecycle compaction
+(`tombstone_retained` → `purged_stub`).
 
-**6.5 Bulk import as one transaction.** Because imports are synchronous on the engineering
-thread (§1.5), an import is an ordinary transaction: `TransactionBegin` before the
-materialisation loop, one insert record per created object (ids now available — §4), and
-`TransactionCommit` after. A worker crash returns before anything is created, so no transaction
-opens at all. Since an import is insert-only, its undo record is `N × sizeof(OBJECT_CHANGE_RECORD)`
-with no payloads: a 50,000-object DXF costs a few megabytes and undoes with one `SoftDelete2D`
-batch and one page rebuild. (Should imports ever become streaming/asynchronous, the fallback
-design is to accumulate created ids in a pending list and synthesise the transaction at
-completion — recorded here so it is not re-invented, but not needed today.)
+**6.5 Bulk import as one transaction.** Because imports are synchronous on the engineering thread
+(§1.5), `ImportStdFileIntoTab` and `ImportDxfFileIntoTab` wrap their materialisation loop in one
+`TransactionBegin` / `TransactionCommit`. Since an import is insert-only, its undo record carries
+no payloads — only `N × sizeof(OBJECT_CHANGE_RECORD)`. Undoing a 50,000-object DXF flips
+`isDeleted = true` in RAM and sends one batched `HideObject` + (at most) one
+`RebuildContainerText` per Page2D.
 
 ## 7. Solo and connected sessions: one capture path
 
-**Locked.** An earlier draft debated three options for how much of the transaction protocol
-should run when no peer is connected: (A) always everything, (B) a solo fast path that skips
-capture, (C) always capture, defer only the network work. **Option C is adopted**, for the reason
-the analysis already showed: the two costs people intuitively attribute to "the collaboration
-protocol" — payload encoding and log slots — are *undo* costs that survive removing
-collaboration entirely. Capturing the guard version is one atomic read of a field the code
-already bumps. What is genuinely skippable when solo is exactly the network work: transaction
-hashing, outbox packet building, ack tracking, authority round-trips. So:
+**Locked.** Three options were evaluated for how much of the transaction protocol runs when no
+peer is connected: (A) always everything, (B) a solo fast path that skips capture, (C) always
+capture, defer only the network work. **Option C is adopted:**
 
-- **Always:** full transaction capture — payloads, guard versions, ring entry. One code path, no
-  solo/collaborative divergence bug surface.
+- **Always:** full transaction capture — protobuf payloads, `generatorIdBefore`/`After`,
+  `guardVersion`, ring entry. One code path, no solo/collaborative divergence bug surface.
 - **Only when a session exists:** the outbox reader wakes up, `outboxState` starts moving, the
-  ack frontier constrains eviction (§3), and the version guard becomes a live gate (§8).
-
-This dovetails with the optimistic-commit decision (§2.2): the local mutation and the log entry
-are synchronous and unconditional; upstream submission is asynchronous and additive. Connecting
-to a server changes *what happens to the log afterwards*, never *how mutations are made*.
+  ack frontier constrains eviction (§3), and `guardVersion` + `sessionEditable` act as live
+  collaboration gates (§8).
 
 **The sequence-number rule.** While solo, the tab assigns `transactionSeq` locally and
-monotonically — it is a correlation handle, nothing more. The authority is the only body that may
-assign real sequence numbers (`storage.md` §10.1), delivered in the accept message alongside the
-client's provisional handle. Any code that compares local sequence values across the connect
-boundary is wrong. This is worth stating in the code, not just here. The same applies to
-`META_DATA::dataVersion`: today it starts at 1 per process; when the load/connect layer arrives
-it must be seeded from the persisted `object_version` so guards and server checks speak the same
-numbers (deferred, §8).
+monotonically — it is an outbox correlation handle, nothing more. The authority is the only body
+that may assign real `transaction_seq` values (`storage.md` §10.1), delivered in the accept
+message alongside the client's provisional handle. Any code comparing local sequence values across
+a connect boundary is wrong. Likewise, `META_DATA::dataVersion` starts at `1` today; when the
+load/connect layer arrives it must be seeded from the persisted `object_version` so guards and
+authority checks speak the same numbers.
 
-## 8. What changes when peers connect
+## 8. What changes when peers connect (and network-child rules)
 
-Walking the motivating example. The beam is at 3 m. I move it to 5 m; my client records
+### 8.1 Remote deltas and the version guard
+
+Walking the motivating example: a beam is at 3 m. I move it to 5 m; my client records
 `{objectId, update, guardVersion: 8}` (the post-edit version) and publishes the transaction. A
 peer moves it 5 m → 6 m; the authority commits their change as version 9 and publishes the delta,
-which my client applies (without logging it — §2.9). I now press Ctrl+Z.
+which my client applies on the engineering thread via `todoCPUQueue` — **without logging it to
+`undoRing` (§2.9) and without clearing my redo stack (§2.8)**. I now press Ctrl+Z.
 
-My change record says "restore the payload where length was 3 m, expecting to find version 8".
-The live object is version 9. `9 != 8`, so the guard fires and **the undo is refused**. The user
-sees something like *"Cannot undo: BEAM-104 was changed by another user."* The transaction is
-marked non-undoable and the cursor skips past it; the rest of the history remains reachable.
+My change record expects `dataVersion == 8`. The live object is version `9`. `9 != 8`, so the
+guard fires and **the undo is refused**. The user is told why (e.g., *"Cannot undo: BEAM-104 was
+changed by another user."*). Forcing 3 m would silently destroy the peer's work; applying an
+inverse delta (−2 m → 4 m) would invent an engineering dimension nobody chose or reviewed.
 
-This is the honest outcome. The two alternatives are both worse for engineering data: forcing
-3 m silently destroys the peer's work, and applying an inverse delta (−2 m, giving 4 m) produces
-a beam length that no engineer ever chose and nobody reviewed.
+**OPEN (Phase 7 policy choice):** When the guard refuses a transaction, two cursor policies are
+possible:
+- **Skip-past** (original draft): mark that transaction non-undoable and let the cursor step past
+  it so earlier unrelated gestures stay undoable.
+- **Stop-at-barrier**: halt undo at the conflicted transaction so an earlier gesture cannot undo
+  underneath a peer-modified dependent object.
+Not needed until Phase 7 (in solo mode the guard never fails); keep the decision open until the
+collaboration layer lands.
 
-When the guard *passes* — the common case, where nobody else touched my object — the undo is
-published to the authority as an ordinary forward transaction (a new update whose payload happens
-to be an older state). Peers have no notion of my local cursor and must not need one. This means
-an undo, once accepted, is itself a committed change in the shared history, which is the correct
-semantics: the model moved, everyone sees it move, and the audit trail records who moved it and
-when.
+When the guard *passes* — the common case where nobody else touched my objects — the undo is
+published to the authority as an ordinary **forward transaction** (carrying `base_object_version`
+and the restored state / `soft_delete` / `restore`). Peers have no notion of my local cursor; once
+accepted, the undo is recorded in the shared audit trail as a normal committed change.
 
-**Rejection rollback (the flip side of optimistic commit).** When the authority rejects my
-transaction T — its base version no longer matches, because a peer's change was committed first —
-my client must reconcile the screen with the truth. The rule: **roll back T and every later
-pending-local transaction, in reverse order, using their before-payloads; remove them from the
-ring; notify the user once** with the author and objects involved; then apply the authority's
-published deltas and continue. Rolling back the whole optimistic suffix rather than just T needs
-no dependency analysis and is always correct — a later local transaction may have built on T's
-state. It is deliberately conservative; a refinement that rolls back only transactions whose
-object sets transitively intersect T's is possible later without changing the log format,
-because every transaction already carries its full object list. Rejections are rare (they require
-two authors editing the *same objects* within one round-trip window), so the conservative rule
-costs little in practice.
+### 8.2 Network-originated actions and ID mapping
 
-**Undo of a not-yet-acknowledged transaction is allowed.** The undo passes the local guard by
-construction and publishes its inverse like any other; the authority sees two transactions that
-cancel. If the original is still unsent, the outbox may cancel the pair locally as an
-optimisation — deferred until the outbox exists.
+Network packets carry **persistent IDs** (`persistedId`, permanent band `[2^42, 2^48)` in
+`id.md` §4 / `storage.md` §7.2), never another client's session `memoryID`.
+- On a **remote `insert`**, this client allocates a local `memoryID = MemoryID::next()`, inserts
+  the arena object, and binds `persistedId ↔ memoryID` in the tab's session map.
+- On a **remote `update` / `soft_delete` / `restore`**, this client resolves
+  `persistedId → local memoryID → META_DATA*` and applies it on the engineering thread.
+- When my own **local `insert`** is accepted by the authority, the authority assigns a permanent
+  `persistedId` replacing my provisional `[2^40, 2^41)` id (`storage.md` §7.2). Because
+  `OBJECT_CHANGE_RECORD` keys off **session `memoryID`** (not `persistedId`), the client updates
+  `obj->persistedId` in place and **zero entries in `undoRing` need rewriting**.
 
-**Deferred to the collaboration work, not solved here:** the mechanics of the 24-hour disconnect
-grace period (`storage.md` §5); seeding `dataVersion` from persisted `object_version` on
-load/connect (§7); and the outbox transport itself.
+### 8.3 Operating as a network child: when undo is NOT valid
+
+In `storage.md` §3, a **network child** is a client connected to a central `.zzz` model server or
+subscribed to a local `.yyy` virtual-server host (never acting as a secondary server). Because a
+network child is never authoritative, an undo is always an **optimistic proposal of a forward
+inverse transaction**, and may be invalid for four reasons:
+
+1. **Read-only / Permission denied (`storage.md` §4, §6.2):** If the user lacks write permission
+   on the mounted `.yyy` / folder — or permissions are revoked mid-session by the `.zzz` server —
+   undo is invalid because even an undo requires writing a new forward transaction to the
+   authority. `tab.sessionEditable` flips to `false`, `canUndo` / `canRedo` grey out, and any
+   queued undo is refused with a clear reason.
+2. **Peer modification / tombstone (`storage.md` §9, §10.3):** Caught locally by
+   `live.dataVersion != guardVersion` (or at the authority if the object was concurrently edited,
+   locked, or compacted past `soft_deleted` into `tombstone_retained`).
+3. **Authority rejection in flight (rejection rollback):** Even when local checks pass, a
+   synthesised undo (or any optimistic local edit) can lose a race at the authority. The rule:
+   when the authority rejects transaction `T`, the network layer posts `REJECT_TRANSACTION` to
+   `todoCPUQueue`. The engineering thread **rolls back `T` and every later pending-local
+   transaction in reverse order using their before-payloads, removes them from the ring, notifies
+   the user once** with the author and objects involved, and applies the authority's published
+   deltas. Rolling back the whole optimistic suffix avoids dependency analysis and is always
+   correct.
+4. **Offline 24-hour grace expiry (`storage.md` §5):** While disconnected within the 24-hour grace
+   period, local edits and undo/redo continue optimistically (protected from eviction by the ack
+   frontier; undoing an unsent transaction can later be folded out by the outbox as an
+   optimisation). Once the grace period expires (`STALE - RELOAD REQUIRED`), `tab.sessionEditable`
+   becomes `false` and undo/redo are blocked alongside edits until reconnect/reload.
+
+**Deferred to the collaboration work, not solved here:** the outbox transport itself, 24-hour
+disconnect timer mechanics, seeding `dataVersion` from persisted `object_version` on load/connect,
+and the network-originated delta / `REJECT_TRANSACTION` queue handlers.
 
 ## 9. Hazards
 
-**Object identity across redo.** Redo of a create must reuse the *original* `memoryID`, not
-allocate a fresh one from `MemoryID::next()`. Any other object that referenced it — an
-Asset2DInsert's members via `parentObjectId`, a 3D child's `memoryIDContainer` — would otherwise
-point at a corpse. Since the object is never freed from the arena, reusing its id is natural: the
-undo path flips a flag rather than destroying and recreating.
+**Object identity across redo.** Redo of a create (and undo of a delete) **must reuse the original
+`memoryID`**, never allocate a fresh one from `MemoryID::next()`. Subsequent entries in the redo
+stack, `Asset2DInsert` members (`memoryIDGenerator`), containers (`memoryIDContainer`), and
+future references (`id.md` §3, §5) all address the original `memoryID`. Because arena objects are
+soft-deleted in place, reusing `memoryID` is natural and keeps `storageObjects3D` /
+`storageObjects2D` strictly sorted.
 
-**The 2D ingestion race.** New 2D records enter the vectors on the *copy thread* (§1.1). Any undo
-path that flips `isDeleted` directly on the engineering thread can miss a record still in flight
-on the queue — and the in-flight `Add`'s upsert would then resurrect it. This is why every 2D
-delete/restore travels through the queue as `SoftDelete2D` / `Restore2D` (§5). Do not "optimise"
-this into a direct flag write.
+**`memoryIDGenerator` is outside the protobuf payload.** `Encode*` / `Decode*` serialize geometry
+and style fields only — not `memoryIDContainer` or `memoryIDGenerator`. `OBJECT_CHANGE_RECORD`
+must capture `generatorIdBefore` / `generatorIdAfter` explicitly, or undoing
+`Cad2DCreateAssetFromSelection` will leave source shapes pointing at a soft-deleted
+`Asset2DInsert`.
 
 **Asset2D transactions are multi-object and order-sensitive.** `Cad2DCreateAssetFromSelection`
-produces a definition, hidden master copies, an insert, and re-parented source records in one
-gesture. Its undo must run in strict reverse order (§5), and its change list must include the
-re-parent updates, not just the inserts, or undo will leave the sources pointing at a deleted
-insert.
+creates a definition, hidden masters, an insert, and re-parents source records in one gesture.
+Undo must walk changes in strict reverse order (§5), and Phase 4 delete of an `Asset2DInsert` must
+collect both the insert and every live member whose `memoryIDGenerator == insertId`.
 
-**Copy-thread ordering.** Undo pushes GPU commands onto the same queue as normal edits. They are
-processed in order, so an undo cannot overtake the edit it reverses. But undo must push *the same
-kind* of command the forward path would have — pushing `MODIFY` for an object the copy thread has
-already REMOVEd is a no-op that leaves the screen stale. The `operationType` table in §5 is the
-contract; deviating from it is how ghost geometry appears.
+**Copy-thread ordering (and why the old 2D ingestion race is gone).** Step 3B moved 2D CPU truth
+onto the engineering thread, eliminating the old copy-thread CPU vector race. GPU commands still
+flow over FIFO queues (`commandToCopyThreadQueue` for 3D, `CommandToCopyThread2D` queue for 2D),
+so undo must push the *exact* GPU command matching the transition (`REMOVE` vs `ADD` vs `MODIFY`
+in 3D; `HideObject` vs `Upsert*` vs `RebuildContainerText` in 2D). Pushing `MODIFY` for an object
+already `REMOVE`d on the 3D copy thread is a no-op that leaves the screen stale.
 
-**The engineering thread is the sole writer, and must stay so.** The ring is lock-free precisely
-because only one thread touches it. A future "undo from the network thread" or "undo from the
-extension worker" would break this silently. Undo requests must always arrive as
-`ACTION_TYPE::UNDO` on `todoCPUQueue` — including the future rejection-rollback path (§8), which
-the network layer must post as a queue action, never execute itself.
+**The engineering thread is the sole writer, and must stay so.** `undoRing` is lock-free precisely
+because only one thread touches it. Any future network delta, permission revocation, or rejection
+rollback must be posted onto `todoCPUQueue`, never executed from the network or extension thread.
 
-**Modal gestures and undo must not interleave.** If an `UNDO` action arrives while a modal
-gesture is armed or mid-flight (a transform awaiting its second click, a polyline under
-construction), the gesture is cancelled first — the same path ESC takes, i.e. `TransactionAbort`
-plus the existing cancel functions — and only then does the undo execute. Undoing underneath a
-half-finished gesture would let the gesture commit against state that no longer exists.
+**Modal gestures and undo must not interleave.** If `UNDO`, `REDO`, or `DELETE_SELECTED` arrives
+while a modal gesture is armed or mid-flight (a 2D creation tool, 2D transform, 3D primitive
+placement, or zoom-window), cancel the gesture first (`TransactionAbort` + existing cancel
+functions, identical to ESC) and only then execute the action.
 
-**Ctrl+Z during text editing.** WndProc already withholds `KEYDOWN` from the tab while
-`uiKeyboardCaptureCount != 0` (`Main.cpp:1087`), so shortcuts cannot fire from inside a text
-field — the same trap the 'P' key (spawn pyramid) already hit and solved during the
-properties-pane work. The hazard now is architectural: keep Ctrl+Z / Ctrl+Y / Delete on that
-gated route (engineering-thread `KEYDOWN` mapping). Any second route that bypasses the gate
-reintroduces the bug.
+**Ctrl+Z / Delete during text editing.** WndProc already gates `KEYDOWN` on
+`uiKeyboardCaptureCount != 0` (`Main.cpp:1370`, `1410`). Keep Ctrl+Z, Ctrl+Y, and Delete on the
+engineering-thread `KEYDOWN` route (`विश्वकर्मा.cpp:2678`) so shortcuts can never fire while
+typing in a properties field or text box.
 
-**The ribbon cannot grey buttons at runtime yet.** `AllUIControls[]` is `constexpr`; `isEnabled`
-is compile-time (§1.7). Phase 2 must add a small runtime-enable check — the draw loop and the
-click hit-test (`UserInterface.cpp:484`, `1299`) consult the active tab's `canUndo` / `canRedo`
-atomics for these two controls. Without it, Undo/Redo render permanently active and clicking them
-at history ends is a silent no-op at best.
+**Runtime ribbon button greying.** `AllUIControls[]` is `constexpr` (`UserInterface.h:559`). Phase
+2 must add `ControlRuntimeEnabled(*ribbonTab, ctrl.action)` alongside `SnapControlLatched`
+(`UserInterface.cpp:1537`) so Undo/Redo visibly disable and ignore clicks when `canUndo`/`canRedo`
+is false or `!sessionEditable`.
 
-**Data-tree ghosts.** The tree builder (`UserInterface.cpp:1557`) iterates `storageObjects3D`
-with no `isDeleted` filter. Undo of a 3D create (or a Phase 4 delete) removes the object from
-screen but would leave its node in the tree. The filter is one line; it must land with Phase 4.
+**`isDeleted` ghosts across readers.** The data-tree builder (`UserInterface.cpp:1787–1806`)
+currently iterates `storageLogicalObjects` and `storageObjects3D` with no `isDeleted` filter.
+Phase 4 must add that filter and audit 2D/3D hit-testing, snap candidate gathering,
+zoom-to-extents, and `Cad2DRebuildContainerTextForGpu` so soft-deleted objects never appear as
+ghosts, snap targets, or selection hits.
 
-**Eviction versus the outbox.** The eviction policy serves undo; the ack frontier (§3) serves the
-outbox. They must be implemented as one function with two constraints, not two functions — a
-refactor that "simplifies" eviction to pure slot-count reasoning will silently drop unsent
-offline work the day the network layer arrives.
+**Eviction versus the outbox.** Eviction (undo budget) and the ack frontier (outbox protection)
+must live in one function with two constraints — never simplify eviction to pure slot count, or
+unsent offline work will be silently dropped once the network layer arrives.
 
 ## 10. Implementation phases
 
-Each phase is independently shippable and independently verifiable.
+Each phase is independently buildable and verifiable.
 
 | Phase | Work | Verify |
 | --- | --- | --- |
-| 0 | Lift `Encode*` / `Decode*` out of `DataStorage.cpp`'s anonymous namespaces (lines 56, 1389) into a shared header/namespace. No behaviour change. | Save a tab to `.yyy`, reload, byte-identical round trip; build stays warning-free. |
-| 1 | `TRANSACTION_RECORD` / `OBJECT_CHANGE_RECORD`, the ring on `DATASETTAB`, the four chokepoint functions, heap payload ownership, `dataVersion` on the nine 2D record structs, `EnqueueCad2D*` return the assigned id. No call sites yet. | Synthetic test: commit 200 transactions into a 128-slot ring; oldest evict correctly; `undoPayloadBytes` returns to zero after ring clear; no heap leaks under CRT debug heap. |
-| 2 | Wire `ModifyObjectProperty`. Add `Commands::EDIT_UNDO` / `EDIT_REDO`, `ACTION_TYPE::UNDO` / `REDO`, ribbon buttons + the runtime-enable hook (§1.7), Ctrl+Z / Ctrl+Y mapping in the engineering thread's `KEYDOWN` switch. | Edit a sphere radius in the properties pane → Ctrl+Z visibly restores the old radius and the pane re-reads it; Ctrl+Y re-applies; buttons grey out at both ends of the history; Ctrl+Z inside a text field does nothing to the model. |
-| 3 | 2D in-place transforms: Move and Rotate (N-update transactions, `dataVersion` bumps at the 2D sites). | Move a 5-object selection, Ctrl+Z returns all 5 to their original coordinates in one step; Ctrl+Y re-applies. |
-| 4 | Delete + restore (§6): `EDIT_DELETE`, Delete-key mapping, 3D `REMOVE` push, `SoftDelete2D` / `Restore2D` commands, selection cleanup, data-tree `isDeleted` filter. | Delete a mixed 2D/3D selection → gone from screen and tree; Ctrl+Z → all back with identical ids; Ctrl+Y → gone again. |
-| 5 | Create transactions: all `CREATE_*`, Copy/Offset/Mirror, asset insert, asset-from-selection. | Create a sphere → Ctrl+Z removes it → Ctrl+Y restores it **with the same memoryID**; asset-from-selection undoes without orphaning members. |
-| 6 | Bulk import as one transaction (§6.5). | Import a DXF of N objects → Ctrl+Z clears the page in a single step → Ctrl+Y restores all N. |
-| 7 | Activate the version guard as a live gate and its rejection UX; rejection rollback (§8). Deferred until the collaboration layer exists. | Two clients, the §8 beam scenario: the undo is refused naming the other author, and history beyond it stays reachable; a rejected transaction rolls back the optimistic suffix with one notification. |
+| **0** | Lift the remaining 2D + Logical `Encode*`/`Decode*` out of `DataStorage.cpp`'s anonymous namespace (lines 247–609) into a shared `DataStorageCodec.h/.cpp` (or beside `DataStorage.h`) and expose unified `EncodeObjectPayload` / `DecodeObjectPayload` covering all 3D (delegating to existing `.encode()`/`.decode()`), 2D, and Logical types. Zero behaviour change. | Debug x64 builds with 0 warnings; `validations/yyy_roundtrip/RunRoundTrip.ps1` **5/5 PASS**. |
+| **1** | `TransactionLog.h/.cpp`: `OBJECT_CHANGE_RECORD` (incl. `generatorIdBefore`/`After`), `TRANSACTION_RECORD`, fixed-slot ring + `canUndo`/`canRedo`/`sessionEditable` on `DATASETTAB`, `TransactionBegin`/`RecordObjectChange`/`TransactionCommit`/`TransactionAbort`, `ExecuteUndo`/`ExecuteRedo`, eviction + ack-frontier + redo-discard logic, tab-close ring cleanup. No call sites yet. | Standalone unit test: commit 200 transactions into 128-slot ring; verify eviction, payload budget, ack-frontier pin, redo-branch discard, `undoPayloadBytes == 0` after clear, zero leaks. |
+| **2** | Wire `ModifyObjectProperty` (`विश्वकर्मा.cpp:908`) and `TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1627`). Add `Commands::EDIT_UNDO` / `EDIT_REDO`, `ACTION_TYPE::UNDO = 30039` / `REDO = 30040`, ribbon buttons + `ControlRuntimeEnabled` hook (`UserInterface.cpp:1537–1610`), and Ctrl+Z / Ctrl+Y in engineering-thread `KEYDOWN` (`विश्वकर्मा.cpp:2678`) with modal-tool cancel-first guard. | Edit sphere radius in Properties Pane & move 3D selection → Ctrl+Z visibly restores and pane updates → Ctrl+Y re-applies; buttons grey at history ends; Ctrl+Z inside text field does nothing to model. |
+| **3** | Wire 2D in-place transforms (`Move` and `Rotate`) in `ApplyTransform2DToSelection` (`RenderPage2D.cpp:2712`) with `dataVersion++` and batched GPU re-enqueue (`Upsert*` / `RebuildContainerText`). | Move & Rotate a mixed 2D selection (line, circle, polyline, text) → Ctrl+Z restores all in one step → Ctrl+Y re-applies. |
+| **4** | Delete + restore (§6): `Commands::EDIT_DELETE`, `ACTION_TYPE::DELETE_SELECTED = 30041`, ribbon button + Delete-key mapping, `DeleteSelectedObjects` (3D `REMOVE`, 2D `HideObject` + `RebuildContainerText`, Asset2D insert+members cascade), selection cleanup, `isDeleted` filter in Data Tree (`UserInterface.cpp:1787–1806`) and all 2D/3D hit-test/snap/extents scans. | Delete mixed 3D + 2D selection (including an Asset2D insert) → gone from screen, tree, snap, hit-test → Ctrl+Z restores all with **identical `memoryID`s** → Ctrl+Y deletes again; `.yyy` round-trip **5/5 PASS**. |
+| **5** | Create transactions: all `CREATE_*` 3D primitives (`RegisterGeneratedGeometryElement`), user `CreateLogicalElement`, 2D interactive creation (`Cad2DHandleInput`), 2D `Copy`/`Offset`/`Mirror`, `Cad2DInstantiateAsset`, `Cad2DCreateAssetFromSelection` (inserts + `generatorIdBefore`/`After` updates). | Create 3D & 2D shapes → Ctrl+Z removes → Ctrl+Y restores with **identical `memoryID`**; `CreateAssetFromSelection` → Ctrl+Z un-parents sources cleanly without orphans. |
+| **6** | Bulk import as one transaction (§6.5): wrap `ImportStdFileIntoTab` (`विश्वकर्मा.cpp:1890`) and `ImportDxfFileIntoTab` (`विश्वकर्मा.cpp:1990`) in `TransactionBegin` / `TransactionCommit`. | Import a DXF/STD → single Ctrl+Z clears the whole import → Ctrl+Y restores all objects cleanly. |
+| **7** | Collaboration gates (deferred until network layer): live `guardVersion` refusal UX, outbox forward reader + synthesised undo publication, authority `REJECT_TRANSACTION` suffix rollback, remote-delta `persistedId ↔ memoryID` apply path, and `sessionEditable` read-only / permission / 24h-expiry gating for network children (§8). | Two-client conflict, read-only refusal, and authority-rejection suffix-rollback tests. |
 
 ## 11. Explicit non-goals
 
 Listed so each is a conscious cut rather than an oversight: persistence of the undo log across
-sessions (the `object_undo_log` table stays unimplemented); the network/outbox transport itself
-(this iteration ships the log format, `outboxState`, and the eviction frontier rule, but no code
-reads the log forward yet); undo trees or branching history; selective / out-of-order undo of an
-arbitrary older transaction (the §8 rejection rollback is not selective undo — it is a
-last-in-first-out rollback of the optimistic suffix, which preserves linearity); cross-tab undo;
-delete of logical containers (§6.3); merging adjacent transactions (e.g. coalescing a drag into
-one step — every gesture is already one step, but a sequence of small typed edits is not
-coalesced); undo of view state, visibility, or selection; and automatic property-level merge of
-conflicting concurrent edits, which `storage.md` §10.3 already advises against for engineering
-objects.
+sessions (`object_undo_log` stays unimplemented); the network/outbox transport itself (Phases 0–6
+ship the log format, `outboxState`, `sessionEditable`, and the eviction frontier rule, with no
+forward outbox reader yet); undo trees or branching history; selective / out-of-order undo of an
+arbitrary older transaction (the §8 rejection rollback is LIFO suffix rollback, preserving
+linearity); cross-tab undo; delete of logical containers (§6.3); merging adjacent transactions;
+undo of view state, visibility, snap settings, or selection; and automatic property-level merge of
+conflicting concurrent edits (`storage.md` §10.3).
 
 ## 12. Where the code changes
 
-The complete file map for Phases 0–6, so an implementing session can navigate directly. "New"
-marks files that do not exist yet.
+The complete file map for Phases 0–6 against the current codebase. "New" marks files that do not
+exist yet.
 
 | File | Phase | Change |
 | --- | --- | --- |
-| `code-core/DataStorage.cpp` | 0 | Move `Encode*` / `Decode*` out of the anonymous namespaces (lines 56, 1389); no behaviour change. |
-| `code-core/DataStorage.h` (or a new `DataStorageCodec.h`) | 0 | Public declarations for the lifted codecs. |
-| `code-core/TransactionLog.h` / `.cpp` — **new** | 1 | `OBJECT_CHANGE_RECORD`, `TRANSACTION_RECORD`, ring operations, the four chokepoint functions, the undo/redo executors, eviction + budget + redo-discard logic. |
+| `code-core/DataStorage.cpp` | 0 | Move the 3 logical + 9 2D `Encode*`/`Decode*` codecs out of the anonymous namespace (lines 247–609) and call the shared dispatcher. |
+| `code-core/DataStorageCodec.h` / `.cpp` — **new** | 0 | Shared `EncodeObjectPayload` / `DecodeObjectPayload` across all 3D (calling `.encode()`/`.decode()`), 2D, and Logical types. |
+| `code-core/TransactionLog.h` / `.cpp` — **new** | 1 | `OBJECT_CHANGE_RECORD`, `TRANSACTION_RECORD`, ring operations, chokepoint functions, undo/redo executors, eviction + ack-frontier + redo-discard logic. |
 | `code-core/ConstantsApplication.h` | 1 | `MV_MAX_UNDO_TRANSACTIONS`, `MV_UNDO_PAYLOAD_BUDGET`. |
-| `code-core/विश्वकर्मा.h` | 1 | `DATASETTAB` gains the ring members, `canUndo` / `canRedo` atomics, and the open-transaction state; ring cleanup in the engineering-thread shutdown path. |
-| `code-core/RenderPage2D.h` | 1 | `dataVersion` on the nine `Cad2D*RecordCPU` structs; `EnqueueCad2D*` signatures return `uint64_t`; declare `EnqueueCad2DSoftDelete` / `EnqueueCad2DRestore`. |
-| `code-core/डेटा.h` | — | **No change.** `META_DATA::dataVersion` already exists (line 103). |
-| `code-core/RenderScene3D-DirectX12.cpp` | — | **No change.** The `REMOVE` handler (line 787) is already correct; Phase 4 merely starts pushing to it. |
-| `code-core/विश्वकर्मा.cpp` | 2,4,5,6 | Wire `ModifyObjectProperty` (711); `RegisterGeneratedGeometryElement` inserts (681); `CreateLogicalElement` (524); import loops (1144, 1244); Ctrl+Z / Ctrl+Y / Delete in the `KEYDOWN` switch (1930); `UNDO` / `REDO` / `DELETE_SELECTED` handlers in the `todoCPUQueue` loop (1986); publish `canUndo` / `canRedo` after every commit/undo/redo. |
-| `code-core/UserInputProcessing.h` | 2,4 | `ACTION_TYPE::UNDO = 30031`, `REDO = 30032`, `DELETE_SELECTED = 30033` (next free values after 30030). |
-| `code-core/ListOfCommands.h` | 2,4 | `Commands::EDIT_UNDO` / `EDIT_REDO` / `EDIT_DELETE`, random unused 10-digit ids. |
-| `code-core/UserInterface.h` | 2,4 | `AllUIControls[]` entries for the three commands (`isEnabled = true`); the runtime-enable hook for Undo/Redo. |
-| `code-core/UserInterface.cpp` | 2,4 | Ribbon draw + click hit-test honour `canUndo` / `canRedo` (484, 1299); data-tree builder skips `isDeleted` objects (1557). |
-| `code-miscellaneous/UserInterfaceTranslation*.csv` + `code-core/UserInterfaceTranslationCompiled.h/.cpp` | 2,4 | New `UITextID`s: Undo, Redo, Delete, and the §8 refusal/rollback message strings; regenerate the compiled pair. |
-| `code-core/SVGIconManifest.h` + icon assets | 2,4 | Undo / redo / delete icons. |
-| `code-core/Main.cpp` | 2,4 | `ProcessPendingUIActions` dispatch for the three commands (365). |
-| `code-core/RenderPage2D.cpp` | 3,4,5 | Transform, creation-commit, and asset paths call the chokepoint; 2D `dataVersion` bumps; implement the two new enqueue functions; selection-set cleanup on delete. |
-| `code-core/RenderPage2D-DirectX12.h` | 4 | `CommandToCopyThread2DType::SoftDelete2D` / `Restore2D` and their id payload. |
-| `code-core/RenderPage2D-DirectX12.cpp` | 4 | Ingest switch handles the two new commands (flip `isDeleted` in the record vectors); the rebuild filter (757) already does the rest. |
+| `code-core/विश्वकर्मा.h` | 1 | `DATASETTAB` gains the ring members, `canUndo`/`canRedo`/`sessionEditable` atomics, and open-transaction state; ring cleanup on tab close. |
+| `code-core/डेटा.h` | — | **No change.** `META_DATA::dataVersion`, `isDeleted`, `memoryIDContainer`, `memoryIDGenerator` already exist (lines 224–249) and are inherited by all 3D, 2D, and Logical types. |
+| `code-core/RenderScene3D-DirectX12.cpp` | — | **No change.** The `REMOVE` handler (line 1566) is already complete and fence-safe; Phase 4 merely starts pushing to it. |
+| `code-core/RenderPage2D-DirectX12.h` / `.cpp` | — | **No change.** `HideObject` (line 913), `Upsert*`, and `RebuildContainerText` (line 900) already handle delete, restore, and update on the 2D GPU path. |
+| `code-core/विश्वकर्मा.cpp` | 2,4,5,6 | Wire `ModifyObjectProperty` (908), `TranslateSelectedSceneObjects` (1627), `RegisterGeneratedGeometryElement` (801), `CreateLogicalElement` (621), import loops (1890, 1990); Ctrl+Z / Ctrl+Y / Delete in `KEYDOWN` (2678); `UNDO` / `REDO` / `DELETE_SELECTED` in `todoCPUQueue` (2933); `DeleteSelectedObjects`; audit 3D `isDeleted` scans. |
+| `code-core/RenderPage2D.cpp` | 3,4,5 | Wire `ApplyTransform2DToSelection` (2712), creation commits in `Cad2DHandleInput` (3326), `Cad2DInstantiateAsset` (3076), `Cad2DCreateAssetFromSelection` (1188); bump `dataVersion++` on 2D edits/deletes; 2D delete + Asset2D insert cascade + selection cleanup; audit 2D `isDeleted` scans (`Cad2DRebuildContainerTextForGpu`, hit-test, snap, extents). |
+| `code-core/UserInputProcessing.h` | 2,4 | `ACTION_TYPE::UNDO = 30039`, `REDO = 30040`, `DELETE_SELECTED = 30041` (next free values after `SNAP_SET_WORKPLANE = 30038`). |
+| `code-core/ListOfCommands.h` | 2,4 | `Commands::EDIT_UNDO`, `EDIT_REDO`, `EDIT_DELETE` (random unused 10-digit ids). |
+| `code-core/UserInterface.h` | 2,4 | `AllUIControls[]` entries for Undo, Redo, Delete (line 559). |
+| `code-core/UserInterface.cpp` | 2,4 | Add `ControlRuntimeEnabled` alongside `SnapControlLatched` (line 1537–1610) honouring `canUndo`/`canRedo`/`sessionEditable`; filter `isDeleted` in the data-tree builder (lines 1787–1806). |
+| `code-miscellaneous/UserInterfaceTranslation*.csv` + `code-core/UserInterfaceTranslationCompiled.h/.cpp` | 2,4 | New `UITextID`s for Undo, Redo, Delete, and §8 refusal/rollback strings; regenerate compiled pair. |
+| `code-core/SVGIconManifest.h` + icon assets | 2,4 | Undo / Redo / Delete SVG icons. |
+| `code-core/Main.cpp` | 2,4 | `ProcessPendingUIActions` dispatch (line 450) for `EDIT_UNDO`, `EDIT_REDO`, `EDIT_DELETE`. |
 
 ## 13. OPEN — undo of a foreign reference, and proxy orphans
 
@@ -593,8 +632,9 @@ field holds a plain id, and for a foreign target that id names a small proxy obj
 target's file alias and id (`id.md` §5.1, §5.3). Two properties make it an undo question rather
 than an `id.md` question:
 
-1. **A proxy is an ordinary `META_DATA` object**, in the tab's `storageLogicalData` directory. So
-   creating one is an ordinary **insert** and falls under §2.1's chokepoint rule like any other.
+1. **A proxy is an ordinary `META_DATA` object**, in the tab's `storageLogicalObjects` directory.
+   So creating one is an ordinary **insert** and falls under §2.1's chokepoint rule like any
+   other.
 2. **Proxies are shared by fan-in.** One proxy serves every referrer that names the same foreign
    target — ten members made from one catalogue profile share one proxy (`id.md` §5.2).
 

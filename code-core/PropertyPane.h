@@ -17,11 +17,8 @@
 
 struct META_DATA; // 3D objects. Concrete down-casts live in PropertyPane.cpp.
 
-/* Accessors take `void*`, not `META_DATA*`, because the pane now serves BOTH worlds and the two
-have no common base: a 3D object is a META_DATA subclass, while a Page2D object is a plain
-Cad2DLineRecordCPU / Cad2DCircleRecordCPU / ... living in TabCad2DStorage's vectors. There is no
-LINE2D struct and there should not be one - the record IS the storage. Each accessor casts to the
-one type its table names, exactly as it already down-cast from META_DATA.
+/* Accessors take `void*`, not `META_DATA*`, as a uniform descriptor interface across both 3D and
+2D arena-allocated META_DATA subclasses. Each accessor casts to the concrete type its table names.
 
 They traffic in `double`, not `float`, because Page2D ComputerUnits are millimetres: a drawing
 1.2 km across is 1.2e6 mm, where float32 spacing is 0.125 mm. Displaying a snapped coordinate

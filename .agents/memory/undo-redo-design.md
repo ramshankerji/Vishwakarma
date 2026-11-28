@@ -1,41 +1,36 @@
 ---
 name: undo-redo-design
-description: "Undo/redo is DESIGNED ONLY (website/content/software/undo-redo.md, 2026-07-19) — nothing built; the codebase findings that shaped it and the one section left open"
+description: "Undo/redo design doc updated 2026-11-28 to post-Step-3B unified arena state (website/content/software/undo-redo.md); Phases 0–7 still unimplemented"
 metadata: 
   node_type: memory
   type: project
   originSessionId: 93e534da-436e-4728-ab2b-f178e59744df
 ---
 
-Design doc written 2026-07-19 at `website/content/software/undo-redo.md` (Hugo weight 100111).
-**Status: nothing is implemented.** Phases 0–7 are all pending. Do not assume undo exists when
-touching mutation paths.
+Design doc at `website/content/software/undo-redo.md` (Hugo weight 100111), refreshed 2026-11-28
+against the post-Step-3B codebase. **Status: nothing is implemented yet.** Phases 0–7 are pending.
 
-Codebase findings that took real digging and drive the whole design:
+Key current-codebase facts (post 10M GPU plan + Step 3A/3B):
 
-- **No delete operation exists anywhere in the app.** No `Commands::EDIT_DELETE`, no ACTION_TYPE,
-  and nothing pushes `CommandToCopyThreadType::REMOVE` — the copy-thread handler
-  (`RenderScene3D-DirectX12.cpp:787`) is complete but unreachable dead code. Undo-of-create *is* a
-  delete, so this blocks more than undo.
-- **`Encode*`/`Decode*` for every type (3D and 2D) already exist but are trapped in an anonymous
-  namespace inside `DataStorage.cpp`.** Lifting them into a shared header is Phase 0 of anything
-  that needs object payloads outside that TU.
-- **The arena never frees and `isDeleted` is a soft flag in both worlds** (`META_DATA` and every
-  `Cad2D*RecordCPU`; the 2D page rebuild's `wanted()` filter already honours it). Consequence:
-  undo of a create / redo of a delete need *no payload at all*, only an id list — which is why a
-  50k-object DXF import is cheap to undo.
-- **`dataVersion` in 2D: NO LONGER A BLOCKER, 2026-08-26.** This design's one required
-  existing-struct change is done - all nine `Cad2D*RecordCPU` types derive `META_DATA` and inherit
-  `dataVersion` ([[object-model-unification]]). ONE CAVEAT before relying on it: the copy-thread and
-  loader upserts do `existing = incoming`, a whole-object copy, so an edit currently OVERWRITES
-  dataVersion rather than incrementing it. Deciding that is an open item in id.md §7.
-
-Architecture: one `TransactionBegin/RecordObjectChange/TransactionCommit` chokepoint on the
-engineering thread; undo reads the log backwards, the future collaboration outbox reads it
-forwards (same log, two readers — deliberately not two subsystems). RAM-only fixed-slot ring on
-`DATASETTAB`; the `object_undo_log` table in `storage.md` §14.10 stays unimplemented by choice.
-
-**§7 is deliberately OPEN** — how much protocol runs when no peer is connected (always-full vs
-solo fast path vs log-always-defer-network). Ram has not decided; do not resolve it unilaterally.
-See [[user-working-style]] on keeping open modalities open. Related: [[graphics-leak-audit]] for
-the copy-thread fence discipline any REMOVE path must respect.
+- **Unified arena model — no 2D ingestion race anymore.** All 3D, Logical, and 9 2D `Cad2D*RecordCPU`
+  types inherit `META_DATA` (`dataVersion`, `isDeleted`, `memoryIDContainer`, `memoryIDGenerator`),
+  live in `राम` (`World3D` / `World2D` / `Logical` + `DynamicBlob`), and are owned directly by the
+  engineering thread (`storageObjects3D` / `storageObjects2D` / `storageLogicalObjects`). No
+  `cpuRecordsMutex`, no copy-thread CPU insertion, and **no new GPU copy commands needed** (`REMOVE`
+  in 3D at `RenderScene3D-DirectX12.cpp:1566`; `HideObject` / `RebuildContainerText` in 2D at
+  `RenderPage2D-DirectX12.cpp:900,913` already exist).
+- **No delete operation exists yet.** `Commands::EDIT_DELETE` + `ACTION_TYPE::DELETE_SELECTED = 30041`
+  (`UNDO = 30039`, `REDO = 30040`, next after `SNAP_SET_WORKPLANE = 30038`) are Phase 4. Asset2D
+  insert delete cascades to its members via `memoryIDGenerator` (`डेटा.h:225-229`).
+- **3D codecs are already `.encode()`/`.decode()` members** (`डेटा-सामान्य-3D.cpp`, `डेटा-पाइप.cpp`,
+  `डेटा-संरचना.cpp`, including 3D `placement`). Only the 3 logical + 9 2D codecs remain in
+  `DataStorage.cpp:247-609`. Phase 0 lifts those into a unified `EncodeObjectPayload`/`DecodeObjectPayload`.
+- **`memoryIDGenerator` is NOT in protobuf payloads** — `OBJECT_CHANGE_RECORD` must store
+  `generatorIdBefore` / `generatorIdAfter` so undoing `Cad2DCreateAssetFromSelection` restores it.
+- **Identity across redo:** Redo/restore ALWAYS preserves the original `memoryID` (soft-delete flip
+  in place); remote inserts allocate local `memoryID` mapped to authority `persistedId`.
+- **Network-child & session rules:** §7 locked to Option C (always capture, defer network work);
+  §8 documents remote deltas (never enter `undoRing`), `sessionEditable` read-only/permission/24h
+  gating, provisional→permanent `persistedId` remap, and authority rejection suffix rollback.
+- **Open items:** Phase 7 conflict cursor policy (skip-past vs stop-at-barrier, §8.1) and §13
+  ForeignReference proxy orphan handling.
