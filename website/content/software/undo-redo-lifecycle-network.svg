@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 880" width="1160" height="880" font-family="Segoe UI, Inter, Arial, sans-serif">
+  <defs>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrPurple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect width="1160" height="880" fill="#FAFBFD" rx="8"/>
+
+  <!-- Header -->
+  <rect x="20" y="14" width="1120" height="44" fill="#0F172A" rx="6"/>
+  <text x="36" y="42" fill="#F8FAFC" font-size="18" font-weight="700">Undo / Redo Execution Pipeline &amp; Network Client Architecture Options</text>
+  <text x="1124" y="41" fill="#94A3B8" font-size="12" text-anchor="end">Mission Vishwakarma — Threading, Guards &amp; Collaboration</text>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION A: EXECUTION PIPELINE & GUARD VERSION                         -->
+  <!-- ===================================================================== -->
+  <rect x="20" y="70" width="1120" height="314" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" rx="6"/>
+  <rect x="20" y="70" width="1120" height="30" fill="#F1F5F9" rx="6"/>
+  <rect x="20" y="92" width="1120" height="8" fill="#F1F5F9"/>
+  <line x1="20" y1="100" x2="1140" y2="100" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="34" y="90" fill="#0F172A" font-size="13.5" font-weight="700">A. Single-Writer Engineering Thread Chokepoint, Version Guard &amp; GPU Sync (All Modes)</text>
+
+  <!-- Left: UI / Input Column -->
+  <rect x="34" y="114" width="212" height="254" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2" rx="5"/>
+  <text x="140" y="134" fill="#0F172A" font-size="12" font-weight="700" text-anchor="middle">1. UI &amp; Input Sources</text>
+  <line x1="34" y1="142" x2="246" y2="142" stroke="#CBD5E1"/>
+
+  <rect x="46" y="154" width="188" height="52" fill="#FFFFFF" stroke="#64748B" rx="4"/>
+  <text x="140" y="172" fill="#0F172A" font-size="11" font-weight="700" text-anchor="middle">Ribbon Buttons</text>
+  <text x="140" y="187" fill="#475569" font-size="10" text-anchor="middle">Undo / Redo / Delete</text>
+  <text x="140" y="200" fill="#0F766E" font-size="9.5" text-anchor="middle">Reads canUndo / canRedo atomics</text>
+
+  <rect x="46" y="216" width="188" height="52" fill="#FFFFFF" stroke="#64748B" rx="4"/>
+  <text x="140" y="234" fill="#0F172A" font-size="11" font-weight="700" text-anchor="middle">Keyboard (WndProc)</text>
+  <text x="140" y="249" fill="#475569" font-size="10" text-anchor="middle">Ctrl+Z, Ctrl+Y, Delete</text>
+  <text x="140" y="262" fill="#475569" font-size="9.5" text-anchor="middle">Suppressed in text fields</text>
+
+  <rect x="46" y="278" width="188" height="76" fill="#F5F3FF" stroke="#7C3AED" stroke-dasharray="4,3" rx="4"/>
+  <text x="140" y="296" fill="#5B21B6" font-size="11" font-weight="700" text-anchor="middle">Future Network Thread</text>
+  <text x="140" y="312" fill="#5B21B6" font-size="10" text-anchor="middle">&#x2022; Remote Peer Deltas</text>
+  <text x="140" y="326" fill="#5B21B6" font-size="10" text-anchor="middle">&#x2022; Authority ACK (remap ID)</text>
+  <text x="140" y="340" fill="#5B21B6" font-size="10" text-anchor="middle">&#x2022; REJECT_TRANSACTION</text>
+
+  <!-- Arrows into Engineering Thread -->
+  <line x1="246" y1="210" x2="284" y2="210" stroke="#334155" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+  <text x="265" y="198" fill="#334155" font-size="9.5" font-weight="700" text-anchor="middle">FIFO</text>
+  <text x="265" y="226" fill="#475569" font-size="9" text-anchor="middle">todoCPU</text>
+
+  <!-- Center: Engineering Thread -->
+  <rect x="288" y="114" width="540" height="254" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.8" rx="5"/>
+  <text x="558" y="134" fill="#1E3A8A" font-size="12.5" font-weight="700" text-anchor="middle">2. Engineering Thread (Sole Writer of CPU Arena &amp; Undo Ring)</text>
+  <line x1="288" y1="142" x2="828" y2="142" stroke="#BFDBFE"/>
+
+  <!-- Sub-box: Capture Chokepoint -->
+  <rect x="302" y="152" width="512" height="58" fill="#FFFFFF" stroke="#3B82F6" rx="4"/>
+  <text x="312" y="169" fill="#1D4ED8" font-size="11" font-weight="700">Normal Edit Chokepoint:</text>
+  <text x="312" y="185" fill="#1E293B" font-size="10.5" font-family="Consolas, monospace">TransactionBegin &#x2192; RecordObjectChange (before update / after insert) &#x2192; Commit</text>
+  <text x="312" y="201" fill="#475569" font-size="10">Mutates RAM arena (World3D / World2D / Logical), bumps dataVersion++, stamps guardVersion.</text>
+
+  <!-- Sub-box: Undo / Redo Executor with Guard -->
+  <rect x="302" y="220" width="328" height="136" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" rx="4"/>
+  <text x="312" y="237" fill="#1E3A8A" font-size="11" font-weight="700">ExecuteUndo (Reverse) / ExecuteRedo (Forward)</text>
+  <text x="312" y="254" fill="#1E293B" font-size="10.5">1. Cancel any active modal tool first (like ESC).</text>
+  <text x="312" y="270" fill="#1E293B" font-size="10.5">2. Check <tspan font-family="Consolas, monospace" font-weight="700" fill="#1D4ED8">live.dataVersion == rec.guardVersion</tspan></text>
+
+  <!-- Branch Match vs Mismatch -->
+  <rect x="312" y="280" width="150" height="66" fill="#ECFDF5" stroke="#10B981" rx="3"/>
+  <text x="387" y="295" fill="#065F46" font-size="10.5" font-weight="700" text-anchor="middle">MATCH (Apply)</text>
+  <text x="319" y="310" fill="#1E293B" font-size="9.8">&#x2022; Flip isDeleted / Decode</text>
+  <text x="319" y="324" fill="#1E293B" font-size="9.8">&#x2022; live.dataVersion++</text>
+  <text x="319" y="338" fill="#065F46" font-size="9.8" font-weight="700">&#x2022; Re-stamp guardVersion!</text>
+
+  <rect x="470" y="280" width="150" height="66" fill="#FEF2F2" stroke="#EF4444" rx="3"/>
+  <text x="545" y="295" fill="#991B1B" font-size="10.5" font-weight="700" text-anchor="middle">MISMATCH (Peer Edit)</text>
+  <text x="477" y="310" fill="#7F1D1D" font-size="9.8">&#x2022; REFUSE transaction</text>
+  <text x="477" y="324" fill="#7F1D1D" font-size="9.8">&#x2022; Never overwrite peer</text>
+  <text x="477" y="338" fill="#991B1B" font-size="9.8" font-weight="700">&#x2022; Notify user why</text>
+
+  <!-- Sub-box: Remote Delta Bypass -->
+  <rect x="640" y="220" width="174" height="136" fill="#F5F3FF" stroke="#7C3AED" rx="4"/>
+  <text x="727" y="238" fill="#5B21B6" font-size="11" font-weight="700" text-anchor="middle">Remote Peer Deltas</text>
+  <text x="648" y="256" fill="#4C1D95" font-size="10">&#x2022; Map persistedId &#x2192; memID</text>
+  <text x="648" y="272" fill="#4C1D95" font-size="10">&#x2022; Apply directly to arena</text>
+  <text x="648" y="288" fill="#4C1D95" font-size="10">&#x2022; Update live.dataVersion</text>
+  <text x="648" y="308" fill="#7C3AED" font-size="10" font-weight="700">&#x2717; Never enters undoRing</text>
+  <text x="648" y="324" fill="#7C3AED" font-size="10" font-weight="700">&#x2717; Never clears local Redo</text>
+  <text x="648" y="340" fill="#5B21B6" font-size="9.8">Triggers guard if I undo it!</text>
+
+  <!-- Arrows to GPU Copy Thread -->
+  <line x1="828" y1="220" x2="866" y2="220" stroke="#059669" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+  <text x="847" y="208" fill="#059669" font-size="9.5" font-weight="700" text-anchor="middle">1 Batch</text>
+  <text x="847" y="236" fill="#059669" font-size="9" text-anchor="middle">FIFO</text>
+
+  <!-- Right: GPU Copy Thread -->
+  <rect x="870" y="114" width="256" height="254" fill="#ECFDF5" stroke="#10B981" stroke-width="1.5" rx="5"/>
+  <text x="998" y="134" fill="#065F46" font-size="12" font-weight="700" text-anchor="middle">3. GPU Copy Thread (Zero New Cmds)</text>
+  <line x1="870" y1="142" x2="1126" y2="142" stroke="#A7F3D0"/>
+
+  <rect x="882" y="154" width="232" height="84" fill="#FFFFFF" stroke="#10B981" rx="4"/>
+  <text x="892" y="171" fill="#065F46" font-size="11" font-weight="700">3D Scene Copy Queue</text>
+  <text x="892" y="187" fill="#1E293B" font-size="10" font-family="Consolas, monospace">REMOVE  &#x2192; soft-delete + zombie</text>
+  <text x="892" y="202" fill="#1E293B" font-size="10" font-family="Consolas, monospace">ADD     &#x2192; SAME memoryID!</text>
+  <text x="892" y="217" fill="#1E293B" font-size="10" font-family="Consolas, monospace">MODIFY  &#x2192; regen geo / matrix</text>
+  <text x="892" y="231" fill="#059669" font-size="9.5">Already built (RenderScene3D-DX12)</text>
+
+  <rect x="882" y="248" width="232" height="108" fill="#FFFFFF" stroke="#10B981" rx="4"/>
+  <text x="892" y="265" fill="#065F46" font-size="11" font-weight="700">2D Page Copy Queue</text>
+  <text x="892" y="281" fill="#1E293B" font-size="10" font-family="Consolas, monospace">HideObject &#x2192; 4B flag (O(1))</text>
+  <text x="892" y="296" fill="#1E293B" font-size="10" font-family="Consolas, monospace">Upsert*    &#x2192; append + hide old</text>
+  <text x="892" y="311" fill="#1E293B" font-size="10" font-family="Consolas, monospace">RebuildContainerText (1x/page)</text>
+  <text x="892" y="328" fill="#059669" font-size="9.5">Auto-compacts at 25% holes;</text>
+  <text x="892" y="342" fill="#059669" font-size="9.5">Asset2D def/insert are CPU-only.</text>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION B: NETWORK CLIENT UNDO-REDO ARCHITECTURE OPTIONS              -->
+  <!-- ===================================================================== -->
+  <rect x="20" y="396" width="1120" height="470" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" rx="6"/>
+  <rect x="20" y="396" width="1120" height="30" fill="#F1F5F9" rx="6"/>
+  <rect x="20" y="418" width="1120" height="8" fill="#F1F5F9"/>
+  <line x1="20" y1="426" x2="1140" y2="426" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="34" y="416" fill="#0F172A" font-size="13.5" font-weight="700">B. Network Client Options: How Local Undo-Redo Stack &amp; Collaboration Outbox Coexist</text>
+
+  <!-- Option N1 -->
+  <rect x="34" y="440" width="348" height="330" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5" rx="5"/>
+  <rect x="34" y="440" width="348" height="28" fill="#D97706" rx="5"/>
+  <rect x="34" y="460" width="348" height="8" fill="#D97706"/>
+  <text x="46" y="459" fill="#FFFFFF" font-size="12" font-weight="700">Option N1 (Superseded): Unified Ring + Frontier</text>
+
+  <!-- Mini diagram inside N1 -->
+  <rect x="48" y="480" width="320" height="72" fill="#FFFFFF" stroke="#F59E0B" rx="4"/>
+  <text x="208" y="497" fill="#92400E" font-size="11" font-weight="700" text-anchor="middle">Single undoRing[128]</text>
+  <rect x="60" y="506" width="90" height="22" fill="#DBEAFE" stroke="#2563EB" rx="3"/>
+  <text x="105" y="521" fill="#1E3A8A" font-size="9.5" text-anchor="middle">acked (evictable)</text>
+  <rect x="156" y="506" width="112" height="22" fill="#FEE2E2" stroke="#DC2626" rx="3"/>
+  <text x="212" y="521" fill="#991B1B" font-size="9.5" font-weight="700" text-anchor="middle">unacked (PINNED)</text>
+  <rect x="274" y="506" width="82" height="22" fill="#FEF3C7" stroke="#D97706" rx="3"/>
+  <text x="315" y="521" fill="#92400E" font-size="9.5" text-anchor="middle">undone/redo</text>
+  <text x="208" y="544" fill="#475569" font-size="9.5" text-anchor="middle">&#x2190; Undo reads reverse | Outbox reads forward &#x2192;</text>
+
+  <text x="48" y="572" fill="#14532D" font-size="11" font-weight="700">Pros:</text>
+  <text x="48" y="588" fill="#1E293B" font-size="10.5">&#x2022; Single structure; zero duplicate serialization.</text>
+  <text x="48" y="604" fill="#1E293B" font-size="10.5">&#x2022; Offline mode = simply an undrained outbox.</text>
+
+  <text x="48" y="628" fill="#991B1B" font-size="11" font-weight="700">Cons / Critical Edge Case Found:</text>
+  <text x="48" y="644" fill="#991B1B" font-size="10.5" font-weight="600">&#x2022; DEADLOCK AT 129th OFFLINE EDIT!</text>
+  <text x="58" y="659" fill="#7F1D1D" font-size="10">If offline within 24h grace and user makes &gt;128</text>
+  <text x="58" y="673" fill="#7F1D1D" font-size="10">edits, ALL 128 slots are pinned by ack frontier!</text>
+  <text x="48" y="692" fill="#1E293B" font-size="10.5">&#x2022; Synthesised inverse undo tx doesn't fit cleanly</text>
+  <text x="58" y="706" fill="#1E293B" font-size="10">inside the ring without a side-queue anyway.</text>
+  <text x="48" y="725" fill="#1E293B" font-size="10.5">&#x2022; Couples UI undo depth to network queue depth.</text>
+
+  <!-- Option N2 (Recommended) -->
+  <rect x="406" y="440" width="348" height="330" fill="#F0FDF4" stroke="#16A34A" stroke-width="2" rx="5"/>
+  <rect x="406" y="440" width="348" height="28" fill="#16A34A" rx="5"/>
+  <rect x="406" y="460" width="348" height="8" fill="#16A34A"/>
+  <text x="418" y="459" fill="#FFFFFF" font-size="12" font-weight="700">Option N2 (LOCKED): Local Ring + Outbox Queue</text>
+
+  <!-- Mini diagram inside N2 -->
+  <rect x="420" y="480" width="320" height="88" fill="#FFFFFF" stroke="#16A34A" rx="4"/>
+  <rect x="430" y="490" width="126" height="30" fill="#DBEAFE" stroke="#2563EB" rx="3"/>
+  <text x="493" y="504" fill="#1E3A8A" font-size="10" font-weight="700" text-anchor="middle">Local undoRing</text>
+  <text x="493" y="516" fill="#1D4ED8" font-size="9" text-anchor="middle">RAM-governed (UX)</text>
+
+  <rect x="598" y="490" width="132" height="30" fill="#E0E7FF" stroke="#4F46E5" rx="3"/>
+  <text x="664" y="504" fill="#3730A3" font-size="10" font-weight="700" text-anchor="middle">outboxQueue*</text>
+  <text x="664" y="516" fill="#4338CA" font-size="9" text-anchor="middle">nullptr if solo / disk later</text>
+
+  <line x1="556" y1="505" x2="594" y2="505" stroke="#4F46E5" stroke-width="1.4" marker-end="url(#arrPurple)"/>
+  <text x="575" y="498" fill="#4F46E5" font-size="8.5" font-weight="700" text-anchor="middle">if net</text>
+
+  <rect x="430" y="530" width="300" height="28" fill="#ECFDF5" stroke="#10B981" rx="3"/>
+  <text x="580" y="543" fill="#065F46" font-size="9.8" font-weight="700" text-anchor="middle">Single Capture Chokepoint (Zero Re-Encoding)</text>
+  <text x="580" y="554" fill="#047857" font-size="9" text-anchor="middle">Outbox holds ONLY forward ops + inverse ops from Ctrl+Z</text>
+
+  <text x="420" y="586" fill="#14532D" font-size="11" font-weight="700">Why Chosen:</text>
+  <text x="420" y="602" fill="#1E293B" font-size="10.5">&#x2022; Solo shops: outboxQueue stays nullptr (0 cost)!</text>
+  <text x="420" y="618" fill="#1E293B" font-size="10.5">&#x2022; Enterprises: 24h offline can queue 10,000+ edits</text>
+  <text x="430" y="632" fill="#1E293B" font-size="10">(with future on-disk spillover) without stalling undo.</text>
+  <text x="420" y="649" fill="#1E293B" font-size="10.5">&#x2022; Outbox never wastes RAM on beforeSlab bytes.</text>
+  <text x="420" y="665" fill="#1E293B" font-size="10.5">&#x2022; Ctrl+Z pushes a normal forward inverse tx to</text>
+  <text x="430" y="679" fill="#1E293B" font-size="10">outbox cleanly (no special side-channel needed).</text>
+  <text x="420" y="696" fill="#1E293B" font-size="10.5">&#x2022; Phases 0-6 build only undoRing + hook point;</text>
+  <text x="430" y="710" fill="#1E293B" font-size="10">Phase 7 attaches outboxQueue without reshaping!</text>
+
+  <text x="420" y="734" fill="#92400E" font-size="11" font-weight="700">OPEN for Phase 7:</text>
+  <text x="420" y="750" fill="#1E293B" font-size="10.5">&#x2022; Authority rejection: future per-entity-type &amp;</text>
+  <text x="430" y="764" fill="#1E293B" font-size="10">per-property conflict resolution mechanism.</text>
+
+  <!-- Option N3 -->
+  <rect x="778" y="440" width="348" height="330" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5" rx="5"/>
+  <rect x="778" y="440" width="348" height="28" fill="#B91C1C" rx="5"/>
+  <rect x="778" y="460" width="348" height="8" fill="#B91C1C"/>
+  <text x="790" y="459" fill="#FFFFFF" font-size="12" font-weight="700">Option N3 (REJECTED): Server-Backed Undo</text>
+
+  <!-- Mini diagram inside N3 -->
+  <rect x="792" y="480" width="320" height="72" fill="#FFFFFF" stroke="#94A3B8" rx="4"/>
+  <rect x="802" y="494" width="112" height="44" fill="#F1F5F9" stroke="#64748B" rx="3"/>
+  <text x="858" y="512" fill="#0F172A" font-size="10" font-weight="700" text-anchor="middle">Client RAM</text>
+  <text x="858" y="527" fill="#475569" font-size="9.5" text-anchor="middle">tx_id list only</text>
+
+  <line x1="914" y1="508" x2="968" y2="508" stroke="#334155" stroke-width="1.4" marker-end="url(#arrSlate)"/>
+  <text x="941" y="502" fill="#334155" font-size="8.5" text-anchor="middle">Undo(tx)</text>
+  <line x1="968" y1="524" x2="914" y2="524" stroke="#334155" stroke-width="1.4" marker-end="url(#arrSlate)"/>
+  <text x="941" y="537" fill="#334155" font-size="8.5" text-anchor="middle">delta</text>
+
+  <rect x="972" y="494" width="130" height="44" fill="#E2E8F0" stroke="#475569" rx="3"/>
+  <text x="1037" y="512" fill="#0F172A" font-size="10" font-weight="700" text-anchor="middle">Authority SQLite</text>
+  <text x="1037" y="527" fill="#475569" font-size="9.5" text-anchor="middle">object_undo_log</text>
+
+  <text x="792" y="572" fill="#14532D" font-size="11" font-weight="700">Pros:</text>
+  <text x="792" y="588" fill="#1E293B" font-size="10.5">&#x2022; Near-zero client RAM for undo history.</text>
+  <text x="792" y="604" fill="#1E293B" font-size="10.5">&#x2022; Undo survives app restart &amp; reconnect.</text>
+  <text x="792" y="620" fill="#1E293B" font-size="10.5">&#x2022; Authoritative conflict check in 1 round-trip.</text>
+
+  <text x="792" y="644" fill="#991B1B" font-size="11" font-weight="700">Why Straight-Away Rejected:</text>
+  <text x="792" y="660" fill="#991B1B" font-size="10.5" font-weight="600">&#x2022; ~200 ms RTT (New York &#x2194; Delhi) on Ctrl+Z!</text>
+  <text x="792" y="676" fill="#991B1B" font-size="10.5">&#x2022; Cannot undo while offline (breaks 24h grace).</text>
+  <text x="792" y="692" fill="#1E293B" font-size="10.5">&#x2022; Needs server + object_undo_log built first</text>
+  <text x="802" y="706" fill="#475569" font-size="10">(explicitly out of scope for v1).</text>
+  <text x="792" y="730" fill="#475569" font-size="10" font-style="italic">object_undo_log stays an audit/recovery table,</text>
+  <text x="792" y="744" fill="#475569" font-size="10" font-style="italic">never the interactive Ctrl+Z execution path.</text>
+
+  <!-- Bottom shared network invariants bar -->
+  <rect x="34" y="782" width="1092" height="72" fill="#F1F5F9" stroke="#94A3B8" rx="5"/>
+  <text x="48" y="801" fill="#0F172A" font-size="11.5" font-weight="700">Shared Network Invariants:</text>
+  <text x="48" y="819" fill="#1E293B" font-size="10.8">1. <tspan font-weight="700">Zero Ring Rewrites on ID Remap:</tspan> Ring keys on session <tspan font-family="Consolas, monospace">memoryID</tspan>; authority permanent <tspan font-family="Consolas, monospace">persistedId</tspan> ([2^42, 2^48)) updates <tspan font-family="Consolas, monospace">obj-&gt;persistedId</tspan> in place.</text>
+  <text x="48" y="836" fill="#1E293B" font-size="10.8">2. <tspan font-weight="700">Read-Only / Permission Revoked / 24h Offline Expired:</tspan> <tspan font-family="Consolas, monospace">sessionEditable = false</tspan> greys out Undo/Redo because even undo must submit a forward tx.</text>
+  <text x="48" y="850" fill="#1E293B" font-size="10.8">3. <tspan font-weight="700">Authority Rejection (OPEN — Phase 7):</tspan> Future per-entity-type / per-property conflict resolution policy (TBD when collaboration layer lands).</text>
+</svg>

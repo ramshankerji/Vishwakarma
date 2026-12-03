@@ -830,12 +830,6 @@ ON object_change_log(modified_time_utc);
 CREATE INDEX idx_tombstone_deleted_seq
 ON object_tombstone(deleted_seq);
 
-CREATE INDEX idx_relation_source
-ON object_relation(source_object_id, relation_type);
-
-CREATE INDEX idx_relation_target
-ON object_relation(target_file_alias, target_object_id, relation_type);
-
 CREATE INDEX idx_reference_target
 ON reference_index(target_file_alias, target_object_id);
 
