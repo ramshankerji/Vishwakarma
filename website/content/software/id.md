@@ -110,17 +110,13 @@ world or per container. `CPU_RAM_4MB::reset(tabNo)` makes the group *be* the tab
 other partitioning of the arena breaks that. `2Drendering.md` carries the consequence for optional
 properties.
 
-### 2.2 2D — value records in vectors
+### 2.2 2D — arena objects behind `storageObjects2D`
 
-The nine `Cad2D*RecordCPU` types derive `META_DATA`, so they carry a memoryID like everything else
-and there is one object model. They are still value types in `std::vector` on the CRT heap rather
-than arena objects behind a directory, so **they are not reachable by `ResolveObject`** and the
-2D world has no id directory yet.
-
-The reasoning, the sizes, the residency migration and what it is waiting on are in `2Drendering.md`.
-The only thing this page needs from it: **when 2D records move into the arena they adopt §3.4's
-directory and §3.5's scope rule unchanged** — one directory per tab, sorted by memoryID, binary
-searched. There is no second id mechanism for 2D, and no separate 2D id space.
+All nine `Cad2D*RecordCPU` types derive `META_DATA`, live in the CPU RAM arena (`ArenaPageType::World2D`,
+with variable-length polyline points and UTF-8 text in `ArenaPageType::DynamicBlob`), and sit behind the
+tab's sorted `storageObjects2D` directory — mirroring `storageObjects3D` unchanged. They are reachable by
+`FindGeometryObject2D` and `ResolveObject` in `O(log N)` with zero extra index memory (Step 3B shipped;
+details in `2Drendering.md`). There is no second id mechanism for 2D, and no separate 2D id space.
 
 ### 2.3 The identity fields matched, so they were merged — DONE
 
@@ -372,8 +368,8 @@ Decided, and not to be re-litigated:
    included. A `_DEBUG` warning, not an `assert` ( §3.4 ).
 5. **Reverse lookup is a linear scan** ( §3.6 ).
 
-Built: 1, 2 and 3. Item 4 is guarded on the two single-object geometry appends and nowhere else —
-`FlushGeneratedGeometryBatch` and both `storageLogicalObjects` appends are still open ( §3.4 ).
+Built: 1, 2, 3 and 4. All live append sites (`storageObjects3D`, `FlushGeneratedGeometryBatch`,
+`storageObjects2D`, and `storageLogicalObjects`) now carry the `_DEBUG` out-of-order warning ( §3.4 ).
 
 ## 4. persistedId — the bands
 
@@ -594,7 +590,7 @@ tombstones and the two-phase loader **for free**, with no parallel machinery —
 A repair proxy is the same C++ type with the same fields; it simply never reaches the save path.
 
 **Residency — decided 2026-08-26.** A proxy is neither geometry nor a container, so it goes in
-neither existing directory. It lives in the tab's **third directory, `storageLogicalData`** ( §3.5 ),
+neither existing directory. It lives in the tab's **fourth directory, `storageLogicalData`** ( §3.5 ),
 which exists for exactly this: non-geometry, non-container data objects. It needs a new
 `ObjectType::ForeignReference`, which must be added **after** `LineMember` and must stay outside
 `IsGeometry3DObjectType` — whose range currently reads `>= Elbow && <= LineMember`, so anyone adding
@@ -837,9 +833,10 @@ speculatively, but nothing may be designed that assumes a bool is enough.
     resolved object's `dataType`, not a bit in the field.
 15. **Two proxy kinds, told apart by `fileAlias`** ( §5.3 ). Authored (`>= 2`) is persisted as an
     ordinary row; repair (`== 0`) is created eagerly by the loader and **never written to disc**.
-16. **Proxies live in a third directory, `storageLogicalData`**, with `memoryIDContainer = 0`
-    ( §3.5, §5.3 ). `ResolveObject` searches every one of a tab's directories — two exist today and
-    the third is created with the proxies themselves.
+16. **Proxies live in a fourth directory, `storageLogicalData`**, with `memoryIDContainer = 0`
+    ( §3.5, §5.3 ). `ResolveObject` searches every one of a tab's directories — three exist today
+    (`storageObjects3D`, `storageObjects2D`, `storageLogicalObjects`) and the fourth is created with
+    the proxies themselves.
 17. **No field on `META_DATA` is ever reused to mean something else** ( §5.3 ). `targetObjectId` is
     its own field; `persistedId` always means "my own persisted identity", on every object type.
 18. **An out-of-band persistedId is silently dropped and reissued on save, and there is no

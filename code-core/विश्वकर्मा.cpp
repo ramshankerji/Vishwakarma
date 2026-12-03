@@ -2698,6 +2698,12 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                 else if (input.x == 17) { myTab->isCtrlDown = false; } // CTRL (VK_CONTROL)
                 break;
 
+            case ACTION_TYPE::SYNC_MODIFIERS:
+                myTab->isCtrlDown = (input.x & kModifierCtrlBit) != 0;
+                myTab->isShiftDown = (input.x & kModifierShiftBit) != 0;
+                myTab->isAltDown = (input.x & kModifierAltBit) != 0;
+                break;
+
             case ACTION_TYPE::CHAR:
 				if (input.x == 67 || input.x == 99) { cam.Initialize(); } // 'c' & "C". Reset camera.
 #ifdef _DEBUG

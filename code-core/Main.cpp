@@ -263,10 +263,12 @@ DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
     tab.hostWindowSlot.store(static_cast<int16_t>(hostWindowSlot), std::memory_order_release);
     PublishTabList(nextList, tabCount + 1);
 
+    const int previousTabId = allWindows[hostWindowSlot].activeTabIndex;
     allWindows[hostWindowSlot].activeTabIndex = tabID; // Only the hosting window switches to it.
 
     std::thread t(विश्वकर्मा, (uint64_t)tabID);
     AddEngineeringThread(tabID, std::move(t));
+    NotifyTabFocusChange(previousTabId, tabID);
     return &tab;
 }
 
@@ -312,7 +314,9 @@ void RequestCloseEngineeringTab(uint16_t tabID) {
     for (uint16_t i = 0; i < windowCount; ++i) {
         SingleUIWindow& window = allWindows[windowList[i]];
         if (window.activeTabIndex == tabID) {
-            window.activeTabIndex = sameWindowReplacement >= 0 ? sameWindowReplacement : replacementTab;
+            const int nextTabId = sameWindowReplacement >= 0 ? sameWindowReplacement : replacementTab;
+            window.activeTabIndex = nextTabId;
+            NotifyTabFocusChange(tabID, nextTabId);
         }
     }
 
@@ -325,7 +329,9 @@ void RequestCloseEngineeringTab(uint16_t tabID) {
         } else {
             // Main window ran out of hosted tabs: pull the replacement tab back into it.
             allTabs[replacementTab].hostWindowSlot.store(0, std::memory_order_release);
+            const int previousMainTab = allWindows[0].activeTabIndex;
             allWindows[0].activeTabIndex = replacementTab;
+            NotifyTabFocusChange(previousMainTab, replacementTab);
         }
     }
 
@@ -1056,6 +1062,33 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
     return (int)msg.wParam;
 }
 
+static int QueryLiveModifierMask() {
+    int mask = 0;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mask |= kModifierCtrlBit;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   mask |= kModifierShiftBit;
+    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    mask |= kModifierAltBit;
+    return mask;
+}
+
+void PushModifierSyncToTab(int tabIndex, int modifierMask) {
+    if (tabIndex < 0 || tabIndex >= MV_MAX_TABS) return;
+    if (ApplicationTab::IsApplicationTab(static_cast<uint64_t>(tabIndex))) return; // No engineering thread.
+    DATASETTAB& targetTab = allTabs[tabIndex];
+    if (!targetTab.userInputQueue) return;
+    ACTION_DETAILS sync{};
+    sync.actionType = ACTION_TYPE::SYNC_MODIFIERS;
+    sync.source = INPUT_SOURCE::KEYBOARD;
+    sync.x = modifierMask;
+    sync.timestamp = GetTickCount64();
+    targetTab.userInputQueue->push(sync);
+}
+
+void NotifyTabFocusChange(int oldTabIndex, int newTabIndex) {
+    if (oldTabIndex == newTabIndex) return;
+    PushModifierSyncToTab(oldTabIndex, 0);
+    PushModifierSyncToTab(newTabIndex, QueryLiveModifierMask());
+}
+
 // Helper to sync modifiers for the current window (called on every input message)
 static void SyncModifiersForWindow(SingleUIWindow* window) {
     if (!window) return;
@@ -1638,6 +1671,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     //Currently removed because it was causing WM_CLOSE to not fire up even when clicking close button.
     //If we want to support dragging from the title bar, we can re - enable this and add logic to handle it.
     
+    case WM_KILLFOCUS:
+        if (currentWindow) {
+            currentWindow->uiInput.shiftDown = false;
+            currentWindow->uiInput.ctrlDown = false;
+            currentWindow->uiInput.altDown = false;
+            PushModifierSyncToTab(currentWindow->activeTabIndex, 0);
+        }
+        return 0;
+
+    case WM_SETFOCUS:
+        if (currentWindow) {
+            SyncModifiersForWindow(currentWindow);
+            PushModifierSyncToTab(currentWindow->activeTabIndex, QueryLiveModifierMask());
+        }
+        return 0;
+
     case WM_CAPTURECHANGED: // Notify all tabs to release captured mouse states (e.g. , if dragging )
         if (currentWindow) {
             currentWindow->uiInput.leftButtonDown = false;
