@@ -56,6 +56,7 @@ enum class ACTION_TYPE : uint16_t { // Specifying uint16_t ensures that it is of
     SYSCHAR = 6, //Sent when a system key produces a character.
     SYSDEADCHAR = 7, //Sent for dead characters with system keys.
     UNICHAR = 8, //Used to send Unicode characters(rarely used; fall-back for WM_CHAR with Unicode).
+    SYNC_MODIFIERS = 9, //Sent on focus/tab change to clear or re-sync Ctrl/Shift/Alt on a tab's engineering thread.
 
 	// Mouse Actions within applications [ 101 to 150 reserved for mouse actions in client area ]
     MOUSEMOVE = 101, //Mouse moved over the client area.
@@ -155,6 +156,11 @@ every SnapKind so they can never collide with one. */
 constexpr int kSnapTodoMasterSwitch = 100;  // F3: all object snaps off, ambient rounding stays.
 constexpr int kSnapTodoOrtho = 101;         // F8: lock onto the nearest axis from the anchor.
 constexpr int kSnapTodoGrid = 102;          // F7: toggle grid snap and visible grid lines.
+
+// Bitmask carried in ACTION_DETAILS::x for ACTION_TYPE::SYNC_MODIFIERS.
+constexpr int kModifierCtrlBit  = 1 << 0;
+constexpr int kModifierShiftBit = 1 << 1;
+constexpr int kModifierAltBit   = 1 << 2;
 
 struct ACTION_DETAILS_OLD {
     ACTION_TYPE actionType;

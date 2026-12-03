@@ -546,6 +546,11 @@ extern std::atomic<int32_t> g_uiActionSourceTabIndex;
 void AddEngineeringThread(std::thread&& t);
 void JoinAllEngineeringThreads();
 
+// Sync modifier key flags (Ctrl/Shift/Alt) across window focus and tab switches so a tab never
+// keeps a stuck isCtrlDown after losing focus (Main.cpp).
+void PushModifierSyncToTab(int tabIndex, int modifierMask);
+void NotifyTabFocusChange(int oldTabIndex, int newTabIndex);
+
 //Atomic ID generator for unique IDs across the application.
 static std::atomic<uint64_t> global_id{1}; // start at 1 to reserve 0 .
 inline uint64_t GetNewTempID(){ //fetch_add returns the old value before increment,

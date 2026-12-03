@@ -1304,7 +1304,9 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         bool tabHovered = input.mouseX >= tabX && input.mouseX < tabX + tabW &&
             input.mouseY >= 0 && input.mouseY < tabBarHeightPx;
         if (!xHovered && tabHovered && input.leftButtonPressedThisFrame) {
+            const int previousTabId = window.activeTabIndex;
             window.activeTabIndex = tabID; // Render thread will draw this tab's geometry on the next frame.
+            NotifyTabFocusChange(previousTabId, tabID);
             // Candidate for drag-out extraction while the button stays down.
             if (!isApplicationTab) window.pressedTabId = tabID;
         }
