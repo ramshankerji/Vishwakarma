@@ -170,6 +170,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClCompile Include="DataStorage.cpp" />
     <ClCompile Include="DataStorageCodec.cpp" />
     <ClCompile Include="TransactionLog.cpp" />
+    <ClCompile Include="..\code-core\डेटा-सामान्य-2D.cpp" />
     <ClCompile Include="..\code-core\डेटा-सामान्य-3D.cpp" />
     <ClCompile Include="..\code-core\डेटा-पाइप.cpp" />
     <ClCompile Include="..\code-core\डेटा-संरचना.cpp" />
