@@ -3253,35 +3253,6 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
     tab.snapHover.valid.store(true, std::memory_order_release);
 }
 
-bool Cad2DReadPaneSelection(DATASETTAB& tab, Cad2DPaneSelection& out) {
-    out = Cad2DPaneSelection{};
-    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return false;
-    TabCad2DStorage& s = *tab.cad2d;
-
-    uint64_t singleId = 0;
-    {
-        std::lock_guard<std::mutex> lock(s.selection2DMutex);
-        out.count = s.selectedObjectIds.size();
-        if (out.count == 1) singleId = *s.selectedObjectIds.begin();
-    }
-    if (singleId == 0) return true;
-    out.objectId = singleId;
-
-    // O(log N) binary search via storageObjects2D (id.md §3.4).
-    std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-    ResolvedObject resolved = FindGeometryObject2D(tab, singleId);
-    if (!resolved || resolved.object->isDeleted) return true;
-    if (!VishwakarmaStorage::IsGeometry2DObjectType(resolved.objectType)) return true;
-
-    out.objectType = resolved.objectType;
-    out.table = FindPropertyTable(resolved.objectType);
-    if (out.table) {
-        out.valueCount = out.table->fieldCount;
-        ReadPropertyValuesRaw(*out.table, resolved.object, out.values);
-    }
-    return true;
-}
-
 bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t definitionObjectId,
     double xCU, double yCU, double scaleX, double scaleY, double rotationDegrees) {
     if (!tab.cad2d || !tab.storageObjectsMutex || containerMemoryId == 0 || definitionObjectId == 0) return false;

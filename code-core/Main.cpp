@@ -657,16 +657,6 @@ void ProcessPendingUIActions() {
             // Two dozen snap toggles all doing the same thing to a different bit; the table above
             // says which, so this stays one branch instead of twenty-four (snapping.md section 13).
             PushSystemTodoToTab(GetActiveTabForUIAction(), snapTodo, snapTodoParameter);
-        } else if (action.id == kPropertyCommitUIAction) {
-            // p1 = (tabIndex << 8) | fieldIndex, p2 = objectMemoryId, p3 = double value bits.
-            const uint32_t tabIndex = static_cast<uint32_t>(action.p1 >> 8);
-            const uint8_t fieldIndex = static_cast<uint8_t>(action.p1 & 0xFFu);
-            if (tabIndex < MV_MAX_TABS) {
-                // fieldIndex is forwarded as-is; the engineering thread bounds-checks it against the
-                // resolved type's fieldCount (the object type is unknown until resolution there).
-                PushSystemTodoToTab(&allTabs[tabIndex], ACTION_TYPE::MODIFY_OBJECT_PROPERTY,
-                    static_cast<int>(fieldIndex), 0, 0, action.p2, action.p3);
-            }
         }
     }
 
@@ -1639,8 +1629,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         const bool handledByTopRibbon = currentWindow && IsClientPointOverTopRibbon(currentWindow, uiPoint);
         const bool handledByDataTree =
             currentWindow && tab && IsClientPointOverDataTree(currentWindow, tab, uiPoint);
-        // Wheel over the right icon bar / properties pane is swallowed (no scene zoom). The pane
-        // does not scroll in the MVP, so we do not accumulate the delta (propertiesPane.md §6).
+        // Wheel over the right icon bar / properties pane scrolls the pane (and never zooms scene).
         const bool handledByRightOverlay =
             currentWindow && IsClientPointOverRightOverlay(currentWindow, uiPoint);
         // Cannot collide with handledByRightOverlay: BuildUIOverlay draws no icon bar on the
@@ -1651,7 +1640,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (currentWindow) {
             currentWindow->uiInput.mouseX = static_cast<float>(uiPoint.x);
             currentWindow->uiInput.mouseY = static_cast<float>(uiPoint.y);
-            if (handledByTopRibbon || handledByDataTree || handledByAppTabPanel) {
+            if (handledByTopRibbon || handledByDataTree || handledByRightOverlay || handledByAppTabPanel) {
                 currentWindow->uiInput.mouseWheelDelta += GET_WHEEL_DELTA_WPARAM(wParam);
                 SyncModifiersForWindow(currentWindow);
             }

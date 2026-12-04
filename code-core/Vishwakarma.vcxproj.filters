@@ -213,6 +213,9 @@
     <ClInclude Include="DataTreeView.h">
       <Filter>code-core</Filter>
     </ClInclude>
+    <ClInclude Include="PropertyID.h">
+      <Filter>code-core</Filter>
+    </ClInclude>
     <ClInclude Include="PropertyPane.h">
       <Filter>code-core</Filter>
     </ClInclude>

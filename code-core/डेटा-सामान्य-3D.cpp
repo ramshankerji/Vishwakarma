@@ -339,32 +339,32 @@ using VishwakarmaStorage::ObjectType;
 
 // SPHERE: Center X/Y/Z, Radius.
 const PropertyFieldDescriptor kSphereFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.x; },
-        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.y; },
-        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.z; },
-        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->radius; },
-        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Real, 3, true },
+    { PropertyID::CenterX, UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.x; },
+        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.y; },
+        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterZ, UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->center.z; },
+        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Radius, UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const SPHERE*>(o)->radius; },
+        [](META_DATA* o, double v) { static_cast<SPHERE*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 // CYLINDER: P1 X/Y/Z, P2 X/Y/Z, Radius.
 const PropertyFieldDescriptor kCylinderFields[] = {
-    { UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.x; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.y; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.z; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.x; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, false },
-    { UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.y; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.z; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->radius; },
-        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Real, 6, true },
+    { PropertyID::Point1X, UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.x; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.y; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Z, UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p1.z; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p1.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.x; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.y; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Z, UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->p2.z; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->p2.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Radius, UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const CYLINDER*>(o)->radius; },
+        [](META_DATA* o, double v) { static_cast<CYLINDER*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 /* CUBOID's authored orientation is stored as a unit QUATERNION, which is not something a user types
@@ -404,117 +404,117 @@ void SetCuboidEulerComponent(META_DATA* o, int axis, float degrees) {
 
 // CUBOID: Center X/Y/Z, Size X/Y/Z (full edge lengths), Rotation X/Y/Z (degrees).
 const PropertyFieldDescriptor kCuboidFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.x; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.y; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.z; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropSizeX, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.x; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, true },
-    { UITextID::PropSizeY, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.y; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, true },
-    { UITextID::PropSizeZ, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.z; },
-        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, true },
-    { UITextID::PropRotationX, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 0); },
-        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 0, static_cast<float>(v)); }, PropertyFieldKind::Real, 6, false },
-    { UITextID::PropRotationY, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 1); },
-        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 1, static_cast<float>(v)); }, PropertyFieldKind::Real, 7, false },
-    { UITextID::PropRotationZ, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 2); },
-        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 2, static_cast<float>(v)); }, PropertyFieldKind::Real, 8, false },
+    { PropertyID::CenterX, UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.x; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.y; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterZ, UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->center.z; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::SizeX, UITextID::PropSizeX, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.x; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.x = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::SizeY, UITextID::PropSizeY, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.y; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.y = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::SizeZ, UITextID::PropSizeZ, [](const META_DATA* o) -> double { return static_cast<const CUBOID*>(o)->size.z; },
+        [](META_DATA* o, double v) { static_cast<CUBOID*>(o)->size.z = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RotationX, UITextID::PropRotationX, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 0); },
+        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 0, static_cast<float>(v)); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::RotationY, UITextID::PropRotationY, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 1); },
+        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 1, static_cast<float>(v)); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::RotationZ, UITextID::PropRotationZ, [](const META_DATA* o) -> double { return CuboidEulerComponent(o, 2); },
+        [](META_DATA* o, double v) { SetCuboidEulerComponent(o, 2, static_cast<float>(v)); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
 };
 
 // CONE: Apex X/Y/Z, Base Center X/Y/Z, Radius.
 const PropertyFieldDescriptor kConeFields[] = {
-    { UITextID::PropApexX, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.x; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropApexY, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.y; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropApexZ, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.z; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropBaseCenterX, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.x; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, false },
-    { UITextID::PropBaseCenterY, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.y; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropBaseCenterZ, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.z; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->radius; },
-        [](META_DATA* o, double v) { static_cast<CONE*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Real, 6, true },
+    { PropertyID::ApexX, UITextID::PropApexX, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.x; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::ApexY, UITextID::PropApexY, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.y; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::ApexZ, UITextID::PropApexZ, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->apex.z; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->apex.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BaseCenterX, UITextID::PropBaseCenterX, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.x; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BaseCenterY, UITextID::PropBaseCenterY, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.y; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BaseCenterZ, UITextID::PropBaseCenterZ, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->baseCenter.z; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->baseCenter.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Radius, UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const CONE*>(o)->radius; },
+        [](META_DATA* o, double v) { static_cast<CONE*>(o)->radius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 // TORUS: Center X/Y/Z, Major Radius, Minor Radius.
 const PropertyFieldDescriptor kTorusFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.x; },
-        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.y; },
-        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.z; },
-        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropMajorRadius, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->majorRadius; },
-        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->majorRadius = static_cast<float>(v); }, PropertyFieldKind::Real, 3, true },
-    { UITextID::PropMinorRadius, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->minorRadius; },
-        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->minorRadius = static_cast<float>(v); }, PropertyFieldKind::Real, 4, true },
+    { PropertyID::CenterX, UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.x; },
+        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.y; },
+        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterZ, UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->center.z; },
+        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::MajorRadius, UITextID::PropMajorRadius, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->majorRadius; },
+        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->majorRadius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::MinorRadius, UITextID::PropMinorRadius, [](const META_DATA* o) -> double { return static_cast<const TORUS*>(o)->minorRadius; },
+        [](META_DATA* o, double v) { static_cast<TORUS*>(o)->minorRadius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 // ELLIPSOID: Center X/Y/Z, Radius X/Y/Z.
 const PropertyFieldDescriptor kEllipsoidFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.x; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.y; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.z; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropRadiusX, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusX; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusX = static_cast<float>(v); }, PropertyFieldKind::Real, 3, true },
-    { UITextID::PropRadiusY, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusY; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusY = static_cast<float>(v); }, PropertyFieldKind::Real, 4, true },
-    { UITextID::PropRadiusZ, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusZ; },
-        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusZ = static_cast<float>(v); }, PropertyFieldKind::Real, 5, true },
+    { PropertyID::CenterX, UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.x; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.y; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterZ, UITextID::PropCenterZ, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->center.z; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->center.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::RadiusX, UITextID::PropRadiusX, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusX; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusX = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RadiusY, UITextID::PropRadiusY, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusY; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusY = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RadiusZ, UITextID::PropRadiusZ, [](const META_DATA* o) -> double { return static_cast<const ELLIPSOID*>(o)->radiusZ; },
+        [](META_DATA* o, double v) { static_cast<ELLIPSOID*>(o)->radiusZ = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 // PIPE: Center1 X/Y/Z, Center2 X/Y/Z, Outside Diameter, Inside Diameter.
 const PropertyFieldDescriptor kPipeFields[] = {
-    { UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.x; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.y; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.z; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.x; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, false },
-    { UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.y; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.z; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropOutsideDiameter, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->outsideDiameter; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->outsideDiameter = static_cast<float>(v); }, PropertyFieldKind::Real, 6, true },
-    { UITextID::PropInsideDiameter, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->insideDiameter; },
-        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->insideDiameter = static_cast<float>(v); }, PropertyFieldKind::Real, 7, true },
+    { PropertyID::Point1X, UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.x; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.y; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Z, UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center1.z; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center1.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.x; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.y; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Z, UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->center2.z; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->center2.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::OutsideDiameter, UITextID::PropOutsideDiameter, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->outsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->outsideDiameter = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::InsideDiameter, UITextID::PropInsideDiameter, [](const META_DATA* o) -> double { return static_cast<const PIPE*>(o)->insideDiameter; },
+        [](META_DATA* o, double v) { static_cast<PIPE*>(o)->insideDiameter = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 // FRUSTUM_OF_CONE: Bottom Center X/Y/Z, Top Center X/Y/Z, Bottom Radius, Top Radius.
 const PropertyFieldDescriptor kFrustumOfConeFields[] = {
-    { UITextID::PropBottomCenterX, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.x; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropBottomCenterY, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.y; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropBottomCenterZ, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.z; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropTopCenterX, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.x; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, false },
-    { UITextID::PropTopCenterY, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.y; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropTopCenterZ, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.z; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropBottomRadius, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomRadius; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomRadius = static_cast<float>(v); }, PropertyFieldKind::Real, 6, true },
-    { UITextID::PropTopRadius, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topRadius; },
-        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topRadius = static_cast<float>(v); }, PropertyFieldKind::Real, 7, true },
+    { PropertyID::BottomCenterX, UITextID::PropBottomCenterX, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.x; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BottomCenterY, UITextID::PropBottomCenterY, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.y; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BottomCenterZ, UITextID::PropBottomCenterZ, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomCenter.z; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomCenter.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::TopCenterX, UITextID::PropTopCenterX, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.x; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::TopCenterY, UITextID::PropTopCenterY, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.y; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::TopCenterZ, UITextID::PropTopCenterZ, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topCenter.z; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topCenter.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BottomRadius, UITextID::PropBottomRadius, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->bottomRadius; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->bottomRadius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::TopRadius, UITextID::PropTopRadius, [](const META_DATA* o) -> double { return static_cast<const FRUSTUM_OF_CONE*>(o)->topRadius; },
+        [](META_DATA* o, double v) { static_cast<FRUSTUM_OF_CONE*>(o)->topRadius = static_cast<float>(v); }, PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
 };
 
 void CopyWithEdit(double* dst, const double* src, uint8_t count, uint8_t editIndex, double newValue) {
-    for (uint8_t i = 0; i < count; ++i) dst[i] = src[i];
-    if (editIndex < count) dst[editIndex] = newValue;
+    for (uint8_t i = 0; i < count && i < kMaxPropertyFieldsPerType; ++i) dst[i] = src[i];
+    if (editIndex < count && editIndex < kMaxPropertyFieldsPerType) dst[editIndex] = newValue;
 }
 
 bool PointsDistinct(const double* v, int a, int b) {
@@ -522,17 +522,17 @@ bool PointsDistinct(const double* v, int a, int b) {
 }
 
 bool CrossTwoPoints(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
-    double f[8]; CopyWithEdit(f, values, count, editIndex, newValue);
+    double f[kMaxPropertyFieldsPerType]; CopyWithEdit(f, values, count, editIndex, newValue);
     return PointsDistinct(f, 0, 3);
 }
 
 bool CrossTorus(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
-    double f[8]; CopyWithEdit(f, values, count, editIndex, newValue);
+    double f[kMaxPropertyFieldsPerType]; CopyWithEdit(f, values, count, editIndex, newValue);
     return f[4] < f[3];
 }
 
 bool CrossPipe(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
-    double f[8]; CopyWithEdit(f, values, count, editIndex, newValue);
+    double f[kMaxPropertyFieldsPerType]; CopyWithEdit(f, values, count, editIndex, newValue);
     if (!(f[7] < f[6])) return false;
     return PointsDistinct(f, 0, 3);
 }

@@ -213,22 +213,6 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
 
 uint64_t Cad2DFindTargetPage2DMemoryId(DATASETTAB& tab);
 bool Cad2DIsActivePage2D(DATASETTAB& tab);
-
-/* One frame's worth of Page2D selection, for the properties pane. The pane runs on a render thread
-and copies the field values out while tab.storageObjectsMutex is held.
-
-Cad2DReadPaneSelection returns false when the input view is not a Page2D at all - that is the
-caller's signal to fall back to the 3D selection. It returns true with count == 0 for an empty 2D
-selection, which is a different thing entirely and must not silently show 3D's selection instead. */
-struct Cad2DPaneSelection {
-    size_t   count = 0;                 // Objects selected in the active Page2D.
-    uint64_t objectId = 0;              // Valid only when count == 1.
-    VishwakarmaStorage::ObjectType objectType = VishwakarmaStorage::ObjectType::Unknown;
-    const PropertyTypeDescriptor* table = nullptr;  // nullptr for the variable-arity types.
-    double   values[16] = {};
-    uint8_t  valueCount = 0;
-};
-bool Cad2DReadPaneSelection(DATASETTAB& tab, Cad2DPaneSelection& out);
 void Cad2DCancelCreation(DATASETTAB& tab);
 void Cad2DBeginLineCreation(DATASETTAB& tab);
 void Cad2DBeginPolylineCreation(DATASETTAB& tab);
