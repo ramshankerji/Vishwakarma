@@ -34,6 +34,9 @@
     <ClCompile Include="TransactionLog.cpp">
       <Filter>code-core</Filter>
     </ClCompile>
+    <ClCompile Include="..\code-core\डेटा-सामान्य-2D.cpp">
+      <Filter>code-core</Filter>
+    </ClCompile>
     <ClCompile Include="..\code-core\डेटा-सामान्य-3D.cpp">
       <Filter>code-core</Filter>
     </ClCompile>
