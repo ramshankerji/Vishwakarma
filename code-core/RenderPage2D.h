@@ -204,6 +204,8 @@ void PopAllCad2DCopyCommands(std::vector<CommandToCopyThread2D>& outCommands);
 void Cad2DAppendObjectToTab(DATASETTAB& tab, VishwakarmaStorage::ObjectType type, META_DATA* object);
 void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify = false);
+bool Cad2DBuildGpuCommandForObject(uint64_t tabID, VishwakarmaStorage::ObjectType type,
+    const META_DATA* object, bool isModify, CommandToCopyThread2D& outCmd);
 void Cad2DEnqueueObjectsBatchForGpu(DATASETTAB& tab, const std::vector<StoredObject2D>& objects);
 void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId);
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
@@ -242,6 +244,9 @@ void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind);
 // assetNumber, base point = bounding-box center, hidden master copies) plus the first
 // Asset2DInsert, and re-parents the selected records to that insert. Drawing stays unchanged.
 void Cad2DCreateAssetFromSelection(DATASETTAB& tab);
+// Soft-deletes the current 2D selection on the active Page2D in one undoable transaction, cascading
+// any selected Asset2DInsert (or member of one) to the insert and all its live members.
+void Cad2DDeleteSelectedObjects(DATASETTAB& tab);
 // Arms asset-insert mode: every following Page2D click places an instance of the asset selected
 // in the Insert Asset pane (assetInsertSelectedDefinitionId; falls back to the first definition).
 void Cad2DBeginAssetInsert(DATASETTAB& tab);

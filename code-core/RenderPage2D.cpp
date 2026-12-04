@@ -452,7 +452,74 @@ void Cad2DClearPreview(TabCad2DStorage& storage) {
     Cad2DPublishPreviewBuffer(storage, nullptr);
 }
 
-void ClearLineCreationState(TabCad2DStorage& storage) {
+// Option A (undo-redo.md §4): multi-click Polyline2D and keystroke Text2D upsert live while
+// drafting, and commit as 1 insert transaction when the user finishes the tool (ESC, Enter,
+// clicking a new text anchor, or switching tools).
+void CommitPendingTextDraft(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& storage = *tab.cad2d;
+    uint64_t textId = 0;
+    {
+        std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
+        textId = storage.textCreationObjectId;
+        storage.textCreationObjectId = 0;
+        storage.textCreationDraft.clear();
+    }
+    if (textId == 0) return;
+
+    ResolvedObject res = FindGeometryObject2D(tab, textId);
+    if (!res || !res.object || res.object->isDeleted ||
+        res.objectType != VishwakarmaStorage::ObjectType::Text2D) {
+        return;
+    }
+    auto* text = static_cast<Cad2DTextRecordCPU*>(res.object);
+    if (text->text.empty()) {
+        // User backspaced all characters — silently hide empty draft without logging an undo entry.
+        if (tab.storageObjectsMutex) {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            text->isDeleted = true;
+        } else {
+            text->isDeleted = true;
+        }
+        if (text->memoryIDContainer != 0) {
+            Cad2DRebuildContainerTextForGpu(tab, text->memoryIDContainer);
+        }
+        return;
+    }
+
+    TransactionBegin(tab, Commands::CREATE_TEXT, TransactionKind::UserEdit);
+    RecordObjectChange(tab, textId, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Text2D);
+    TransactionCommit(tab);
+}
+
+void CommitPendingPolylineDraft(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& storage = *tab.cad2d;
+    uint64_t polyId = 0;
+    {
+        std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
+        polyId = storage.polylineCreationObjectId;
+        storage.polylineCreationObjectId = 0;
+        storage.polylineCreationPoints.clear();
+    }
+    if (polyId == 0) return;
+
+    ResolvedObject res = FindGeometryObject2D(tab, polyId);
+    if (!res || !res.object || res.object->isDeleted ||
+        res.objectType != VishwakarmaStorage::ObjectType::Polyline2D) {
+        return;
+    }
+
+    TransactionBegin(tab, Commands::CREATE_POLYLINE, TransactionKind::UserEdit);
+    RecordObjectChange(tab, polyId, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Polyline2D);
+    TransactionCommit(tab);
+}
+
+void ClearLineCreationState(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    CommitPendingPolylineDraft(tab);
+    CommitPendingTextDraft(tab);
+    TabCad2DStorage& storage = *tab.cad2d;
     Cad2DClearPreview(storage);
     storage.lineCreationMode.store(false, std::memory_order_release);
     storage.lineCreationHasPreviousPoint.store(false, std::memory_order_release);
@@ -487,11 +554,6 @@ void ClearLineCreationState(TabCad2DStorage& storage) {
     storage.transform2DP1YCU.store(0.0, std::memory_order_release);
     storage.transform2DP2XCU.store(0.0, std::memory_order_release);
     storage.transform2DP2YCU.store(0.0, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
-    storage.polylineCreationObjectId = 0;
-    storage.polylineCreationPoints.clear();
-    storage.textCreationObjectId = 0;
-    storage.textCreationDraft.clear();
 }
 
 // The Page2D pan/zoom state for the sub-tab the input currently targets. All input-driven 2D work
@@ -638,6 +700,9 @@ void HandleLineCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     line->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Line2D, line);
+    TransactionBegin(tab, Commands::CREATE_LINE, TransactionKind::UserEdit);
+    RecordObjectChange(tab, line->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Line2D);
+    TransactionCommit(tab);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Line2D, line, false);
 
     storage.lineCreationPreviousXCU.store(xCU, std::memory_order_release);
@@ -719,6 +784,9 @@ void HandlePolygonCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     polygon->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Polygon2D, polygon);
+    TransactionBegin(tab, Commands::CREATE_POLYGON, TransactionKind::UserEdit);
+    RecordObjectChange(tab, polygon->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Polygon2D);
+    TransactionCommit(tab);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Polygon2D, polygon, false);
 
     storage.polygonCreationHasCenter.store(false, std::memory_order_release);
@@ -750,6 +818,9 @@ void HandleCircleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     circle->schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Circle2D, circle);
+    TransactionBegin(tab, Commands::CREATE_CIRCLE, TransactionKind::UserEdit);
+    RecordObjectChange(tab, circle->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Circle2D);
+    TransactionCommit(tab);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Circle2D, circle, false);
 
     storage.circleCreationHasCenter.store(false, std::memory_order_release);
@@ -795,6 +866,9 @@ void HandleEllipseCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     ellipse->schemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Ellipse2D, ellipse);
+    TransactionBegin(tab, Commands::CREATE_ELLIPSE, TransactionKind::UserEdit);
+    RecordObjectChange(tab, ellipse->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Ellipse2D);
+    TransactionCommit(tab);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Ellipse2D, ellipse, false);
 
     storage.ellipseCreationStep.store(0, std::memory_order_release);
@@ -843,31 +917,27 @@ void HandleArcCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     arc->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Arc2D, arc);
+    TransactionBegin(tab, Commands::CREATE_ARC, TransactionKind::UserEdit);
+    RecordObjectChange(tab, arc->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Arc2D);
+    TransactionCommit(tab);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Arc2D, arc, false);
 
     storage.arcCreationStep.store(0, std::memory_order_release);
 }
 
 void HandleTextCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    CommitPendingTextDraft(tab);
     TabCad2DStorage& storage = *tab.cad2d;
     storage.textCreationXCU.store(xCU, std::memory_order_release);
     storage.textCreationYCU.store(yCU, std::memory_order_release);
     storage.textCreationHasAnchor.store(true, std::memory_order_release);
-
-    std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
-    if (storage.textCreationObjectId != 0 || !storage.textCreationDraft.empty()) {
-        storage.textCreationObjectId = 0;
-        storage.textCreationDraft.clear();
-    }
 }
 
 bool HandleTextCreationChar(DATASETTAB& tab, int charCode) {
     TabCad2DStorage& storage = *tab.cad2d;
     if (charCode == '\r' || charCode == '\n') {
         storage.textCreationHasAnchor.store(false, std::memory_order_release);
-        std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
-        storage.textCreationObjectId = 0;
-        storage.textCreationDraft.clear();
+        CommitPendingTextDraft(tab);
         return true;
     }
 
@@ -1026,6 +1096,11 @@ void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId
     EnqueueCad2DGpuCommand(std::move(cmd));
 }
 
+bool Cad2DBuildGpuCommandForObject(uint64_t tabID, VishwakarmaStorage::ObjectType type,
+    const META_DATA* object, bool isModify, CommandToCopyThread2D& outCmd) {
+    return BuildGpuCommandFor2DObject(tabID, type, object, isModify, outCmd);
+}
+
 void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify) {
     if (!object || object->memoryIDContainer == 0) return;
@@ -1102,13 +1177,13 @@ bool Cad2DIsActivePage2D(DATASETTAB& tab) {
 
 void Cad2DCancelCreation(DATASETTAB& tab) {
     if (!tab.cad2d) return;
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
 }
 
 void Cad2DBeginLineCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->lineCreationMode.store(true, std::memory_order_release);
     tab.cad2d->lineCreationHasPreviousPoint.store(false, std::memory_order_release);
 }
@@ -1116,14 +1191,14 @@ void Cad2DBeginLineCreation(DATASETTAB& tab) {
 void Cad2DBeginPolylineCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->polylineCreationMode.store(true, std::memory_order_release);
 }
 
 void Cad2DBeginPolygonCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->polygonCreationMode.store(true, std::memory_order_release);
     tab.cad2d->polygonCreationHasCenter.store(false, std::memory_order_release);
 }
@@ -1131,7 +1206,7 @@ void Cad2DBeginPolygonCreation(DATASETTAB& tab) {
 void Cad2DBeginCircleCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->circleCreationMode.store(true, std::memory_order_release);
     tab.cad2d->circleCreationHasCenter.store(false, std::memory_order_release);
 }
@@ -1139,7 +1214,7 @@ void Cad2DBeginCircleCreation(DATASETTAB& tab) {
 void Cad2DBeginEllipseCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->ellipseCreationMode.store(true, std::memory_order_release);
     tab.cad2d->ellipseCreationStep.store(0, std::memory_order_release);
 }
@@ -1147,7 +1222,7 @@ void Cad2DBeginEllipseCreation(DATASETTAB& tab) {
 void Cad2DBeginArcCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->arcCreationMode.store(true, std::memory_order_release);
     tab.cad2d->arcCreationStep.store(0, std::memory_order_release);
 }
@@ -1155,7 +1230,7 @@ void Cad2DBeginArcCreation(DATASETTAB& tab) {
 void Cad2DBeginTextCreation(DATASETTAB& tab) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->textCreationMode.store(true, std::memory_order_release);
     tab.cad2d->textCreationHasAnchor.store(false, std::memory_order_release);
 }
@@ -1166,7 +1241,7 @@ void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind) {
         std::lock_guard<std::mutex> lock(tab.cad2d->selection2DMutex);
         if (tab.cad2d->selectedObjectIds.empty()) return; // Nothing selected to transform.
     }
-    ClearLineCreationState(*tab.cad2d); // Also resets the transform state; step restarts at 0.
+    ClearLineCreationState(tab); // Also resets the transform state; step restarts at 0.
     tab.cad2d->transform2DKind.store(static_cast<uint32_t>(kind), std::memory_order_release);
 }
 
@@ -1272,6 +1347,8 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
     }
     if (!hasBounds || selectedObjs.empty()) return;
 
+    TransactionBegin(tab, Commands::CREATE_ASSET2D, TransactionKind::UserEdit);
+
     auto appendLocked = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
         tab.storageObjects2D.push_back({ type, obj->memoryID, obj });
         if (type == VishwakarmaStorage::ObjectType::Asset2DDefinition) {
@@ -1280,6 +1357,7 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
         }
         tab.allIDsInThisTab.push_back(obj->memoryID);
+        RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
     };
 
     // Allocate & append in exact monotonic memoryID order: definition -> firstInsert -> masters.
@@ -1381,8 +1459,118 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
         master->memoryIDGenerator = definition->memoryID;
         master->memoryIDContainer = 0;
         appendLocked(src.objectType, master);
+        RecordObjectChange(tab, src.object->memoryID, TransactionOpType::Update, src.objectType);
         src.object->memoryIDGenerator = firstInsert->memoryID;
+        src.object->dataVersion++;
     }
+    TransactionCommit(tab);
+}
+
+void Cad2DDeleteSelectedObjects(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+
+    std::vector<uint64_t> selectedIds;
+    {
+        std::lock_guard<std::mutex> lock(s.selection2DMutex);
+        if (s.selectedObjectIds.empty()) return;
+        selectedIds.assign(s.selectedObjectIds.begin(), s.selectedObjectIds.end());
+    }
+
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    std::unordered_set<uint64_t> deletedIds;
+    bool needTextRebuild = false;
+
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+
+        // Expand Asset2DInsert cascade: selecting an insert or any member of an insert deletes the
+        // insert and all its live members together in one transaction (undo-redo.md §6.3), leaving
+        // the Asset2DDefinition and its hidden masters intact.
+        std::unordered_set<uint64_t> insertIds;
+        std::vector<ResolvedObject> targets;
+        std::unordered_set<uint64_t> targetIdSet;
+        auto addTarget = [&](const ResolvedObject& res) {
+            if (!res || !res.object || res.object->isDeleted) return;
+            if (targetIdSet.insert(res.object->memoryID).second) {
+                targets.push_back(res);
+            }
+        };
+
+        for (uint64_t id : selectedIds) {
+            ResolvedObject res = FindGeometryObject2D(tab, id);
+            if (!res || !res.object || res.object->isDeleted ||
+                res.object->memoryIDContainer != container) {
+                continue;
+            }
+            if (res.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+                insertIds.insert(res.object->memoryID);
+                addTarget(res);
+            } else {
+                addTarget(res);
+                if (res.object->memoryIDGenerator != 0) {
+                    ResolvedObject gen = FindGeometryObject2D(tab, res.object->memoryIDGenerator);
+                    if (gen && gen.object && !gen.object->isDeleted &&
+                        gen.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+                        insertIds.insert(gen.object->memoryID);
+                        addTarget(gen);
+                    }
+                }
+            }
+        }
+
+        if (!insertIds.empty()) {
+            for (const StoredObject2D& entry : tab.storageObjects2D) {
+                if (!entry.object || entry.object->isDeleted) continue;
+                if (entry.object->memoryIDGenerator != 0 &&
+                    insertIds.count(entry.object->memoryIDGenerator) != 0) {
+                    addTarget({ entry.objectType, entry.object });
+                }
+            }
+        }
+
+        if (targets.empty()) return;
+
+        TransactionBegin(tab, Commands::EDIT_DELETE, TransactionKind::Delete);
+        gpuCmds.reserve(targets.size());
+        for (const ResolvedObject& res : targets) {
+            RecordObjectChange(tab, res.object->memoryID, TransactionOpType::SoftDelete, res.objectType);
+            res.object->isDeleted = true;
+            res.object->dataVersion++;
+            deletedIds.insert(res.object->memoryID);
+
+            if (VishwakarmaStorage::IsGeometry2DObjectType(res.objectType) &&
+                res.object->memoryIDContainer != 0) {
+                if (res.objectType == VishwakarmaStorage::ObjectType::Text2D) {
+                    needTextRebuild = true;
+                } else {
+                    CommandToCopyThread2D cmd{};
+                    cmd.type = CommandToCopyThread2DType::HideObject;
+                    cmd.id = res.object->memoryID;
+                    cmd.tabID = tab.tabID;
+                    cmd.containerMemoryId = res.object->memoryIDContainer;
+                    gpuCmds.push_back(std::move(cmd));
+                }
+            }
+        }
+        TransactionCommit(tab);
+    }
+
+    // Clear deleted IDs from 2D selection and push snapshot.
+    if (!deletedIds.empty()) {
+        std::vector<uint64_t> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(s.selection2DMutex);
+            for (uint64_t id : deletedIds) s.selectedObjectIds.erase(id);
+            snapshot.assign(s.selectedObjectIds.begin(), s.selectedObjectIds.end());
+        }
+        EnqueueCad2DSelectionSnapshot(tab.tabID, container, std::move(snapshot));
+    }
+
+    if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, container);
 }
 
 void Cad2DBeginAssetInsert(DATASETTAB& tab) {
@@ -1395,7 +1583,7 @@ void Cad2DBeginAssetInsert(DATASETTAB& tab) {
         }
         if (!anyDefinition) return; // No asset to insert yet.
     }
-    ClearLineCreationState(*tab.cad2d);
+    ClearLineCreationState(tab);
     tab.cad2d->assetInsertMode.store(true, std::memory_order_release);
 }
 
@@ -2740,6 +2928,18 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
             targets.push_back(res);
         }
 
+        auto commandForKind = [](Cad2DTransformKind k) -> Commands {
+            switch (k) {
+            case Cad2DTransformKind::Move:   return Commands::EDIT_MOVE;
+            case Cad2DTransformKind::Rotate: return Commands::EDIT_ROTATE;
+            case Cad2DTransformKind::Copy:   return Commands::EDIT_COPY;
+            case Cad2DTransformKind::Offset: return Commands::EDIT_OFFSET;
+            case Cad2DTransformKind::Mirror: return Commands::EDIT_MIRROR;
+            default:                         return Commands::INVALID;
+            }
+        };
+        TransactionBegin(tab, commandForKind(kind), TransactionKind::UserEdit);
+
         auto appendCopy = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
             obj->memoryIDContainer = container;
             obj->memoryIDGenerator = 0; // Copies detach from any asset instance.
@@ -2748,6 +2948,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
             }
             tab.allIDsInThisTab.push_back(obj->memoryID);
+            RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
             CommandToCopyThread2D cmd{};
             if (BuildGpuCommandFor2DObject(tab.tabID, type, obj, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
@@ -2781,6 +2982,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Line2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Line2D);
                     r->x1 = x1; r->y1 = y1; r->x2 = x2; r->y2 = y2;
                     emitModify(VishwakarmaStorage::ObjectType::Line2D, r);
                 }
@@ -2796,6 +2998,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Polyline2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polyline2D);
                     r->setPoints(polyPts);
                     emitModify(VishwakarmaStorage::ObjectType::Polyline2D, r);
                 }
@@ -2813,6 +3016,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Polygon2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polygon2D);
                     r->centerX = cx; r->centerY = cy; r->radius = rad; r->rotationDegrees = rotDeg;
                     emitModify(VishwakarmaStorage::ObjectType::Polygon2D, r);
                 }
@@ -2829,6 +3033,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Circle2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Circle2D);
                     r->centerX = cx; r->centerY = cy; r->radius = rad;
                     emitModify(VishwakarmaStorage::ObjectType::Circle2D, r);
                 }
@@ -2846,6 +3051,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Ellipse2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Ellipse2D);
                     r->centerX = cx; r->centerY = cy; r->radiusX = rx; r->radiusY = ry;
                     r->rotationRadians = rot;
                     emitModify(VishwakarmaStorage::ObjectType::Ellipse2D, r);
@@ -2865,6 +3071,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Arc2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Arc2D);
                     r->centerX = cx; r->centerY = cy; r->radiusX = rx; r->radiusY = ry;
                     r->rotationRadians = rot;
                     r->startX = sx; r->startY = sy; r->endX = ex; r->endY = ey;
@@ -2887,6 +3094,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Text2D, c);
                 } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Text2D);
                     r->x = tx; r->y = ty; r->rotationRadians = trot;
                     emitModify(VishwakarmaStorage::ObjectType::Text2D, r);
                 }
@@ -2895,6 +3103,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
             default: break;
             }
         }
+        TransactionCommit(tab);
     }
 
     if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
@@ -3103,12 +3312,20 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
             }
         }
 
+        const bool ownsTx = !tab.undoLog.openTx.active;
+        if (ownsTx) {
+            TransactionBegin(tab, Commands::INSERT_ASSET2D, TransactionKind::UserEdit);
+        }
+
         auto appendLocked = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
             tab.storageObjects2D.push_back({ type, obj->memoryID, obj });
             if (type == VishwakarmaStorage::ObjectType::Text2D) {
                 tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
             }
             tab.allIDsInThisTab.push_back(obj->memoryID);
+            if (tab.undoLog.openTx.active) {
+                RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
+            }
         };
 
         auto* insert = new (tab.tabNo, ArenaPageType::World2D) Cad2DAssetInsertRecordCPU();
@@ -3251,6 +3468,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 gpuCmds.push_back(std::move(cmd));
             }
         }
+        if (ownsTx) {
+            TransactionCommit(tab);
+        }
     }
 
     EnqueueCad2DGpuCommandBatch(gpuCmds);
@@ -3272,6 +3492,9 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
             tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
         }
         tab.allIDsInThisTab.push_back(obj->memoryID);
+        if (tab.undoLog.openTx.active) {
+            RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
+        }
     };
 
     // Allocate & append definition FIRST, then master members in strict monotonic ID order.
@@ -3337,7 +3560,7 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
             tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0;
         if (input.actionType == ACTION_TYPE::KEYDOWN && input.x == VK_ESCAPE && anyCreationMode) {
-            ClearLineCreationState(*tab.cad2d);
+            ClearLineCreationState(tab);
             return true;
         }
         return false;
@@ -3374,7 +3597,7 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 tab.cad2d->textCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
                 tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0)) {
-            ClearLineCreationState(*tab.cad2d);
+            ClearLineCreationState(tab);
             return true;
         }
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
