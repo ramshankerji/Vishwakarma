@@ -12,6 +12,7 @@
 #include "UserInputProcessing.h"
 #include "CommonNamedNumbers.h"
 #include "DataTreeView.h"
+#include "TransactionLog.h"
 #include "डेटा.h"
 #include "Snap.h"
 
@@ -299,6 +300,12 @@ struct DATASETTAB {
     bool autoCameraRotation = true;
     bool autoGenerateRandomGeometry = true;
     DataTreeView::State dataTreeView;
+    // Per-tab local undo/redo transaction log (undo-redo.md §3). undoLog is engineering-thread-only;
+    // UI/render threads read only canUndo / canRedo / sessionEditable atomics.
+    TransactionLogState undoLog;
+    std::atomic<bool> canUndo{ false };
+    std::atomic<bool> canRedo{ false };
+    std::atomic<bool> sessionEditable{ true };
     std::atomic<bool> closeRequested{ false };
     std::atomic<bool> engineeringReleased{ false };
     // Tab-close GPU teardown handshake. The UI thread (CleanupReleasedTabs) requests with 1 after

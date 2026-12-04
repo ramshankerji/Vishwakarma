@@ -128,7 +128,7 @@
 
   <text x="46" y="392" fill="#064E3B" font-size="11.5" font-weight="700">Stored in Ring:</text>
   <text x="46" y="408" fill="#1E293B" font-size="11" font-family="Consolas, monospace">objectId, containerId, objectType,</text>
-  <text x="46" y="423" fill="#1E293B" font-size="11" font-family="Consolas, monospace">world, guardVersion  (~56-64 B/obj)</text>
+  <text x="46" y="423" fill="#1E293B" font-size="11" font-family="Consolas, monospace">world, guardVersion  (64 B / 1 cache line)</text>
   <text x="46" y="438" fill="#059669" font-size="11" font-family="Consolas, monospace">beforePayload = null, afterPayload = null</text>
 
   <line x1="46" y1="448" x2="374" y2="448" stroke="#A7F3D0" stroke-width="1"/>
@@ -136,7 +136,7 @@
   <text x="46" y="481" fill="#1E293B" font-size="11">&#x2022; Object stays in RAM arena (never freed).</text>
   <text x="46" y="497" fill="#1E293B" font-size="11">&#x2022; Undo: isDeleted = true, GPU REMOVE / Hide</text>
   <text x="46" y="513" fill="#1E293B" font-size="11">&#x2022; Redo: isDeleted = false, GPU ADD / Upsert</text>
-  <text x="46" y="534" fill="#065F46" font-size="10.8" font-weight="700">Scale: 50,000-obj DXF import = ~3 MB total!</text>
+  <text x="46" y="534" fill="#065F46" font-size="10.8" font-weight="700">Scale: 50,000-obj DXF import = 3.2 MB total!</text>
 
   <!-- Card 2: SOFT_DELETE -->
   <rect x="404" y="346" width="352" height="206" fill="#FEF2F2" stroke="#EF4444" stroke-width="1.5" rx="5"/>
@@ -148,7 +148,7 @@
 
   <text x="416" y="392" fill="#7F1D1D" font-size="11.5" font-weight="700">Stored in Ring:</text>
   <text x="416" y="408" fill="#1E293B" font-size="11" font-family="Consolas, monospace">objectId, containerId, objectType,</text>
-  <text x="416" y="423" fill="#1E293B" font-size="11" font-family="Consolas, monospace">world, guardVersion  (~56-64 B/obj)</text>
+  <text x="416" y="423" fill="#1E293B" font-size="11" font-family="Consolas, monospace">world, guardVersion  (64 B / 1 cache line)</text>
   <text x="416" y="438" fill="#DC2626" font-size="11" font-family="Consolas, monospace">beforePayload = null, afterPayload = null</text>
 
   <line x1="416" y1="448" x2="744" y2="448" stroke="#FECACA" stroke-width="1"/>
@@ -156,7 +156,7 @@
   <text x="416" y="481" fill="#1E293B" font-size="11">&#x2022; Soft-delete keeps full arena + DynamicBlob.</text>
   <text x="416" y="497" fill="#1E293B" font-size="11">&#x2022; Undo: isDeleted = false, SAME memoryID!</text>
   <text x="416" y="513" fill="#1E293B" font-size="11">&#x2022; Redo: isDeleted = true, GPU REMOVE / Hide</text>
-  <text x="416" y="534" fill="#991B1B" font-size="10.8" font-weight="700">Scale: Deleting 10,000 objs = ~600 KB total!</text>
+  <text x="416" y="534" fill="#991B1B" font-size="10.8" font-weight="700">Scale: Deleting 10,000 objs = 640 KB total!</text>
 
   <!-- Card 3: UPDATE -->
   <rect x="774" y="346" width="352" height="206" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5" rx="5"/>
@@ -185,7 +185,7 @@
   <rect x="20" y="576" width="1120" height="30" fill="#F1F5F9" rx="6"/>
   <rect x="20" y="598" width="1120" height="8" fill="#F1F5F9"/>
   <line x1="20" y1="606" x2="1140" y2="606" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="34" y="596" fill="#0F172A" font-size="13.5" font-weight="700">C. Heap Storage Options for UPDATE Payloads: Option M1 (Current Draft) vs Option M2 (Contiguous Transaction Slabs)</text>
+  <text x="34" y="596" fill="#0F172A" font-size="13.5" font-weight="700">C. Heap Storage Options for UPDATE Payloads: Option M1 (Superseded) vs Option M2 (Contiguous Transaction Slabs)</text>
 
   <!-- Option M1 Box -->
   <rect x="34" y="618" width="528" height="174" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5" rx="5"/>
@@ -240,6 +240,6 @@
   <text x="952" y="714" fill="#3730A3" font-size="10" font-family="Consolas, monospace" text-anchor="middle">afterSlab:  [obj0_pb | obj1_pb | ... | objN_pb]  (outbox!)</text>
 
   <text x="592" y="742" fill="#14532D" font-size="11" font-weight="600">&#x2022; Moving 100k lines = at most 3 heap allocs total (O(1) teardown)!</text>
-  <text x="592" y="760" fill="#14532D" font-size="11">&#x2022; Smaller OBJECT_CHANGE_RECORD (uint32 offsets, better cache locality).</text>
+  <text x="592" y="760" fill="#14532D" font-size="11">&#x2022; 64-byte OBJECT_CHANGE_RECORD (1 exact cache line, uint32 slab offsets).</text>
   <text x="592" y="778" fill="#14532D" font-size="11">&#x2022; Bounded CRT heap (delete[] on evict/close); Option M3 deltas later.</text>
 </svg>

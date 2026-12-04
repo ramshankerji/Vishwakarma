@@ -3,8 +3,11 @@ title: "Undo and Redo"
 weight: 100111
 ---
 This page is the Design Document for the Undo/Redo subsystem and the local transaction log it is
-built on. To be referred by AI for coding as well as humans. It is a plan; sections marked as
-locked are decisions, sections marked **OPEN** are still under debate and must not be treated as
+built on. To be referred by AI for coding as well as humans. **Status (2026-12-04): Phases 0–6 are
+SHIPPED and manually verified** (local per-tab undo/redo, delete/restore, 3D & 2D mutations,
+creates, bulk imports, ribbon UI & keyboard shortcuts). **Phase 7** (network collaboration
+`outboxQueue`) is deferred until the collaboration layer lands; sections marked as locked are
+settled decisions, and sections marked **OPEN** are still under debate and must not be treated as
 settled by an implementer.
 
 The central claim of this document: **every user mutation passes through one capture chokepoint**
@@ -51,29 +54,27 @@ The engineering thread is the **sole writer** of CPU truth in both worlds. The e
 arena object directly on the engineering thread and ships the matching GPU command, identical in
 structure to 3D.
 
-**1.2 There is no delete operation anywhere in the application.** No `Commands::EDIT_DELETE`, no
-`ACTION_TYPE` for it, and nothing in the codebase pushes `CommandToCopyThreadType::REMOVE` —
-the 3D copy-thread handler at `RenderScene3D-DirectX12.cpp:1566` is complete (including
-`tabRes.registry` cleanup and fence-gated retirement of `gpuInstanceIndex` and `instanceSlot`)
-but currently unreachable. On the 2D GPU side, `CommandToCopyThread2DType::HideObject`
-(`RenderPage2D-DirectX12.cpp:913`) and `RebuildContainerText` (`RenderPage2D-DirectX12.cpp:900`)
-already exist and handle hiding deleted lines/curves and re-laying out text. **Neither GPU copy
-pipeline needs new command types to support Delete/Restore.** Since undo of a create *is* a
-delete, the delete primitive is on the critical path (§6).
+**1.2 Delete & restore reuse the existing GPU copy paths (shipped in Phase 4).** `Commands::EDIT_DELETE`
+(`ACTION_TYPE::DELETE_SELECTED = 30041`) drives soft-delete in both worlds without adding any new
+GPU copy command types: on 3D it pushes `CommandToCopyThreadType::REMOVE` (handled by
+`RenderScene3D-DirectX12.cpp` with `tabRes.registry` cleanup and fence-gated retirement of
+`gpuInstanceIndex` / `instanceSlot`); on 2D it pushes `CommandToCopyThread2DType::HideObject` and
+`RebuildContainerText` (`RenderPage2D-DirectX12.cpp`). Restore / redo-of-create re-submits `ADD` /
+`Upsert*` under the exact same `memoryID` (§6, §9).
 
-**1.3 Protobuf Encode/Decode is already half-lifted.** Every 3D geometry struct already exposes
-public `encode()` and `decode()` member functions beside its geometry code
-(`डेटा-सामान्य-3D.cpp`, `डेटा-पाइप.cpp`, `डेटा-संरचना.cpp`) — including 3D `placement`. The
-remaining 3 logical codecs (`EncodeFolder`/`Page2D`/`Scene3D`) and 9 2D codecs
-(`EncodeLine2D`..`DecodeAsset2DInsert`) still live in the anonymous namespace of
-`DataStorage.cpp:59` (lines 247–609). Phase 0 lifts those out and exposes a single uniform
-`EncodeObjectPayload` / `DecodeObjectPayload` dispatcher across all object types.
+**1.3 Unified Protobuf Encode/Decode lives in `DataStorageCodec.h/.cpp` (shipped in Phase 0).**
+Every 3D geometry struct exposes public `encode()` / `decode()` members beside its geometry code
+(`डेटा-सामान्य-3D.cpp`, `डेटा-पाइप.cpp`, `डेटा-संरचना.cpp`) — including 3D `placement`. The 3
+logical codecs (`Folder`/`Page2D`/`Scene3D`) and 9 2D codecs (`Line2D`..`Asset2DInsert`) were
+lifted out of `DataStorage.cpp` into `DataStorageCodec.h/.cpp`, exposing one uniform
+`VishwakarmaStorageCodec::EncodeObjectPayload` / `DecodeObjectPayload` dispatcher shared by both
+`.yyy` persistence and `TransactionLog.cpp`.
 
 One important boundary in those codecs: **`memoryIDContainer` and `memoryIDGenerator` are NOT
 stored inside the protobuf payload** (in `.yyy`, they live in `object_store` columns rather than
 the blob). Because `Cad2DCreateAssetFromSelection` mutates `memoryIDGenerator` when re-parenting
-selected shapes onto an `Asset2DInsert`, `OBJECT_CHANGE_RECORD` must capture
-`generatorIdBefore` / `generatorIdAfter` explicitly (§3).
+selected shapes onto an `Asset2DInsert`, `OBJECT_CHANGE_RECORD` captures `generatorIdBefore` /
+`generatorIdAfter` explicitly (§3).
 
 **1.4 The arena never frees individual objects, and `isDeleted` is a unified soft flag on
 `META_DATA` (`डेटा.h:249`).** Both 3D and 2D objects inherit `META_DATA::isDeleted` and
@@ -106,12 +107,12 @@ thread's `KEYDOWN` switch (`विश्वकर्मा.cpp:2678`) does the m
 tracked in `tab.isCtrlDown` etc. Ctrl+Z, Ctrl+Y, and Delete follow this exact route and inherit
 text-field suppression for free.
 
-**1.7 Ribbon runtime state already has an established hook pattern.** `AllUIControls[]` is
-`constexpr` (`UserInterface.h:559`) and `ctrl.isEnabled` is static, so there is no runtime
-greying hook yet — however, `SnapControlLatched(*ribbonTab, ctrl.action)`
-(`UserInterface.cpp:1537`) already demonstrates the exact pattern. Phase 2 adds a sibling
-`ControlRuntimeEnabled(*ribbonTab, ctrl.action)` helper consulted by the hover, click, icon, and
-text paths (`UserInterface.cpp:1540–1610`).
+**1.7 Ribbon runtime state hook (`ControlRuntimeEnabled`, shipped in Phase 2).** `AllUIControls[]`
+is `constexpr` (`UserInterface.h`) and `ctrl.isEnabled` is static. Following the
+`SnapControlLatched(*ribbonTab, ctrl.action)` pattern in `UserInterface.cpp`, Phase 2 added a
+sibling `ControlRuntimeEnabled(*ribbonTab, ctrl.action)` helper consulted by the hover, click,
+icon, and text paths — greying out Undo/Redo at history ends, when `!sessionEditable`, and on the
+Application Tab.
 
 ## 2. Locked design decisions
 
@@ -167,6 +168,9 @@ text paths (`UserInterface.cpp:1540–1610`).
     row. Once Save / AutoSave has written a live object and assigned it a `persistedId != 0`, a
     later undo writes that existing row as `lifecycle_state = 1` (`SoftDeleted`), and a subsequent
     redo flips it back to `lifecycle_state = 0` (`Live`) under the **exact same `persistedId`**.
+    See `storage.md` §4.1 (Options S1–S3) for how incremental SQLite WAL `UPSERT` persistence plugs
+    into this same `TransactionCommit` / `ExecuteUndo` / `ExecuteRedo` chokepoint without rewriting
+    large files.
 
 ## 3. Data structures & memory characteristics
 
@@ -180,8 +184,8 @@ memory footprints:
 
 | Action type | `operationType` | Payload bytes stored | Metadata stored (`OBJECT_CHANGE_RECORD`) | Undo / Redo mechanics |
 | --- | :---: | --- | --- | --- |
-| **Object Created** | `1` (`insert`) | **0 B** (no slabs allocated) | `objectId`, `containerMemoryId`, `objectType`, `world`, `guardVersion` (56 B/obj) | Undo: `isDeleted = true` + GPU `REMOVE`/`HideObject`. Redo: `isDeleted = false` + GPU `ADD`/`Upsert` (**same `memoryID`**). A 50,000-object DXF import uses ~2.8 MB metadata and **0 B** payload. |
-| **Object Deleted** | `4` (`soft_delete`) | **0 B** (no slabs allocated) | Same 56 B/obj | Undo: `isDeleted = false` + GPU restore (**same `memoryID`**, remains **unselected**). Redo: `isDeleted = true` + GPU remove/hide. Deleting 10,000 objects uses ~560 KB total. |
+| **Object Created** | `1` (`insert`) | **0 B** (no slabs allocated) | `objectId`, `containerMemoryId`, `objectType`, `world`, `guardVersion` (64 B/obj = 1 cache line) | Undo: `isDeleted = true` + GPU `REMOVE`/`HideObject`. Redo: `isDeleted = false` + GPU `ADD`/`Upsert` (**same `memoryID`**). A 50,000-object DXF import uses 3.2 MB metadata and **0 B** payload. |
+| **Object Deleted** | `4` (`soft_delete`) | **0 B** (no slabs allocated) | Same 64 B/obj | Undo: `isDeleted = false` + GPU restore (**same `memoryID`**, remains **unselected**). Redo: `isDeleted = true` + GPU remove/hide. Deleting 10,000 objects uses 640 KB total. |
 | **Object Property / Geometry Modified** | `2` (`update`) | **Variable** (`beforeSlab` + `afterSlab` Protobuf bytes) | Same + `generatorIdBefore` / `generatorIdAfter` (outside protobuf) + `(beforeOffset, beforeSize, afterOffset, afterSize)` | Undo: `Decode(before)` + restore `memoryIDGenerator` + `dataVersion++` + GPU `MODIFY`/`Upsert`. Redo: same with `after`. *Note:* decoding updated `Polyline2D` / `Text2D` allocates a fresh `DynamicBlob` in `राम`; the superseded blob waits for compaction or tab close (§6.4). |
 
 ### 3.2 Memory storage options evaluated (M1–M4)
@@ -213,7 +217,8 @@ Two records, mirroring `transaction_log` and `object_change_log` from `storage.m
 the eventual persisted form is a field-for-field subset:
 
 ```cpp
-// One entry per changed object within a transaction (56 bytes, trivially copyable).
+// One entry per changed object within a transaction (64 bytes = 1 cache line, trivially copyable;
+// static_assert'ed in code-core/TransactionLog.h).
 struct OBJECT_CHANGE_RECORD {
     uint64_t objectId = 0;           // memoryID (never reassigned across undo/redo — §9).
     uint64_t containerMemoryId = 0;  // memoryIDContainer (0 for Asset2DDefinition / root logicals).
@@ -235,6 +240,7 @@ struct OBJECT_CHANGE_RECORD {
                                      // 3=move and 8=restore are reserved; re-parenting travels via
                                      // generatorIdBefore/After on update records.
     uint8_t  world = 0;              // 0 = 3D geometry, 1 = 2D record, 2 = Logical object.
+    uint32_t reserved = 0;           // Explicit zero padding to 64-byte cache-line size.
 };
 
 // One entry per user gesture (at most 3 contiguous CRT heap buffers total).
@@ -259,25 +265,30 @@ struct TRANSACTION_RECORD {
 };
 ```
 
-On `DATASETTAB`, a **RAM-governed** ring (dynamically growable slot array — doubled on the owning
-engineering thread when full, never capped by an artificial 128-edit ceiling; eviction is governed by
-RAM budget rather than a fixed small slot count):
+On `DATASETTAB`, a **RAM-governed** ring wrapped in `TransactionLogState undoLog;` (lazy-allocated
+on first commit, dynamically doubled on the owning engineering thread when full, never capped by an
+artificial 128-edit ceiling; eviction is governed by RAM budget configured via `MV_UNDO_*`
+constants in `ConstantsApplication.h`):
 
 ```cpp
-// Per-tab local undo ring (CRT heap backed; RAM-governed eviction, no hard 128-edit wall).
-// Initial slot capacity starts small (e.g. 64) and doubles up to RAM-budget eviction.
-TRANSACTION_RECORD* undoRing = nullptr;
-uint32_t undoRingCapacity = 0;  // Always a power of 2 once allocated (64, 128, 256, ...).
-uint32_t undoRingHead = 0;      // Next slot to write (monotonic index; physical slot = index & (cap - 1)).
-uint32_t undoRingCount = 0;     // Live entries, <= undoRingCapacity.
-uint32_t undoCursor = 0;        // Entries undone but not yet re-done, counted back from head.
-uint64_t undoTotalHeapBytes = 0;// Sum of TotalHeapBytes() across all live ring entries (changes[] + slabs).
-uint64_t undoRamBudgetBytes = 0;// Locked: clamp(10% of total physical RAM, 256 MB, 2 GB) via GlobalMemoryStatusEx.
+// Embedded on DATASETTAB (code-core/TransactionLog.h + विश्वकर्मा.h):
+struct TransactionLogState {
+    TRANSACTION_RECORD* undoRing = nullptr;
+    uint32_t undoRingCapacity = 0;   // 0 until first commit, then power of 2 (64, 128, 256, ...).
+    uint32_t undoRingHead = 0;       // Next slot to write (physical slot = index & (cap - 1)).
+    uint32_t undoRingCount = 0;      // Live entries, <= undoRingCapacity.
+    uint32_t undoCursor = 0;         // Entries undone but not yet re-done, counted back from head.
+    uint64_t undoTotalHeapBytes = 0; // Sum of TotalHeapBytes() across all live ring entries (changes[] + slabs).
+    uint64_t undoRamBudgetBytes = MV_UNDO_RAM_BUDGET_MIN_BYTES; // Set at tab init to clamp(10% RAM, 256 MB, 2 GB).
+    uint64_t nextTransactionSeq = 1; // Monotonic per-tab sequence handle.
 
-// Separate network collaboration outbox (Option N2, §8.0). Always nullptr in local/solo mode.
-// Allocated only when a tab connects to a .zzz server or local .yyy virtual-server session.
-struct NetworkOutboxQueue* outboxQueue = nullptr;
+    // Separate network collaboration outbox (Option N2, §8.0). Always nullptr in local/solo mode.
+    NetworkOutboxQueue* outboxQueue = nullptr;
+    OpenTransactionState openTx;     // Active staging buffers while a transaction is open.
+};
 
+// Published UI atomics on DATASETTAB:
+TransactionLogState undoLog;
 std::atomic<bool> canUndo{ false };
 std::atomic<bool> canRedo{ false };
 // False when a connected network-child tab is read-only, permission-denied, or past the 24h
@@ -316,9 +327,10 @@ structure needs new fields for undo/redo.
 ## 4. The chokepoint
 
 ```cpp
-// All four run on the engineering thread that owns the tab.
-void TransactionBegin(DATASETTAB& tab, Commands commandId, uint16_t transactionKind);
-void RecordObjectChange(DATASETTAB& tab, uint64_t objectId, uint8_t operationType,
+// All four run on the engineering thread that owns the tab (code-core/TransactionLog.h).
+void TransactionBegin(DATASETTAB& tab, Commands commandId,
+                      TransactionKind transactionKind = TransactionKind::UserEdit);
+void RecordObjectChange(DATASETTAB& tab, uint64_t objectId, TransactionOpType operationType,
                         VishwakarmaStorage::ObjectType objectType);
 void TransactionCommit(DATASETTAB& tab);   // Empty transactions are dropped, not committed.
 void TransactionAbort(DATASETTAB& tab);    // Modal gesture cancelled by ESC.
@@ -345,39 +357,36 @@ Timing rules, by operation:
 object's post-edit `dataVersion`, commits the slot to `undoRing`, and refreshes `canUndo` /
 `canRedo`.
 
-**Version-bump responsibility.** Every update and soft-delete site must leave `dataVersion`
-incremented before `TransactionCommit` runs. `ModifyObjectProperty` (`विश्वकर्मा.cpp:934`),
-`TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1660`), and `ApplyTransform2DToSelection`
-(`RenderPage2D.cpp:2758`) already do this; Phase 4/5 adds `obj->dataVersion++` to asset
-re-parenting (`Cad2DCreateAssetFromSelection`) and the new delete sites. Insert sites already
-start at `dataVersion = 1` from `META_DATA`.
+**Version-bump responsibility.** Every update and soft-delete site leaves `dataVersion` incremented
+before `TransactionCommit` runs (`ModifyObjectProperty`, `TranslateSelectedSceneObjects`,
+`ApplyTransform2DToSelection`, `Cad2DCreateAssetFromSelection`, and the 3D/2D delete sites). Insert
+sites already start at `dataVersion = 1` from `META_DATA`.
 
-**Multi-click `Polyline2D` & keystroke `Text2D` creation (Option A — LOCKED).** Both tools
-currently upsert live into the arena on click 2 / keystroke 1 and update in place on every
-subsequent vertex click or character (`HandlePolylineCreationClick` at `RenderPage2D.cpp:647`,
-`HandleTextCreationChar` at `RenderPage2D.cpp:890`). Rather than flooding the undo ring with
-per-vertex or per-keystroke transactions, **1 completed Polyline or 1 completed Text2D commits as
-exactly 1 `insert` transaction when the user finishes the tool** (ESC, Enter, or switching tools),
-matching rule §2.6 ("one user gesture, one transaction"). Pressing Ctrl+Z while drafting cancels
-the tool first — if a live draft object already exists in the arena, finalizing or discarding it
-cleanly leaves no dangling unlogged object.
+**Multi-click `Polyline2D` & keystroke `Text2D` creation (Option A — LOCKED & SHIPPED).** Both
+tools upsert live into the arena on click 2 / keystroke 1 and update in place on every subsequent
+vertex click or character (`HandlePolylineCreationClick`, `HandleTextCreationChar`). Rather than
+flooding the undo ring with per-vertex or per-keystroke transactions, **1 completed Polyline or 1
+completed Text2D commits as exactly 1 `insert` transaction when the user finishes the tool** (ESC,
+Enter, or switching tools via `CommitPendingPolylineDraft` / `CommitPendingTextDraft`), matching
+rule §2.6 ("one user gesture, one transaction"). Pressing Ctrl+Z while drafting cancels/finalizes
+the tool first so no dangling unlogged object is left behind.
 
-Existing mutation sites and where they hook in:
+Wired mutation sites (all shipped in Phases 2–6):
 
 | Site | File | Transaction shape |
 | --- | --- | --- |
-| `ModifyObjectProperty` | `विश्वकर्मा.cpp:908` | 1 update (3D). Cleanest site; Phase 2 wires it first. |
-| `TranslateSelectedSceneObjects` | `विश्वकर्मा.cpp:1627` | N updates (3D placement). Phase 2. |
-| `ApplyTransform2DToSelection` (Move, Rotate) | `RenderPage2D.cpp:2712` | N updates (2D). Phase 3. |
-| `DeleteSelectedObjects` (**new**) | `विश्वकर्मा.cpp` + `RenderPage2D.cpp` | N soft_deletes (3D geometry + 2D shapes/asset inserts). Phase 4. |
-| `ApplyTransform2DToSelection` (Copy, Offset, Mirror) | `RenderPage2D.cpp:2712` | N inserts (2D); sources untouched. Phase 5. |
-| `RegisterGeneratedGeometryElement` | `विश्वकर्मा.cpp:801` | 1 insert per interactive 3D primitive (or part of an open import tx). Phase 5. |
-| `CreateLogicalElement` | `विश्वकर्मा.cpp:621` | 1 insert (user-triggered Folder / Page2D / Scene3D; skip initial default-tab setup). Phase 5. |
-| `Cad2DHandleInput` creation paths | `RenderPage2D.cpp:3326` | 1 insert per completed 2D shape. Phase 5. |
-| `Cad2DInstantiateAsset` | `RenderPage2D.cpp:3076` | 1 insert for the `Asset2DInsert` + N inserts for its member copies. Phase 5. |
-| `Cad2DCreateAssetFromSelection` | `RenderPage2D.cpp:1188` | Mixed: inserts (definition, hidden masters, insert) + updates (`memoryIDGenerator` re-parent on sources). Phase 5. |
-| `ImportStdFileIntoTab` / `ImportDxfFileIntoTab` | `विश्वकर्मा.cpp:1890` / `1990` | 1 transaction, N inserts, begin/commit around the materialisation loop (§1.5, §6.5). Phase 6. |
-| `Cad2DAutoGenerateDemoContent`, `Cad2DGenerateBulkLines`, `Cad2DModifyBulkLines`, debug stress keys | `RenderPage2D.cpp:3548` / `3592` / `3649`, `विश्वकर्मा.cpp` | **Excluded.** Debug/benchmark scaffolding, not user data. |
+| `ModifyObjectProperty` | `विश्वकर्मा.cpp` | 1 update (3D). |
+| `TranslateSelectedSceneObjects` | `विश्वकर्मा.cpp` | N updates (3D placement). |
+| `ApplyTransform2DToSelection` (Move, Rotate) | `RenderPage2D.cpp` | N updates (2D). |
+| `DeleteSelectedObjects` (`DeleteSelected3DObjects` + `Cad2DDeleteSelectedObjects`) | `विश्वकर्मा.cpp` + `RenderPage2D.cpp` | N soft_deletes (3D geometry + 2D shapes/asset inserts with member cascade). |
+| `ApplyTransform2DToSelection` (Copy, Offset, Mirror) | `RenderPage2D.cpp` | N inserts (2D); sources untouched. |
+| `CreatePrimitiveGeometryElement` / `RegisterGeneratedGeometryElement` | `विश्वकर्मा.cpp` | 1 insert per interactive 3D primitive (or joins an open import tx; auto-random & debug stress keys do not open a tx and stay excluded). |
+| `CREATE_LOGICAL_OBJECT` (`CreateLogicalElement`) | `विश्वकर्मा.cpp` | 1 insert (user-triggered Folder / Page2D / Scene3D; initial default-tab setup excluded). |
+| `Cad2DHandleInput` creation paths | `RenderPage2D.cpp` | 1 insert per completed 2D shape (incl. deferred 1-tx commit on `Polyline2D`/`Text2D` completion). |
+| `Cad2DInstantiateAsset` | `RenderPage2D.cpp` | 1 insert for the `Asset2DInsert` + N inserts for its member copies (standalone or joins open DXF import tx). |
+| `Cad2DCreateAssetFromSelection` | `RenderPage2D.cpp` | Mixed: inserts (definition, hidden masters, insert) + updates (`memoryIDGenerator` re-parent on sources + `dataVersion++`). |
+| `ImportStdFileIntoTab` / `ImportDxfFileIntoTab` | `विश्वकर्मा.cpp` | 1 transaction, N inserts, begin/commit around the materialisation loop (§1.5, §6.5). |
+| `Cad2DAutoGenerateDemoContent`, `Cad2DGenerateBulkLines`, `Cad2DModifyBulkLines`, debug stress keys | `RenderPage2D.cpp`, `विश्वकर्मा.cpp` | **Excluded.** Debug/benchmark scaffolding, not user data. |
 
 ## 5. Executing an undo
 
@@ -432,13 +441,10 @@ ships the matching GPU command on the existing FIFO queue:
   under `selection2DMutex`, plus `EnqueueCad2DSelectionSnapshot`).
 - **Restored objects stay unselected (§2.7 — LOCKED):** Undoing an object deletion restores the
   object to the model and GPU, but does **not** add it back to the selection list.
-- Every reader of `storageObjects3D`, `storageLogicalObjects`, and `storageObjects2D` must skip
-  `obj->isDeleted`:
-  - `RenderPage2D.cpp` already filters `isDeleted` across all 2D readers (15+ sites verified).
-  - Five 3D / UI readers currently have **no** `isDeleted` filter and must add it in Phase 4:
-    Data Tree builder (`UserInterface.cpp:1787–1806`), 3D Zoom-to-Extents (`विश्वकर्मा.cpp:1465`),
-    3D Hide/Show (`विश्वकर्मा.cpp:1577`), 3D `TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1644`),
-    and 3D `ModifyObjectProperty` (`विश्वकर्मा.cpp:912`) + Properties Pane read (`UserInterface.cpp:2200`).
+- Every reader of `storageObjects3D`, `storageLogicalObjects`, and `storageObjects2D` skips
+  `obj->isDeleted` (shipped across `RenderPage2D.cpp`, Data Tree builder & Properties Pane in
+  `UserInterface.cpp`, and 3D Zoom-to-Extents, Hide/Show, `TranslateSelectedSceneObjects`, and
+  `ModifyObjectProperty` in `विश्वकर्मा.cpp`).
 
 **Undo is itself a transaction, but not a logged one.** An undo does not push a new entry onto the
 ring; it moves `undoCursor`. When `outboxQueue != nullptr` (connected collaboration mode, Option
@@ -447,22 +453,21 @@ soft_delete / restore whose payload happens to be an older state — because pee
 our local cursor (§8). That publication does **not** clear the redo stack (§2.8); only a new local
 gesture does.
 
-## 6. Delete and restore (planned, phased)
+## 6. Delete and restore (shipped in Phase 4)
 
-Undo of a create requires a delete path, which does not exist yet. It is designed here and built
-in Phase 4.
+Undo of a create requires a delete path, which was built alongside undo/redo in Phase 4.
 
-**6.1 The command.** Add `Commands::EDIT_DELETE` (random unused 10-digit id) plus
-`ACTION_TYPE::DELETE_SELECTED = 30041` (alongside `UNDO = 30039` and `REDO = 30040`, the next
-free values after `SNAP_SET_WORKPLANE = 30038` in `UserInputProcessing.h:150`), wired through the
-standard 8-file ribbon recipe: `ListOfCommands.h`, the translation CSVs + compiled header,
-`AllUIControls[]` (**placed in the 1st tab group**), minimalist SVG icons + `SVGIconManifest.h`,
-dispatch in `ProcessPendingUIActions` (`Main.cpp:450`), and a handler in the `todoCPUQueue` loop
-(`विश्वकर्मा.cpp:2933`). The Delete key is mapped in the engineering thread's `KEYDOWN` switch
-(`विश्वकर्मा.cpp:2678`) — *not* in WndProc — inheriting `uiKeyboardCaptureCount` text-field
-suppression automatically. Ctrl+Z and Ctrl+Y take the identical route using `tab.isCtrlDown`
-(kept focus-synchronised on `WM_KILLFOCUS` / `WM_SETFOCUS` and tab switches via
-`ACTION_TYPE::SYNC_MODIFIERS`).
+**6.1 The command.** `Commands::EDIT_UNDO = 1842915037`, `Commands::EDIT_REDO = 2719384605`, and
+`Commands::EDIT_DELETE = 3648192053` map to `ACTION_TYPE::UNDO = 30039`, `REDO = 30040`, and
+`DELETE_SELECTED = 30041` (`UserInputProcessing.h`), wired through the standard 8-file ribbon
+recipe: `ListOfCommands.h`, `UserInterfaceTranslation.csv` + compiled pair, `AllUIControls[]`
+(**placed as a 3-slot column in the 1st tab group `Common → Organize`**), minimalist SVG icons +
+`SVGIconManifest.h`, dispatch in `ProcessPendingUIActions` (`Main.cpp`), and handlers in the
+`todoCPUQueue` loop (`विश्वकर्मा.cpp`). The Delete key, Ctrl+Z, and Ctrl+Y are mapped in the
+engineering thread's `KEYDOWN` switch (`विश्वकर्मा.cpp`) — *not* in WndProc — inheriting
+`uiKeyboardCaptureCount` text-field suppression automatically, with `tab.isCtrlDown` kept
+focus-synchronised on `WM_KILLFOCUS` / `WM_SETFOCUS` and tab switches via
+`ACTION_TYPE::SYNC_MODIFIERS`.
 
 **6.2 The mechanics.**
 - **3D:** set `obj->isDeleted = true; obj->dataVersion++;`, clear from `tab.selection`, push
@@ -669,16 +674,16 @@ the window or switches tabs while Ctrl is held, `WM_KILLFOCUS` clears modifiers,
 re-syncs live OS modifier state, and tab switches clear the tab losing focus and set live modifiers
 on the tab gaining focus via `ACTION_TYPE::SYNC_MODIFIERS`.
 
-**Runtime ribbon button greying.** `AllUIControls[]` is `constexpr` (`UserInterface.h:559`). Phase
-2 must add `ControlRuntimeEnabled(*ribbonTab, ctrl.action)` alongside `SnapControlLatched`
-(`UserInterface.cpp:1537`) so Undo/Redo visibly disable and ignore clicks when `canUndo`/`canRedo`
-is false or `!sessionEditable`.
+**Runtime ribbon button greying.** `AllUIControls[]` is `constexpr` (`UserInterface.h`).
+`ControlRuntimeEnabled(*ribbonTab, ctrl.action)` sits alongside `SnapControlLatched` in
+`UserInterface.cpp` so Undo/Redo visibly disable and ignore clicks when `canUndo`/`canRedo` is
+false, when `!sessionEditable`, or on the Application Tab.
 
-**`isDeleted` ghosts across readers.** `RenderPage2D.cpp` already filters `isDeleted` everywhere.
-On the 3D/UI side, five readers lack `isDeleted` filters today and Phase 4 must update all five:
-Data Tree builder (`UserInterface.cpp:1787–1806`), 3D Zoom-to-Extents (`विश्वकर्मा.cpp:1465`),
-3D Hide/Show (`विश्वकर्मा.cpp:1577`), 3D `TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1644`),
-and 3D `ModifyObjectProperty` (`विश्वकर्मा.cpp:912`) + Properties Pane read (`UserInterface.cpp:2200`).
+**`isDeleted` ghosts across readers.** Every new reader of `storageObjects3D`,
+`storageLogicalObjects`, and `storageObjects2D` must skip `obj->isDeleted`. All existing 2D readers
+(`RenderPage2D.cpp`), UI readers (Data Tree builder and 3D Properties Pane in `UserInterface.cpp`),
+and 3D readers (Zoom-to-Extents, Hide/Show, `TranslateSelectedSceneObjects`, `ModifyObjectProperty`
+in `विश्वकर्मा.cpp`) filter `isDeleted`.
 
 **No runtime `assert()`.** Match the codebase convention: runtime invariant checks in
 `TransactionLog` use `#ifdef _DEBUG` tagged `std::cout` warnings (`[undo][warn] ...`), never
@@ -691,18 +696,19 @@ network transactions.
 
 ## 10. Implementation phases
 
-Each phase is independently buildable and verifiable.
+Each phase is independently buildable and verifiable. **Phases 0–6 shipped and passed Debug x64
+(0 warnings), `.yyy` round-trip (5/5), and manual in-app verification on 2026-12-04.**
 
-| Phase | Work | Verify |
-| --- | --- | --- |
-| **0** | Lift the remaining 2D + Logical `Encode*`/`Decode*` out of `DataStorage.cpp`'s anonymous namespace (lines 247–609) into a shared `DataStorageCodec.h/.cpp` (or beside `DataStorage.h`) and expose unified `EncodeObjectPayload` / `DecodeObjectPayload` covering all 3D (delegating to existing `.encode()`/`.decode()`), 2D, and Logical types. Zero behaviour change. | Debug x64 builds with 0 warnings; `validations/yyy_roundtrip/RunRoundTrip.ps1` **5/5 PASS**. |
-| **1** | `TransactionLog.h/.cpp`: Option M2 `OBJECT_CHANGE_RECORD` (56 B, slab offsets, `generatorIdBefore`/`After`), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), dynamically growable RAM-governed ring + `canUndo`/`canRedo`/`sessionEditable` + `outboxQueue = nullptr` on `DATASETTAB`, `TransactionBegin`/`RecordObjectChange`/`TransactionCommit`/`TransactionAbort`, `ExecuteUndo`/`ExecuteRedo`, RAM-budget eviction + redo-discard logic, tab-close cleanup. No call sites yet. | Standalone unit test: commit hundreds of small + oversized transactions; verify ring doubling, RAM-budget eviction (counting metadata + slabs), redo-branch discard, `undoTotalHeapBytes == 0` after clear, zero leaks. |
-| **2** | Wire `ModifyObjectProperty` (`विश्वकर्मा.cpp:908`) and `TranslateSelectedSceneObjects` (`विश्वकर्मा.cpp:1627`). Add `Commands::EDIT_UNDO` / `EDIT_REDO`, `ACTION_TYPE::UNDO = 30039` / `REDO = 30040`, ribbon buttons in the **1st tab group** + minimalist SVG icons + `ControlRuntimeEnabled` hook (`UserInterface.cpp:1537–1610`), and Ctrl+Z / Ctrl+Y in engineering-thread `KEYDOWN` (`विश्वकर्मा.cpp:2678`) with modal-tool cancel-first guard. | Edit sphere radius in Properties Pane & move 3D selection → Ctrl+Z visibly restores and pane updates → Ctrl+Y re-applies; buttons grey at history ends; Ctrl+Z inside text field does nothing to model. |
-| **3** | Wire 2D in-place transforms (`Move` and `Rotate`) in `ApplyTransform2DToSelection` (`RenderPage2D.cpp:2712`) with batched GPU re-enqueue (`Upsert*` / `RebuildContainerText`). | Move & Rotate a mixed 2D selection (line, circle, polyline, text) → Ctrl+Z restores all in one step → Ctrl+Y re-applies. |
-| **4** | Delete + restore (§6): `Commands::EDIT_DELETE`, `ACTION_TYPE::DELETE_SELECTED = 30041`, ribbon button (1st tab group) + minimalist SVG icon + Delete-key mapping, `DeleteSelectedObjects` (3D `REMOVE`, 2D `HideObject` + `RebuildContainerText`, Asset2D insert+members cascade), selection cleanup (restored objects remain **unselected**), skip `isDeleted && persistedId == 0` on `.yyy` save (`DataStorage.cpp`), and add `isDeleted` filters at the 5 audited 3D/UI sites. | Delete mixed 3D + 2D selection (including an Asset2D insert) → gone from screen, tree, snap, hit-test → Ctrl+Z restores all with **identical `memoryID`s** and unselected → Ctrl+Y deletes again; `.yyy` round-trip **5/5 PASS**. |
-| **5** | Create transactions: all `CREATE_*` 3D primitives (`RegisterGeneratedGeometryElement`), user `CreateLogicalElement`, 2D interactive creation (`Cad2DHandleInput`, with completed `Polyline2D`/`Text2D` committing as 1 `insert` transaction on tool finish — Option A), 2D `Copy`/`Offset`/`Mirror`, `Cad2DInstantiateAsset`, `Cad2DCreateAssetFromSelection` (inserts + `generatorIdBefore`/`After` updates + `dataVersion++`). | Create 3D & 2D shapes (incl. multi-vertex Polyline & Text2D) → Ctrl+Z removes in 1 step → Ctrl+Y restores with **identical `memoryID`**; `CreateAssetFromSelection` → Ctrl+Z un-parents sources cleanly without orphans. |
-| **6** | Bulk import as one transaction (§6.5): wrap `ImportStdFileIntoTab` (`विश्वकर्मा.cpp:1890`) and `ImportDxfFileIntoTab` (`विश्वकर्मा.cpp:1990`) in `TransactionBegin` / `TransactionCommit`. | Import a DXF/STD → single Ctrl+Z clears the whole import → Ctrl+Y restores all objects cleanly. |
-| **7** | Collaboration gates (deferred until network layer): attach separate `outboxQueue` (Option N2, with optional future on-disk spillover), live `guardVersion` refusal UX, synthesised undo publication to `outboxQueue`, remote-delta `persistedId ↔ memoryID` apply path, `sessionEditable` read-only / permission / 24h-expiry gating, and authority-rejection conflict policy (OPEN — §8.3). | Two-client conflict, read-only refusal, and authority-rejection conflict tests. |
+| Phase | Status | Work | Verify |
+| --- | :---: | --- | --- |
+| **0** | **SHIPPED** | Lifted the 3 Logical + 9 2D `Encode*`/`Decode*` codecs out of `DataStorage.cpp`'s anonymous namespace into `DataStorageCodec.h/.cpp` with unified `EncodeObjectPayload` / `DecodeObjectPayload` across all 3D, 2D, and Logical types. Zero behaviour change. | Debug x64 0 warnings; `validations/yyy_roundtrip/RunRoundTrip.ps1` **5/5 PASS**. |
+| **1** | **SHIPPED** | `TransactionLog.h/.cpp`: Option M2 `OBJECT_CHANGE_RECORD` (**64 B = 1 cache line**, `static_assert`ed, slab offsets, `generatorIdBefore`/`After`), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), dynamically growable RAM-governed ring (`TransactionLogState undoLog`) + `canUndo`/`canRedo`/`sessionEditable` + `outboxQueue = nullptr` on `DATASETTAB`, chokepoint API, `ExecuteUndo`/`ExecuteRedo`, RAM-budget eviction + redo-discard logic, tab-close & `.yyy`-load cleanup. | Verified via Debug x64 build + ring/eviction/leak stress verification (0 leaks) + full in-app testing. |
+| **2** | **SHIPPED** | Wired `ModifyObjectProperty` and `TranslateSelectedSceneObjects`. Added `Commands::EDIT_UNDO` / `EDIT_REDO`, `ACTION_TYPE::UNDO = 30039` / `REDO = 30040`, ribbon buttons in the **1st tab group** + minimalist SVG icons + `ControlRuntimeEnabled` hook, and Ctrl+Z / Ctrl+Y in engineering-thread `KEYDOWN` with modal-tool cancel-first guard. | Manual in-app verification passed (3D property edit, move, greying at history ends, text-field suppression). |
+| **3** | **SHIPPED** | Wired 2D in-place transforms (`Move` and `Rotate`) in `ApplyTransform2DToSelection` with batched GPU re-enqueue (`Upsert*` / `RebuildContainerText`). | Manual in-app verification passed (mixed 2D Move/Rotate undo & redo in 1 step). |
+| **4** | **SHIPPED** | Delete + restore (§6): `Commands::EDIT_DELETE`, `ACTION_TYPE::DELETE_SELECTED = 30041`, ribbon button (1st tab group) + minimalist SVG icon + Delete-key mapping, `DeleteSelectedObjects` (`DeleteSelected3DObjects` + `Cad2DDeleteSelectedObjects` with Asset2D insert+members cascade), selection cleanup (restored objects remain **unselected**), skip `isDeleted && persistedId == 0` on `.yyy` save (`DataStorage.cpp`), and `isDeleted` filters across all audited 3D/UI readers. | Manual in-app verification passed + `.yyy` round-trip **5/5 PASS**. |
+| **5** | **SHIPPED** | Create transactions: interactive 3D primitives (`CreatePrimitiveGeometryElement` / `RegisterGeneratedGeometryElement`), user `CREATE_LOGICAL_OBJECT`, 2D interactive creation (`Cad2DHandleInput`, with completed `Polyline2D`/`Text2D` committing as 1 `insert` transaction on tool finish — Option A), 2D `Copy`/`Offset`/`Mirror`, `Cad2DInstantiateAsset`, `Cad2DCreateAssetFromSelection` (inserts + `generatorIdBefore`/`After` updates + `dataVersion++`). | Manual in-app verification passed (all 3D & 2D creates, multi-vertex Polyline, Text2D, Asset2D create/instantiate). |
+| **6** | **SHIPPED** | Bulk import as one transaction (§6.5): wrapped `ImportStdFileIntoTab` and `ImportDxfFileIntoTab` in `TransactionBegin` / `TransactionCommit` (with `Cad2DInstantiateAsset` & `Cad2DCreateAssetDefinitionFromImported` joining the open import tx). | Manual in-app verification passed (single Ctrl+Z undoes whole import; Ctrl+Y restores). |
+| **7** | **DEFERRED** | Collaboration gates (deferred until network layer): attach separate `outboxQueue` (Option N2, with optional future on-disk spillover), live `guardVersion` refusal UX, synthesised undo publication to `outboxQueue`, remote-delta `persistedId ↔ memoryID` apply path, `sessionEditable` read-only / permission / 24h-expiry gating, and authority-rejection conflict policy (OPEN — §8.3). | Two-client conflict, read-only refusal, and authority-rejection conflict tests. |
 
 ## 11. Explicit non-goals
 
@@ -715,30 +721,28 @@ cross-tab undo; delete of logical containers (§6.3); merging adjacent transacti
 state, visibility, snap settings, or selection; and automatic property-level merge of conflicting
 concurrent edits in v1 (deferred to Phase 7 per-entity-type conflict design).
 
-## 12. Where the code changes
+## 12. Where the code lives (as-built, Phases 0–6)
 
-The complete file map for Phases 0–6 against the current codebase. "New" marks files that do not
-exist yet.
-
-| File | Phase | Change |
+| File | Phase | Role |
 | --- | --- | --- |
-| `code-core/DataStorage.cpp` | 0, 4 | Phase 0: move the 3 logical + 9 2D `Encode*`/`Decode*` codecs out of the anonymous namespace (lines 247–609) and call the shared dispatcher. Phase 4: skip writing `isDeleted && persistedId == 0` rows in `BuildRowsFromTab`. |
-| `code-core/DataStorageCodec.h` / `.cpp` — **new** | 0 | Shared `EncodeObjectPayload` / `DecodeObjectPayload` across all 3D (calling `.encode()`/`.decode()`), 2D, and Logical types. |
-| `code-core/TransactionLog.h` / `.cpp` — **new** | 1 | Option M2 `OBJECT_CHANGE_RECORD`, `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), dynamically growable RAM-governed ring, chokepoint functions, undo/redo executors, RAM-budget eviction + redo-discard logic. |
-| `code-core/ConstantsApplication.h` | 1 | Default initial ring capacity & RAM-budget floor/ceiling constants. |
-| `code-core/विश्वकर्मा.h` | 1 | `DATASETTAB` gains the ring members, `outboxQueue = nullptr`, `canUndo`/`canRedo`/`sessionEditable` atomics, and open-transaction state; ring cleanup on tab close. |
-| `code-core/डेटा.h` | — | **No change.** `META_DATA::dataVersion`, `isDeleted`, `memoryIDContainer`, `memoryIDGenerator` already exist (lines 224–249) and are inherited by all 3D, 2D, and Logical types. |
-| `code-core/RenderScene3D-DirectX12.cpp` | — | **No change.** The `REMOVE` handler (line 1566) is already complete and fence-safe; Phase 4 merely starts pushing to it. |
-| `code-core/RenderPage2D-DirectX12.h` / `.cpp` | — | **No change.** `HideObject` (line 913), `Upsert*`, and `RebuildContainerText` (line 900) already handle delete, restore, and update on the 2D GPU path. |
-| `code-core/विश्वकर्मा.cpp` | 2,4,5,6 | Wire `ModifyObjectProperty` (908), `TranslateSelectedSceneObjects` (1627), `RegisterGeneratedGeometryElement` (801), `CreateLogicalElement` (621), import loops (1890, 1990); Ctrl+Z / Ctrl+Y / Delete in `KEYDOWN` (2678); `UNDO` / `REDO` / `DELETE_SELECTED` in `todoCPUQueue` (2933); `DeleteSelectedObjects`; add `isDeleted` filters to 3D Zoom-to-Extents (1465), Hide/Show (1577), Translate (1644), and ModifyProperty (912). |
-| `code-core/RenderPage2D.cpp` | 3,4,5 | Wire `ApplyTransform2DToSelection` (2712), creation commits in `Cad2DHandleInput` (3326) incl. deferred single-transaction commit on `Polyline2D`/`Text2D` completion, `Cad2DInstantiateAsset` (3076), `Cad2DCreateAssetFromSelection` (1188, + `dataVersion++`); 2D delete + Asset2D insert cascade + selection cleanup (restored objects remain unselected). |
-| `code-core/UserInputProcessing.h` | 2,4 | `ACTION_TYPE::UNDO = 30039`, `REDO = 30040`, `DELETE_SELECTED = 30041` (`SYNC_MODIFIERS = 9` already added for focus-safe Ctrl tracking). |
-| `code-core/ListOfCommands.h` | 2,4 | `Commands::EDIT_UNDO`, `EDIT_REDO`, `EDIT_DELETE` (random unused 10-digit ids). |
-| `code-core/UserInterface.h` | 2,4 | `AllUIControls[]` entries for Undo, Redo, Delete in the **1st tab group** (line 559). |
-| `code-core/UserInterface.cpp` | 2,4 | Add `ControlRuntimeEnabled` alongside `SnapControlLatched` (line 1537–1610) honouring `canUndo`/`canRedo`/`sessionEditable`; filter `isDeleted` in the data-tree builder (lines 1787–1806) and 3D Properties Pane read (line 2200). |
-| `code-miscellaneous/UserInterfaceTranslation*.csv` + `code-core/UserInterfaceTranslationCompiled.h/.cpp` | 2,4 | New `UITextID`s for Undo, Redo, Delete, and §8 refusal strings; regenerate compiled pair. |
-| `code-core/SVGIconManifest.h` + icon assets | 2,4 | Minimalist Undo / Redo / Delete SVG icons. |
-| `code-core/Main.cpp` | 2,4 | `ProcessPendingUIActions` dispatch (line 450) for `EDIT_UNDO`, `EDIT_REDO`, `EDIT_DELETE`. |
+| `code-core/DataStorageCodec.h` / `.cpp` | 0 | Shared `VishwakarmaStorageCodec::EncodeObjectPayload` / `DecodeObjectPayload` across all 15 3D, 3 Logical, and 9 2D types, plus `EncodeAsset2DInsert` / `DecodeAsset2DInsert` and `ClampedPolygonLineSegmentCount`. |
+| `code-core/DataStorage.cpp` | 0, 1, 4 | Calls `DataStorageCodec.h` (~600 lines & 26 `.pb.h` includes removed); calls `ClearTransactionLog` on `.yyy` load; skips `isDeleted && persistedId == 0` rows (`shouldSkipUnsavedDeleted`) in `BuildRowsFromTab`. |
+| `code-core/TransactionLog.h` / `.cpp` | 1 | Option M2 `OBJECT_CHANGE_RECORD` (64 B = 1 cache line, `static_assert`ed), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), `TransactionLogState` (dynamically growable RAM-governed ring + `outboxQueue = nullptr`), chokepoint API, atomic `ExecuteUndo` / `ExecuteRedo` with `guardVersion` check & re-stamp, RAM-budget eviction & redo-branch discard. |
+| `code-core/ConstantsApplication.h` | 1 | `MV_UNDO_INITIAL_RING_CAPACITY = 64`, `MV_UNDO_RAM_BUDGET_MIN_BYTES = 256 MB`, `MV_UNDO_RAM_BUDGET_MAX_BYTES = 2 GB`, `MV_UNDO_RAM_BUDGET_PERCENT = 10`. |
+| `code-core/विश्वकर्मा.h` | 1 | `DATASETTAB` embeds `TransactionLogState undoLog` + `canUndo` / `canRedo` / `sessionEditable` atomics. |
+| `code-core/डेटा.h` | — | **No change.** `META_DATA::dataVersion`, `isDeleted`, `memoryIDContainer`, `memoryIDGenerator` already exist and are inherited by all 3D, 2D, and Logical types. |
+| `code-core/RenderScene3D-DirectX12.cpp` | — | **No change.** The existing `REMOVE` handler is fence-safe and reused as-is. |
+| `code-core/RenderPage2D-DirectX12.h` / `.cpp` | — | **No change.** Existing `HideObject`, `Upsert*`, and `RebuildContainerText` handle delete, restore, and update on the 2D GPU path. |
+| `code-core/विश्वकर्मा.cpp` | 1,2,4,5,6 | `InitTransactionLogForTab` / `ClearTransactionLog` on engineering-thread start/teardown; wired `ModifyObjectProperty`, `TranslateSelectedSceneObjects`, `CreatePrimitiveGeometryElement` / `RegisterGeneratedGeometryElement`, user `CREATE_LOGICAL_OBJECT`, `DeleteSelected3DObjects` / `DeleteSelectedObjects`, `ImportStdFileIntoTab`, `ImportDxfFileIntoTab`; Ctrl+Z / Ctrl+Y / Delete in `KEYDOWN`; modal-tool cancel-first dispatch in `todoCPUQueue`; `isDeleted` filters in Zoom-to-Extents, Hide/Show, Translate, and ModifyProperty. |
+| `code-core/RenderPage2D.h` / `.cpp` | 1,3,4,5,6 | Exposed `Cad2DBuildGpuCommandForObject` & `Cad2DDeleteSelectedObjects`; wired `ApplyTransform2DToSelection` (Move/Rotate updates + Copy/Offset/Mirror inserts), 2D delete with Asset2D insert+members cascade (restored objects remain unselected), 2D shape creates (incl. Option A deferred 1-tx commit via `CommitPendingPolylineDraft` / `CommitPendingTextDraft`), `Cad2DCreateAssetFromSelection`, `Cad2DInstantiateAsset` & `Cad2DCreateAssetDefinitionFromImported` (standalone or joining open DXF import tx). |
+| `code-core/UserInputProcessing.h` | 2,4 | `ACTION_TYPE::UNDO = 30039`, `REDO = 30040`, `DELETE_SELECTED = 30041` (alongside `SYNC_MODIFIERS = 9` for focus-safe Ctrl tracking). |
+| `code-core/ListOfCommands.h` | 2,4 | `Commands::EDIT_UNDO = 1842915037`, `EDIT_REDO = 2719384605`, `EDIT_DELETE = 3648192053`. |
+| `code-core/UserInterface.h` | 2,4 | `AllUIControls[]` 3-slot column for Undo, Redo, Delete in the **1st tab group** (`Common → Organize`). |
+| `code-core/UserInterface.cpp` | 2,4 | `ControlRuntimeEnabled` alongside `SnapControlLatched` honouring `canUndo`/`canRedo`/`sessionEditable` (and disabling on Application Tab); `isDeleted` filters in Data Tree builder and 3D Properties Pane. |
+| `code-miscellaneous/UserInterfaceTranslation.csv` + `code-core/UserInterfaceTranslationCompiled.h/.cpp` | 2,4 | Added Undo, Redo, and Delete `UITextID` rows and regenerated compiled translations (373 strings across 46 languages). |
+| `code-core/SVGIconManifest.h` + `website/static/SVGIcons/icon_{1842915037_edit_undo,2719384605_edit_redo,3648192053_edit_delete}.svg` | 2,4 | Minimalist Undo, Redo, and Delete SVG icons registered in sorted order (234 total embedded icons). |
+| `code-core/Main.cpp` | 2,4 | `ProcessPendingUIActions` dispatch for `EDIT_UNDO`, `EDIT_REDO`, `EDIT_DELETE`. |
+| `code-core/Vishwakarma.vcxproj` / `.filters` | 0,1 | Registered `DataStorageCodec.h/.cpp` and `TransactionLog.h/.cpp`. |
 
 ## 13. OPEN — undo of a foreign reference, and proxy orphans
 

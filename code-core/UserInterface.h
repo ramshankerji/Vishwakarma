@@ -567,6 +567,9 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_PAGE2D,         UITextID::CREATE_PAGE2D, UIIconForCommand(Commands::CREATE_PAGE2D), 1, 3, 2, 0, true, true, 0 , 0 }, //Represents a 2D sheet.
     { Commands::CREATE_SCENE3D,        UITextID::CREATE_SCENE3D, UIIconForCommand(Commands::CREATE_SCENE3D), 1, 3, 0, 0, true, true, 0 , 0 }, //Represents a 3D world.
     { Commands::FOLDER_VISIBILITY,     UITextID::FOLDER_VISIBILITY, UIIconForCommand(Commands::FOLDER_VISIBILITY), 1, 1, 0, 0, true, true, 0 , 0 }, //Toggle Heirarchy ON/OFF
+    { Commands::EDIT_UNDO,             UITextID::EDIT_UNDO, UIIconForCommand(Commands::EDIT_UNDO), 1, 3, 0, 0, true, true, 0 , 0 }, //Undo last change (Ctrl+Z).
+    { Commands::EDIT_REDO,             UITextID::EDIT_REDO, UIIconForCommand(Commands::EDIT_REDO), 1, 3, 1, 0, true, true, 0 , 0 }, //Redo undone change (Ctrl+Y).
+    { Commands::EDIT_DELETE,           UITextID::EDIT_DELETE, UIIconForCommand(Commands::EDIT_DELETE), 1, 3, 2, 0, true, true, 0 , 0 }, //Delete selected objects (Delete).
 
     // Subgroup : Search
     // Text box to search for objects in current view. Search happens in current view only to keep it simple.

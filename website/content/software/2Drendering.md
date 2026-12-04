@@ -424,8 +424,7 @@ allow composing 2D over 3D, and multi-view/multi-window composition of the same 
 
 **Eviction of inactive containers' pages.** They stay resident today.
 
-**A user-facing 2D delete.** The hidden-flag and hole-accounting plumbing a delete needs is
-complete; the command and soft-delete flag are not written. See `undo-redo.md`.
+*(User-facing 2D delete, Asset2D insert cascade, and full 2D Undo/Redo shipped in 2026-12-04; see `undo-redo.md`.)*
 
 ## Known constraints worth remembering
 

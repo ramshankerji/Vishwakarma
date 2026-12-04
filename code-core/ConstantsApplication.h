@@ -42,3 +42,13 @@ MaxGPUVirtualAddressBitsPerResource can be as low as 31 bits (2 GB) on the lowes
 MaxGPUVirtualAddressBitsPerProcess bounds the sum across open tabs. See
 website/content/software/graphics.md, 10M plan Step 2 and "Goal and workload".*/
 static const uint32_t MV_MAX_INSTANCES_PER_TAB = 10 * 1024 * 1024;
+
+/* Per-tab local undo/redo transaction log (website/content/software/undo-redo.md §3).
+The ring lives on the CRT heap (outside the RAM arena) so eviction and tab close reclaim memory
+immediately via delete[]. Slot capacity starts small and doubles on demand; eviction is governed
+by actual RAM consumption (changes[] metadata + before/after protobuf slabs) rather than a small
+hard transaction cap. */
+static constexpr uint32_t MV_UNDO_INITIAL_RING_CAPACITY = 64;             // Power of 2; doubles on demand.
+static constexpr uint64_t MV_UNDO_RAM_BUDGET_MIN_BYTES  = 256ull << 20;   // 256 MB floor per tab.
+static constexpr uint64_t MV_UNDO_RAM_BUDGET_MAX_BYTES  = 2ull << 30;     // 2 GB ceiling per tab.
+static constexpr uint64_t MV_UNDO_RAM_BUDGET_PERCENT    = 10;             // 10% of total physical RAM.

@@ -168,6 +168,8 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClCompile Include="DataTreeView.cpp" />
     <ClCompile Include="PropertyPane.cpp" />
     <ClCompile Include="DataStorage.cpp" />
+    <ClCompile Include="DataStorageCodec.cpp" />
+    <ClCompile Include="TransactionLog.cpp" />
     <ClCompile Include="..\code-core\डेटा-सामान्य-3D.cpp" />
     <ClCompile Include="..\code-core\डेटा-पाइप.cpp" />
     <ClCompile Include="..\code-core\डेटा-संरचना.cpp" />
@@ -234,6 +236,8 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClInclude Include="DataTreeView.h" />
     <ClInclude Include="PropertyPane.h" />
     <ClInclude Include="DataStorage.h" />
+    <ClInclude Include="DataStorageCodec.h" />
+    <ClInclude Include="TransactionLog.h" />
     <ClInclude Include="DataStorageProtoHelpers.h" />
     <ClInclude Include="..\code-core\ID.h" />
     <ClInclude Include="..\code-core\MemoryManagerCPU.h" />

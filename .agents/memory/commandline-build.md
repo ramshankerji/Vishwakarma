@@ -9,7 +9,7 @@ metadata:
 ---
 
 To verify the app compiles (VS 18 Community MSBuild at
-`D:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe`):
+`C:\ProgramFiles2\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe` — formerly on `D:\Program Files\...`):
 
 `MSBuild code-core/Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m`
 
