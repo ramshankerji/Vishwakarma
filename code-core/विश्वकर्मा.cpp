@@ -859,6 +859,9 @@ static void RegisterGeneratedGeometryElement(DATASETTAB* targetTab, VishwakarmaS
     }
 
     targetTab->allIDsInThisTab.push_back(object->memoryID);
+    if (targetTab->undoLog.openTx.active) {
+        RecordObjectChange(*targetTab, object->memoryID, TransactionOpType::Insert, objectType);
+    }
     toCopyThreadCV.notify_one();
 }
 
@@ -910,7 +913,7 @@ static void ModifyObjectProperty(DATASETTAB* myTab, uint64_t objectId, uint8_t f
 
     // The engineering thread is the sole writer of storageObjects3D, so the lookup needs no lock.
     ResolvedObject resolved = FindGeometryObject3D(*myTab, objectId);
-    if (!resolved) return;
+    if (!resolved || !resolved.object || resolved.object->isDeleted) return;
     META_DATA* object = resolved.object;
     VishwakarmaStorage::ObjectType objectType = resolved.objectType;
 
@@ -926,6 +929,8 @@ static void ModifyObjectProperty(DATASETTAB* myTab, uint64_t objectId, uint8_t f
     ReadPropertyValuesForDisplay(*table, object, values);
     if (!ValidatePropertyEdit(*table, values, count, fieldIndex, value)) return;
 
+    TransactionBegin(*myTab, Commands::INVALID, TransactionKind::UserEdit);
+    RecordObjectChange(*myTab, object->memoryID, TransactionOpType::Update, objectType);
     {
         // Hold storageObjectsMutex only for the store, so the render thread (which takes it every
         // frame) is not stalled by geometry generation.
@@ -933,6 +938,7 @@ static void ModifyObjectProperty(DATASETTAB* myTab, uint64_t objectId, uint8_t f
         ApplyPropertyValueFromDisplay(*table, object, fieldIndex, value);
         object->dataVersion++;
     }
+    TransactionCommit(*myTab);
 
     GeometryData geo; // Regenerate with no lock held.
     if (!GeometryForObject(objectType, object, geo)) return;
@@ -1463,7 +1469,7 @@ static void ZoomSceneToExtents(DATASETTAB* myTab, bool selectedOnly) {
     bool hasPoints = false;
     GeometryData geometry;
     for (const StoredGeometryObject3D& stored : myTab->storageObjects3D) {
-        if (!stored.object) continue;
+        if (!stored.object || stored.object->isDeleted) continue;
         if (filterBySelection &&
             std::find(selected.begin(), selected.end(), stored.memoryId) == selected.end()) continue;
         if (!GeometryForObject(stored.objectType, stored.object, geometry)) continue;
@@ -1575,7 +1581,7 @@ static void ApplySceneVisibilityAction(DATASETTAB* myTab, SceneVisibilityAction 
     // The engineering thread is the sole writer of storageObjects3D, so iteration needs no lock.
     std::vector<CommandToCopyThread> commands;
     for (const StoredGeometryObject3D& stored : myTab->storageObjects3D) {
-        if (!stored.object) continue;
+        if (!stored.object || stored.object->isDeleted) continue;
         // The whole container SET the sub-tab draws, so a composed container hides too.
         if (!SubTabDrawsContainer(*myTab, viewSlot, stored.object->memoryIDContainer)) continue;
         const bool isSelected =
@@ -1640,15 +1646,18 @@ static size_t TranslateSelectedSceneObjects(DATASETTAB* myTab, const XMFLOAT3& d
 
     // The engineering thread is the sole writer of storageObjects3D, so iteration needs no lock;
     // only the placement WRITE below does.
+    TransactionBegin(*myTab, Commands::EDIT_MOVE, TransactionKind::UserEdit);
     std::vector<CommandToCopyThread> commands;
     for (const StoredGeometryObject3D& stored : myTab->storageObjects3D) {
-        if (!stored.object) continue;
+        if (!stored.object || stored.object->isDeleted) continue;
         // The whole container SET the sub-tab draws, so a composed container moves too.
         if (!SubTabDrawsContainer(*myTab, viewSlot, stored.object->memoryIDContainer)) continue;
         if (std::find(selected.begin(), selected.end(), stored.memoryId) == selected.end()) continue;
 
         Placement3D* placement = PlacementForObject(stored.objectType, stored.object);
         if (!placement) continue; // Type carries no placement; nothing to move.
+
+        RecordObjectChange(*myTab, stored.memoryId, TransactionOpType::Update, stored.objectType);
 
         GeometryData transformOnly; // No vertices, no indices: THE transform-only encoding.
         transformOnly.id = stored.memoryId;
@@ -1677,6 +1686,7 @@ static size_t TranslateSelectedSceneObjects(DATASETTAB* myTab, const XMFLOAT3& d
         command.containerMemoryId = stored.object->memoryIDContainer;
         commands.push_back(std::move(command));
     }
+    TransactionCommit(*myTab); // Automatically drops empty transaction if nothing moved.
     if (commands.empty()) return 0;
 
     const size_t moved = commands.size();
@@ -1688,6 +1698,76 @@ static size_t TranslateSelectedSceneObjects(DATASETTAB* myTab, const XMFLOAT3& d
     }
     toCopyThreadCV.notify_one();
     return moved;
+}
+
+// Soft-deletes the selected 3D objects of the active Scene3D sub-tab in one undoable transaction,
+// clearing them from selection and shipping batched REMOVE commands to the 3D copy thread
+// (undo-redo.md §6.2-6.3). Restoring via Ctrl+Z re-adds them under the identical memoryID.
+static void DeleteSelected3DObjects(DATASETTAB* myTab) {
+    if (!myTab || !myTab->storageObjectsMutex) return;
+    const int viewSlot = InputViewSlot(*myTab);
+    if (viewSlot < 0) return;
+    if (myTab->subTabs[viewSlot].containerType != VishwakarmaStorage::ObjectType::Scene3D) return;
+    if (myTab->subTabs[viewSlot].containerMemoryId == 0) return;
+
+    std::vector<uint64_t> selected;
+    {
+        std::lock_guard<std::mutex> lock(myTab->selection.selectedMutex);
+        selected = myTab->selection.selectedObjectIds;
+    }
+    if (selected.empty()) return;
+
+    std::vector<CommandToCopyThread> commands;
+    std::unordered_set<uint64_t> deletedIds;
+    TransactionBegin(*myTab, Commands::EDIT_DELETE, TransactionKind::Delete);
+    {
+        std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
+        for (uint64_t id : selected) {
+            ResolvedObject res = FindGeometryObject3D(*myTab, id);
+            if (!res || !res.object || res.object->isDeleted) continue;
+            if (!SubTabDrawsContainer(*myTab, viewSlot, res.object->memoryIDContainer)) continue;
+
+            RecordObjectChange(*myTab, id, TransactionOpType::SoftDelete, res.objectType);
+            res.object->isDeleted = true;
+            res.object->dataVersion++;
+            deletedIds.insert(id);
+
+            CommandToCopyThread cmd;
+            cmd.type = CommandToCopyThreadType::REMOVE;
+            cmd.id = id;
+            cmd.tabID = myTab->tabID;
+            cmd.containerMemoryId = res.object->memoryIDContainer;
+            commands.push_back(std::move(cmd));
+        }
+    }
+    TransactionCommit(*myTab);
+
+    if (!deletedIds.empty()) {
+        std::lock_guard<std::mutex> lock(myTab->selection.selectedMutex);
+        auto& sel = myTab->selection.selectedObjectIds;
+        sel.erase(std::remove_if(sel.begin(), sel.end(),
+            [&](uint64_t id) { return deletedIds.count(id) != 0; }), sel.end());
+    }
+
+    if (!commands.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(toCopyThreadMutex);
+            for (CommandToCopyThread& cmd : commands) {
+                commandToCopyThreadQueue.push(std::move(cmd));
+            }
+        }
+        toCopyThreadCV.notify_one();
+    }
+}
+
+static void DeleteSelectedObjects(DATASETTAB* myTab) {
+    if (!myTab) return;
+    if (!myTab->sessionEditable.load(std::memory_order_acquire)) return;
+    if (Cad2DIsActivePage2D(*myTab)) {
+        Cad2DDeleteSelectedObjects(*myTab);
+    } else {
+        DeleteSelected3DObjects(myTab);
+    }
 }
 
 // Zoom Window for the 3D scene: the two clicked pixels define a rectangle on the screen. The view
@@ -1879,7 +1959,9 @@ static bool CreatePrimitiveGeometryElement(DATASETTAB* targetTab, VishwakarmaSto
         return false;
     }
 
+    TransactionBegin(*targetTab, Commands::INVALID, TransactionKind::UserEdit);
     RegisterGeneratedGeometryElement(targetTab, objectType, object, std::move(geometry));
+    TransactionCommit(*targetTab);
     return true;
 }
 
@@ -1919,6 +2001,7 @@ static void ImportStdFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     std::unordered_map<uint32_t, XMFLOAT3> nodePositions;
     nodePositions.reserve(model->nodes.size());
 
+    TransactionBegin(*myTab, Commands::IMPORT_STD, TransactionKind::Import);
     for (const auto& node : model->nodes) {
         SPHERE* shape = new (myTab->tabNo, ArenaPageType::World3D) SPHERE();
         shape->center = { node.x, node.y, node.z };
@@ -1969,6 +2052,7 @@ static void ImportStdFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         RegisterGeneratedGeometryElement(myTab, PIPE::storageObjectType, shape, shape->GetGeometry());
         ++createdPipes;
     }
+    TransactionCommit(*myTab);
 
     std::cout << "[std-importer] Created " << model->nodes.size() << " node spheres, "
               << createdLineMembers << " profile members and "
@@ -2078,6 +2162,8 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polygon2D, record->memoryID, record });
     }
 
+    TransactionBegin(*myTab, Commands::IMPORT_DXF, TransactionKind::Import);
+
     if (!importedObjects.empty()) {
         if (!myTab->storageObjectsMutex) myTab->storageObjectsMutex = std::make_unique<std::mutex>();
         {
@@ -2093,6 +2179,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         myTab->allIDsInThisTab.reserve(myTab->allIDsInThisTab.size() + importedObjects.size());
         for (const StoredObject2D& entry : importedObjects) {
             myTab->allIDsInThisTab.push_back(entry.memoryId);
+            RecordObjectChange(*myTab, entry.memoryId, TransactionOpType::Insert, entry.objectType);
         }
         Cad2DEnqueueObjectsBatchForGpu(*myTab, importedObjects);
     }
@@ -2116,6 +2203,8 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
             ++placedInserts;
         }
     }
+
+    TransactionCommit(*myTab);
 
     std::cout << "[dxf-importer] Created " << content->lines.size() << " lines, "
               << content->texts.size() << " texts, " << content->polygons.size()
@@ -2396,6 +2485,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
 
     DATASETTAB* myTab = &allTabs[tabID];
     myTab->engineeringReleased.store(false, std::memory_order_release);
+    InitTransactionLogForTab(*myTab);
     std::chrono::steady_clock::time_point lastPyramidAddTime;
     lastPyramidAddTime = std::chrono::steady_clock::now();// Initialize the timer
 
@@ -2676,7 +2766,28 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                 myTab->mouseMiddleDown = false;
                 break;
             case ACTION_TYPE::KEYDOWN:
-                if (input.x == 'P') {  // Example mapping
+                if (myTab->isCtrlDown && input.x == 'Z') {
+                    ACTION_DETAILS todo{};
+                    todo.actionType = ACTION_TYPE::UNDO;
+                    todo.source = INPUT_SOURCE::KEYBOARD;
+                    todo.timestamp = GetTickCount64();
+                    myTab->todoCPUQueue->push(todo);
+                }
+                else if (myTab->isCtrlDown && input.x == 'Y') {
+                    ACTION_DETAILS todo{};
+                    todo.actionType = ACTION_TYPE::REDO;
+                    todo.source = INPUT_SOURCE::KEYBOARD;
+                    todo.timestamp = GetTickCount64();
+                    myTab->todoCPUQueue->push(todo);
+                }
+                else if (input.x == VK_DELETE && !myTab->isCtrlDown && !myTab->isAltDown) {
+                    ACTION_DETAILS todo{};
+                    todo.actionType = ACTION_TYPE::DELETE_SELECTED;
+                    todo.source = INPUT_SOURCE::KEYBOARD;
+                    todo.timestamp = GetTickCount64();
+                    myTab->todoCPUQueue->push(todo);
+                }
+                else if (input.x == 'P') {  // Example mapping
                     ACTION_DETAILS todo;
                     todo.actionType = ACTION_TYPE::CREATEPYRAMID;
                     // Fill other fields...
@@ -2997,7 +3108,14 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_LOGICAL_OBJECT) {
                 const auto objectType = static_cast<VishwakarmaStorage::ObjectType>(nextWorkTODO.x);
                 if (VishwakarmaStorage::IsLogicalObjectType(objectType)) {
-                    CreateLogicalElement(myTab, objectType, 0);
+                    Commands logicalCmd = Commands::CREATE_FOLDER;
+                    if (objectType == VishwakarmaStorage::ObjectType::Page2D) logicalCmd = Commands::CREATE_PAGE2D;
+                    else if (objectType == VishwakarmaStorage::ObjectType::Scene3D) logicalCmd = Commands::CREATE_SCENE3D;
+                    TransactionBegin(*myTab, logicalCmd, TransactionKind::UserEdit);
+                    if (META_DATA* created = CreateLogicalElement(myTab, objectType, 0)) {
+                        RecordObjectChange(*myTab, created->memoryID, TransactionOpType::Insert, objectType);
+                    }
+                    TransactionCommit(*myTab);
                 }
             } else if (nextWorkTODO.actionType == ACTION_TYPE::IMPORT_STD_FILE) {
                 ImportStdFileIntoTab(myTab, nextWorkTODO.objectId);
@@ -3030,6 +3148,26 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                     nextWorkTODO.actionType == ACTION_TYPE::SNAP_TOGGLE_KIND3D, nextWorkTODO.x);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::SNAP_SET_WORKPLANE) {
                 ApplySnapWorkPlaneAxis(*myTab, static_cast<uint8_t>(nextWorkTODO.x));
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::UNDO) {
+                // Cancel active modal tools first (committing any live Polyline2D/Text2D draft so
+                // Ctrl+Z cleanly undoes it in one step — undo-redo.md §4 & §9).
+                Cad2DCancelCreation(*myTab);
+                CancelPrimitive3DPlacement(*myTab);
+                CancelZoomWindowMode(*myTab);
+                TransactionAbort(*myTab);
+                ExecuteUndo(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::REDO) {
+                Cad2DCancelCreation(*myTab);
+                CancelPrimitive3DPlacement(*myTab);
+                CancelZoomWindowMode(*myTab);
+                TransactionAbort(*myTab);
+                ExecuteRedo(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::DELETE_SELECTED) {
+                Cad2DCancelCreation(*myTab);
+                CancelPrimitive3DPlacement(*myTab);
+                CancelZoomWindowMode(*myTab);
+                TransactionAbort(*myTab);
+                DeleteSelectedObjects(myTab);
             }
         }
 
@@ -3053,6 +3191,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
         CancelZoomWindowMode(*myTab);
     }
     DataTreeView::ResetScroll(myTab->dataTreeView);
+    ClearTransactionLog(*myTab);
     myTab->engineeringReleased.store(true, std::memory_order_release);
     std::cout << "Main Logic Thread shutting down.\n" << std::endl;
 }

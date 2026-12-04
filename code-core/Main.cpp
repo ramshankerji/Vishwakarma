@@ -552,6 +552,12 @@ void ProcessPendingUIActions() {
             }
         } else if (action.id == static_cast<uint32_t>(Commands::FOLDER_VISIBILITY)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::DATA_TREE_TOGGLE_VISIBILITY);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_UNDO)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::UNDO);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_REDO)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::REDO);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_DELETE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::DELETE_SELECTED);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_FOLDER)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::CREATE_LOGICAL_OBJECT,
                 static_cast<int>(VishwakarmaStorage::ToNumber(VishwakarmaStorage::ObjectType::Folder)));
