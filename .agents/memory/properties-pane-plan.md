@@ -24,19 +24,22 @@ Right-side properties pane, designed and implemented 2026-07-05. Architecture do
   (`pointGroupFirstField[]`), and an edit to one world component rewrites all three authored ones.
   See [[hot-drag-placement-design]]. If the parked local-space refactor lands, this layer should be
   DELETED rather than maintained.
-- Validation ships with the commit: `isfinite`, `mustBePositive` flags, a per-type cross-field
-  validate fn. Run on the UI thread pre-commit, re-run authoritatively on the engineering thread.
+- Authoritative validation runs on the engineering thread (`isfinite`, inclusive `[minValue, maxValue]`,
+  enum/integer/string rules, and per-type cross-field validator). The UI thread performs syntax-only
+  parsing and displays the engineering thread's lock-free `draftVerdictPacked` (Normal / Yellow
+  `PartialValid` / Red `AllInvalid` or syntax error).
 - float↔text is a **single** round-trip format — fast_float for parsing, `std::to_chars` shortest for
-  formatting. Ram rejected separate display/edit formats.
-- Text-edit state is owned by the UI/render thread; a draft-validation channel is reserved so the
-  engineering thread can validate intermediate values later.
+  formatting (`Float` kind formats `static_cast<float>(v)` to avoid double noise digits).
+- Text-edit state is owned by the UI/render thread; drafts and commits flow to the engineering thread
+  through `DATASETTAB::propertyPane->commandQueue` (`PropertyEditCommand`), and snapshots flow back
+  via `PropertyPaneSnapshotChannel` (Option T2 — render thread never acquires `storageObjectsMutex`).
 - `storageObjectsMutex` and `toCopyThreadMutex` are never nested (matches AppendObjectToTab).
 - Object IDs display as 13-char Crockford Base32 via `code-core/CrockfordBase32.h` (Ram's header-only
   lib; decode tolerates i/l/o).
 - Input swallowing happens both WndProc-side (`IsClientPointOverRightOverlay`) and engineering-side
-  as backup.
-- Commit path reuses `CommandToCopyThreadType::MODIFY`; UI side is `UIActionEntry.p3` +
-  `ACTION_TYPE::MODIFY_OBJECT_PROPERTY`.
+  as backup; mouse wheel over the right overlay now scrolls the pane instead of zooming the scene.
+- Commit path dispatches batched 3D `CommandToCopyThreadType::MODIFY`, 2D `EnqueueCad2DGpuCommandBatch`
+  / `Cad2DRebuildContainerTextForGpu`, and logical sub-tab title sync inside one Undo transaction.
 
 **Two traps that cost real time:**
 - `GeometryForObject` lives in DataStorage.cpp's **anonymous namespace**. It was lifted to external
@@ -55,43 +58,25 @@ Right-side properties pane, designed and implemented 2026-07-05. Architecture do
 3D and 2D (all nine `Cad2D*RecordCPU` types derive `META_DATA`). They still traffic in `double`
 because Page2D ComputerUnits are millimetres (0.005 mm grid precision requires double).
 
-**v2 Architecture LOCKED (2026-12-04, see `website/content/software/propertiesPane.md`):**
-- **P2 Global Semantic `PropertyID` (`uint32_t`)**: zero per-instance RAM cost (lives in static
-  descriptor tables only); RAM-only/derived = `0`; P1 (local proto tags) & P3 (global proto tags)
-  rejected.
-- **U2 Multi-Selection**: Common section on top + collapsible Per-Type sections below; `<varies>`
-  for mixed values; partial-apply on batch edits (valid applied in one Undo txn, invalid skipped;
-  future Yellow = partial/warning, Red = failing).
-- **D1 Compile-Time Tables + Placement C (LOCKED 2026-12-04)**: plain structs + function pointers
-  (no template jungle); both Protobuf `encode()`/`decode()` codecs AND D1 property tables live in
-  per-domain `.cpp` files (`डेटा-सामान्य-3D.cpp`, `डेटा-सामान्य-2D.cpp`, `डेटा-पाइप.cpp`,
-  `डेटा-संरचना.cpp`, …), keeping data `.h` headers lean and `DataStorageCodec.cpp` /
-  `PropertyPane.cpp` thin central registries.
+**v2 Architecture SHIPPED (Steps 0–5, 2026-12-05, see `website/content/software/propertiesPane.md`):**
+- **P2 Global Semantic `PropertyID` (`uint32_t`, `code-core/PropertyID.h`)**: zero per-instance RAM
+  cost (lives in static descriptor tables only); RAM-only/derived = `0`; P1 & P3 rejected.
+- **U2 Multi-Selection**: Common section on top (exact `PropertyID` intersection) + collapsible
+  Per-Type sections below (auto-collapsed when > 3 types); `<varies>` short-circuited on first
+  mismatch; partial-apply on batch edits (valid applied in one Undo txn, invalid skipped;
+  Yellow = `PartialValid`, Red = `AllInvalid`/syntax error via lock-free `draftVerdictPacked`).
+- **D1 Compile-Time Tables + Placement C**: plain structs + function pointers (no templates);
+  22 registered tables across `डेटा-सामान्य-3D.cpp` (8), `डेटा-पाइप.cpp` (3: Elbow/Tee/Flange),
+  `डेटा-संरचना.cpp` (1: LineMember), `डेटा-सामान्य-2D.cpp` (7: Line/Polyline/Polygon/Circle/
+  Ellipse/Arc/Text — ALL editable + Undo/Redo wired!), and `PropertyPane.cpp` (3 logical: Folder,
+  Page2D, Scene3D). O(1) lookup in `FindPropertyTable`. `Optional64` `isSet`/`unset` hooks wired.
 - **T2 Snapshot Publishing + Offline Validation**: engineering thread builds & publishes
-  `PropertyPaneSnapshot`; render thread never takes `storageObjectsMutex` for the Properties Pane
-  (T1 discarded). Authoritative validation stays off the render thread (engineering thread today,
-  extensible to an offline worker thread without blocking UI responsiveness).
+  `PropertyPaneSnapshot` via `DATASETTAB::propertyPane` (`PropertyPaneSnapshotChannel`); render
+  thread reads lock-free in steady state and never takes `storageObjectsMutex` (`Cad2DReadPaneSelection`,
+  `kPropertyCommitUIAction`, and `MODIFY_OBJECT_PROPERTY` retired). Vertical mouse-wheel scrolling +
+  scrollbar thumb shipped.
 
-Things that will bite when extending this:
-- **Which selection set is authoritative follows the VIEW.** 3D = `tab.selection.selectedObjectIds`
-  (a vector, `selectedMutex`); Page2D = `tab.cad2d->selectedObjectIds` (an unordered_SET,
-  `selection2DMutex`). Nothing joins them. `Cad2DReadPaneSelection` returns false for "not a 2D
-  view" (fall back to 3D) and true with `count == 0` for "2D view, nothing selected" - collapsing
-  those two is exactly the bug that made a selected 2D line report "0 objects selected".
-- **2D is READ-ONLY**: every 2D `set` is nullptr and `ApplyPropertyValueFromDisplay` refuses. To
-  wire the write, mutate the record and re-enqueue via `EnqueueCad2D*` - the copy-thread ingest
-  function is literally named `upsert`, and `ApplyTransform2DToSelection` is the working precedent.
-- **2D declares no point groups.** No placement to undo: a hit on an asset member selects the WHOLE
-  instance, so the single-object path only ever sees a plain page object in page coordinates.
-- Only fixed-arity types get tables (LINE2D/CIRCLE2D/ELLIPSE2D/ARC2D). POLYLINE2D/POLYGON2D/TEXT2D
-  fall through to Type + ID, same as the vertex-list solids.
-- `ReadPropertyValuesRaw` is the accessor loop without the placement; `ReadPropertyValuesForDisplay`
-  is that plus the 3D world-space conversion and still takes `META_DATA*`.
-- The definition of anything the header declares must sit OUTSIDE RenderPage2D.cpp's second
-  anonymous namespace (lines ~862-1392) - `Cad2DHandleSelectionClick` lives inside it and is
-  file-local, so "next to it" silently gives you internal linkage and an LNK2019.
-
-Ids/assets: `Commands::PROPERTIES_PANE = 3150246791`; UITextID labels 1400–1433 in
-`UserInterfaceTranslation.csv` (regenerate manually with UserInterfaceTranslationCompiler.py — it is
-NOT a pre-build step). fast_float include is `fast_float/fast_float.h`.
+Ids/assets: `Commands::PROPERTIES_PANE = 3150246791`; UITextID labels 1400–1484 in
+`code-miscellaneous/UserInterfaceTranslation.csv` (regenerate with `UserInterfaceTranslationCompiler.py`
+and normalize CRLF -> LF). fast_float include is `fast_float/fast_float.h`.
 Related: [[ribbon-command-recipe]], [[line-member-object]], [[commandline-build]].
