@@ -2185,76 +2185,113 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             pushRect(paneX, overlayTop, rightPaneWidthPx, overlayHeight, uiActiveColors.actionGroupBackground);
             pushRect(paneX, overlayTop, 1.0f, overlayHeight, uiActiveColors.actionGroupSeperator);
 
-            // Snapshot the selection + copy the selected object's raw fields under the tab locks.
-            VishwakarmaStorage::ObjectType selType = VishwakarmaStorage::ObjectType::Unknown;
-            uint64_t selId = 0;
-            size_t selectionCount = 0;
-            const PropertyTypeDescriptor* table = nullptr;
-            double fieldValues[16] = {};
-            uint8_t fieldValueCount = 0;
-            // Page2D fields are shown but not edited yet: there is no 2D branch in
-            // ModifyObjectProperty, and their tables declare no setters.
-            bool fieldsEditable = true;
-
+            // T2 Snapshot Read: zero storageObjectsMutex locks on the render thread.
+            PropertyPaneSnapshotChannel* channel = nullptr;
             if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS) {
-                DATASETTAB& tab = allTabs[activeTabIndex];
-                /* Which selection is authoritative follows the VIEW, because the two worlds keep
-                entirely separate sets: 3D in tab.selection, Page2D in tab.cad2d->selectedObjectIds.
-                Reading the 3D set while a Page2D view was active is what made a selected 2D line
-                report "0 objects selected". */
-                Cad2DPaneSelection page2D;
-                if (Cad2DReadPaneSelection(tab, page2D)) {
-                    selectionCount = page2D.count;
-                    selType = page2D.objectType;
-                    selId = page2D.objectId;
-                    table = page2D.table;
-                    fieldValueCount = page2D.valueCount;
-                    for (uint8_t i = 0; i < fieldValueCount; ++i) fieldValues[i] = page2D.values[i];
-                    fieldsEditable = false;
-                } else {
-                    uint64_t singleSelectedId = 0;
-                    {
-                        std::lock_guard<std::mutex> lock(tab.selection.selectedMutex);
-                        selectionCount = tab.selection.selectedObjectIds.size();
-                        if (selectionCount == 1) singleSelectedId = tab.selection.selectedObjectIds[0];
-                    }
-                    if (selectionCount == 1 && tab.storageObjectsMutex) {
-                        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-                        if (ResolvedObject resolved = FindGeometryObject3D(tab, singleSelectedId)) {
-                            if (!resolved.object->isDeleted) {
-                                selType = resolved.objectType;
-                                selId = resolved.object->memoryID;
-                                table = FindPropertyTable(selType);
-                                if (table) {
-                                    fieldValueCount = table->fieldCount;
-                                    // World space, so a moved object reads out where it is displayed
-                                    // rather than where it was authored (10M plan Step 4).
-                                    ReadPropertyValuesForDisplay(*table, resolved.object, fieldValues);
-                                }
-                            }
-                        }
+                if (window.rightPaneCachedTabIndex != activeTabIndex) {
+                    window.rightPaneCachedSnapshot = PropertyPaneSnapshot{};
+                    window.rightPaneCachedTabIndex = activeTabIndex;
+                    window.rightPaneLastSelectionSig = 0;
+                    window.rightPaneScrollOffsetPx = 0.0f;
+                    window.rightPaneExpandedEnumKey = 0;
+                    edit.focusedFieldKey = 0;
+                }
+                channel = allTabs[activeTabIndex].propertyPane.get();
+                if (channel) {
+                    ReadPublishedPropertySnapshot(*channel, window.rightPaneCachedSnapshot);
+                }
+            } else {
+                window.rightPaneCachedSnapshot = PropertyPaneSnapshot{};
+            }
+
+            const PropertyPaneSnapshot& snap = window.rightPaneCachedSnapshot;
+            if (snap.selectionSignature != window.rightPaneLastSelectionSig) {
+                window.rightPaneLastSelectionSig = snap.selectionSignature;
+                window.rightPaneScrollOffsetPx = 0.0f;
+                window.rightPaneExpandedEnumKey = 0;
+                edit.focusedFieldKey = 0;
+                window.rightPaneCollapsedTypesMask = 0;
+                for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                    if (!sec.isCommonSection && sec.defaultCollapsed) {
+                        const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
+                        if (bit < 64u) window.rightPaneCollapsedTypesMask |= (1ULL << bit);
                     }
                 }
             }
+            if (edit.focusedFieldKey != 0 && edit.editingSelectionSig != snap.selectionSignature) {
+                edit.focusedFieldKey = 0;
+            }
 
-            // Selection change (different memoryID than the edit started on) cancels any edit.
-            if (edit.focusedFieldKey != 0 && edit.editingObjectId != selId) edit.focusedFieldKey = 0;
-
-            // Row layout: label on the left ~24mm, value field on the right ~36mm, 2mm padding.
+            // Layout metrics: label ~24mm, value ~36mm, 2mm padding (4px reserved on right for scrollbar).
             const float pad = std::round(2.0f * pixelsPerMMx);
+            const float scrollbarW = std::max(3.0f, std::round(0.8f * pixelsPerMMx));
             const float rowH = buttonHeightPx;
             const float rowGap = std::max(1.0f, std::round(0.6f * pixelsPerMMy));
+            const float rowStride = rowH + rowGap;
             const float labelW = std::round(24.0f * pixelsPerMMx);
-            const float fieldW = std::round(36.0f * pixelsPerMMx);
+            const float fieldW = std::max(20.0f, rightPaneWidthPx - 2.0f * pad - labelW - scrollbarW - 2.0f);
             const float contentX = paneX + pad;
             const float fieldX = contentX + labelW;
             const float textPad = std::max(1.0f, std::round(0.5f * pixelsPerMMx));
-            float rowY = overlayTop + pad;
+            const float paneBottom = overlayTop + overlayHeight;
 
             auto asciiToU32 = [](const char* s, char32_t* out, size_t cap) {
                 size_t i = 0;
                 for (; s && s[i] && i + 1 < cap; ++i) out[i] = static_cast<char32_t>(static_cast<unsigned char>(s[i]));
                 out[i] = 0;
+            };
+            auto utf8ToU32 = [](std::string_view sv, char32_t* out, size_t cap) -> uint8_t {
+                size_t outIdx = 0;
+                size_t i = 0;
+                const size_t n = sv.size();
+                while (i < n && outIdx + 1 < cap) {
+                    const unsigned char b0 = static_cast<unsigned char>(sv[i]);
+                    char32_t cp = 0;
+                    if (b0 < 0x80) {
+                        cp = b0; i += 1;
+                    } else if ((b0 & 0xE0) == 0xC0 && i + 1 < n) {
+                        cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1]) & 0x3Fu);
+                        i += 2;
+                    } else if ((b0 & 0xF0) == 0xE0 && i + 2 < n) {
+                        cp = ((b0 & 0x0Fu) << 12) |
+                             ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 6) |
+                             (static_cast<unsigned char>(sv[i + 2]) & 0x3Fu);
+                        i += 3;
+                    } else if ((b0 & 0xF8) == 0xF0 && i + 3 < n) {
+                        cp = ((b0 & 0x07u) << 18) |
+                             ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 12) |
+                             ((static_cast<unsigned char>(sv[i + 2]) & 0x3Fu) << 6) |
+                             (static_cast<unsigned char>(sv[i + 3]) & 0x3Fu);
+                        i += 4;
+                    } else {
+                        cp = U'?'; i += 1;
+                    }
+                    out[outIdx++] = cp;
+                }
+                out[outIdx] = 0;
+                return static_cast<uint8_t>(outIdx);
+            };
+            auto u32ToUtf8 = [](const char32_t* src, uint8_t len, std::string& out) {
+                out.clear();
+                out.reserve(len);
+                for (uint8_t i = 0; i < len; ++i) {
+                    const uint32_t cp = static_cast<uint32_t>(src[i]);
+                    if (cp < 0x80u) {
+                        out.push_back(static_cast<char>(cp));
+                    } else if (cp < 0x800u) {
+                        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    } else if (cp < 0x10000u) {
+                        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    } else if (cp <= 0x10FFFFu) {
+                        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+                        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    }
+                }
             };
             auto measureU32 = [&](const char32_t* s, uint8_t len) {
                 float w = 0.0f;
@@ -2264,84 +2301,429 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 }
                 return w;
             };
-            auto drawStaticRow = [&](const char32_t* label, const char* value) {
-                pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), label, labelW,
-                    uiActiveColors.actionText, uiTextScale);
-                char32_t valueU32[64];
-                asciiToU32(value, valueU32, 64);
-                pushTextClipped(fieldX, textBaselineY(rowY, rowH, uiTextScale), valueU32, fieldW,
-                    uiActiveColors.actionText, uiTextScale);
-                rowY += rowH + rowGap;
+            auto formatColorHex = [](uint32_t abgr, char* out) {
+                static const char kHex[] = "0123456789ABCDEF";
+                const uint32_t r = abgr & 0xFFu;
+                const uint32_t g = (abgr >> 8) & 0xFFu;
+                const uint32_t b = (abgr >> 16) & 0xFFu;
+                out[0] = '#';
+                out[1] = kHex[(r >> 4) & 0xFu]; out[2] = kHex[r & 0xFu];
+                out[3] = kHex[(g >> 4) & 0xFu]; out[4] = kHex[g & 0xFu];
+                out[5] = kHex[(b >> 4) & 0xFu]; out[6] = kHex[b & 0xFu];
+                out[7] = '\0';
+            };
+            auto parseColorHex = [](std::string_view sv, uint32_t& outAbgr) -> bool {
+                if (!sv.empty() && sv[0] == '#') sv.remove_prefix(1);
+                if (sv.size() != 6) return false;
+                auto hexVal = [](char c) -> int {
+                    if (c >= '0' && c <= '9') return c - '0';
+                    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+                    return -1;
+                };
+                int d[6];
+                for (int k = 0; k < 6; ++k) {
+                    d[k] = hexVal(sv[k]);
+                    if (d[k] < 0) return false;
+                }
+                const uint32_t r = static_cast<uint32_t>((d[0] << 4) | d[1]);
+                const uint32_t g = static_cast<uint32_t>((d[2] << 4) | d[3]);
+                const uint32_t b = static_cast<uint32_t>((d[4] << 4) | d[5]);
+                outAbgr = 0xFF000000u | (b << 16) | (g << 8) | r;
+                return true;
+            };
+            auto formatRowDisplayValue = [&](const PropertyPaneRowSnapshot& row, char* outAscii, size_t cap) {
+                outAscii[0] = '\0';
+                if (row.kind == PropertyFieldKind::Float) {
+                    auto r = std::to_chars(outAscii, outAscii + cap - 1, static_cast<float>(row.numericValue));
+                    *r.ptr = '\0';
+                } else if (row.kind == PropertyFieldKind::Real) {
+                    auto r = std::to_chars(outAscii, outAscii + cap - 1, row.numericValue);
+                    *r.ptr = '\0';
+                } else if (row.kind == PropertyFieldKind::Int) {
+                    auto r = std::to_chars(outAscii, outAscii + cap - 1, static_cast<long long>(std::llround(row.numericValue)));
+                    *r.ptr = '\0';
+                } else if (row.kind == PropertyFieldKind::Uint) {
+                    auto r = std::to_chars(outAscii, outAscii + cap - 1, static_cast<unsigned long long>(std::llround(std::max(0.0, row.numericValue))));
+                    *r.ptr = '\0';
+                } else if (row.kind == PropertyFieldKind::ColorABGR) {
+                    if (cap >= 8) formatColorHex(static_cast<uint32_t>(row.numericValue), outAscii);
+                } else if (row.kind == PropertyFieldKind::Bool) {
+                    const char* s = (row.numericValue != 0.0) ? "True" : "False";
+                    size_t k = 0; for (; s[k] && k + 1 < cap; ++k) outAscii[k] = s[k]; outAscii[k] = '\0';
+                }
+            };
+            auto isSectionCollapsed = [&](const PropertyPaneSectionSnapshot& sec) -> bool {
+                if (sec.isCommonSection || snap.totalSelectedCount <= 1) return false;
+                const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
+                return bit < 64u && ((window.rightPaneCollapsedTypesMask & (1ULL << bit)) != 0ULL);
+            };
+            auto makeRowKey = [](const PropertyPaneSectionSnapshot& sec, PropertyID pid) -> uint64_t {
+                return (static_cast<uint64_t>(static_cast<uint32_t>(sec.scopeObjectType) + 1u) << 33) |
+                       (static_cast<uint64_t>(sec.isCommonSection ? 1u : 0u) << 32) |
+                       static_cast<uint64_t>(static_cast<uint32_t>(pid));
             };
 
-            if (selectionCount == 1) {
+            // Pre-compute total virtual content height to clamp scroll smoothly.
+            float totalContentHeight = pad * 2.0f;
+            if (snap.totalSelectedCount == 0) {
+                totalContentHeight += rowStride;
+            } else if (snap.totalSelectedCount == 1) {
+                totalContentHeight += rowStride * 2.0f; // Type + ID
+            } else {
+                totalContentHeight += rowStride; // "N objects selected"
+            }
+            for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                if (snap.totalSelectedCount > 1) totalContentHeight += rowStride; // Section header bar
+                if (!isSectionCollapsed(sec)) {
+                    for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                        totalContentHeight += rowStride;
+                        if (row.kind == PropertyFieldKind::Enum &&
+                            window.rightPaneExpandedEnumKey == makeRowKey(sec, row.propertyID)) {
+                            totalContentHeight += rowStride * static_cast<float>(row.enumOptionCount);
+                        }
+                    }
+                }
+            }
+
+            const float maxScroll = std::max(0.0f, totalContentHeight - overlayHeight);
+            const bool paneHovered = input.mouseX >= paneX && input.mouseX < paneX + rightPaneWidthPx &&
+                input.mouseY >= overlayTop && input.mouseY < paneBottom;
+            if (paneHovered && input.mouseWheelDelta != 0 && maxScroll > 0.0f) {
+                const float wheelSteps = static_cast<float>(input.mouseWheelDelta) / static_cast<float>(WHEEL_DELTA);
+                window.rightPaneScrollOffsetPx -= wheelSteps * rowStride * 2.0f;
+            }
+            window.rightPaneScrollOffsetPx = std::clamp(window.rightPaneScrollOffsetPx, 0.0f, maxScroll);
+
+            float rowY = overlayTop + pad - window.rightPaneScrollOffsetPx;
+            auto isRowVisible = [&](float y, float h) -> bool {
+                return y >= overlayTop - 0.5f && (y + h) <= paneBottom + 0.5f;
+            };
+            auto drawStaticRowU32 = [&](const char32_t* label, const char32_t* valueU32, uint32_t valColor) {
+                if (isRowVisible(rowY, rowH)) {
+                    pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), label, labelW,
+                        uiActiveColors.actionText, uiTextScale);
+                    pushTextClipped(fieldX, textBaselineY(rowY, rowH, uiTextScale), valueU32, fieldW,
+                        valColor, uiTextScale);
+                }
+                rowY += rowStride;
+            };
+            auto drawStaticRow = [&](const char32_t* label, const char* value) {
+                char32_t valueU32[128];
+                utf8ToU32(value ? value : "", valueU32, 128);
+                drawStaticRowU32(label, valueU32, uiActiveColors.actionText);
+            };
+
+            const uint32_t kMutedTextColor = 0xFF777777u;
+            const uint32_t kFieldBgNormal  = 0xFFF7F7F7u;
+            const uint32_t kFieldBgYellow  = 0xFFB0F3FFu; // ABGR for soft warm yellow (#FFF3B0)
+            const uint32_t kBorderYellow   = 0xFF00A8E8u; // ABGR for amber (#E8A800)
+            const uint32_t kFieldBgRed     = 0xFFD6D6FFu; // ABGR for soft red (#FFD6D6)
+            const uint32_t kBorderRed      = 0xFF0000FFu; // ABGR for red (#FF0000)
+
+            bool interactiveClicked = false;
+            bool enumPopupClicked = false;
+
+            // Header rows
+            if (snap.totalSelectedCount == 1) {
                 drawStaticRow(LocalizedUIString(UITextID::PropObjectType),
-                    VishwakarmaStorage::ObjectTypeDisplayName(selType));
+                    VishwakarmaStorage::ObjectTypeDisplayName(snap.singleObjectType));
                 char idText[vishwakarma::crockford_base32::kEncodedUInt64LengthWithNull];
-                vishwakarma::crockford_base32::EncodeUInt64ToCString(selId, idText);
+                vishwakarma::crockford_base32::EncodeUInt64ToCString(snap.singleObjectId, idText);
                 drawStaticRow(LocalizedUIString(UITextID::PropObjectId), idText);
+            } else {
+                char line[64];
+                auto r = std::to_chars(line, line + 20, static_cast<unsigned long long>(snap.totalSelectedCount));
+                const char* suffix = " objects selected";
+                char* p = r.ptr;
+                for (const char* s = suffix; *s && (p - line) < 63; ++s) *p++ = *s;
+                *p = '\0';
+                char32_t lineU32[64];
+                asciiToU32(line, lineU32, 64);
+                if (isRowVisible(rowY, rowH)) {
+                    pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), lineU32,
+                        rightPaneWidthPx - 2.0f * pad - scrollbarW, uiActiveColors.actionText, uiTextScale);
+                }
+                rowY += rowStride;
+            }
 
-                bool fieldClicked = false;
-                for (uint8_t i = 0; table && i < fieldValueCount; ++i) {
-                    const PropertyFieldDescriptor& fd = table->fields[i];
-                    const uint64_t key = (selId << 8) | (static_cast<uint64_t>(i) + 1);
-                    bool focused = (edit.focusedFieldKey == key && edit.editingObjectId == selId);
+            // Read latest lock-free engineering draft validation verdict once per frame.
+            const PropertyDraftVerdict latestVerdict = channel
+                ? UnpackPropertyDraftVerdict(channel->draftVerdictPacked.load(std::memory_order_acquire))
+                : PropertyDraftVerdict{};
 
+            // Helper to parse the edit buffer (syntax-only on UI thread; authoritative validation on engineering thread).
+            auto parseEditSyntax = [&](PropertyFieldKind kind, double& outNum, std::string& outStr) -> bool {
+                if (kind == PropertyFieldKind::Utf8String) {
+                    u32ToUtf8(edit.buffer, edit.length, outStr);
+                    return true;
+                }
+                char ascii[64];
+                size_t n = 0;
+                for (uint8_t k = 0; k < edit.length && n + 1 < sizeof(ascii); ++k) {
+                    if (edit.buffer[k] >= 128) return false;
+                    ascii[n++] = static_cast<char>(edit.buffer[k]);
+                }
+                if (n == 0) return false;
+                if (kind == PropertyFieldKind::ColorABGR) {
+                    uint32_t abgr = 0;
+                    if (!parseColorHex(std::string_view(ascii, n), abgr)) return false;
+                    outNum = static_cast<double>(abgr);
+                    return true;
+                }
+                auto res = fast_float::from_chars(ascii, ascii + n, outNum);
+                if (res.ec != std::errc() || res.ptr != ascii + n || !std::isfinite(outNum)) return false;
+                if (kind == PropertyFieldKind::Int || kind == PropertyFieldKind::Uint) {
+                    if (std::floor(outNum) != outNum) return false;
+                    if (kind == PropertyFieldKind::Uint && outNum < 0.0) return false;
+                }
+                return true;
+            };
+
+            auto pushPropertyCmd = [&](const PropertyPaneSectionSnapshot& sec, const PropertyPaneRowSnapshot& row,
+                bool isDraft, bool isStr, double numVal, const std::string& strVal, uint32_t draftSeq) {
+                if (!channel) return;
+                PropertyEditCommand cmd;
+                cmd.isDraft = isDraft;
+                cmd.isStringValue = isStr;
+                cmd.draftSeq = draftSeq;
+                cmd.propertyID = row.propertyID;
+                cmd.scopeObjectType = sec.isCommonSection ? VishwakarmaStorage::ObjectType::Unknown : sec.scopeObjectType;
+                cmd.expectedSingleObjectId = (snap.totalSelectedCount == 1) ? snap.singleObjectId : 0;
+                cmd.numericValue = numVal;
+                cmd.stringValue = strVal;
+                PushPropertyEditCommand(*channel, std::move(cmd));
+            };
+
+            // Render U2 sections (Common section + Per-Type collapsible sections).
+            for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                const bool collapsed = isSectionCollapsed(sec);
+                if (snap.totalSelectedCount > 1) {
+                    const float hy = rowY;
+                    const float headerW = rightPaneWidthPx - 2.0f * pad - scrollbarW - 2.0f;
+                    const bool visible = isRowVisible(hy, rowH);
+                    const bool hovered = visible && !sec.isCommonSection &&
+                        input.mouseX >= contentX && input.mouseX < contentX + headerW &&
+                        input.mouseY >= hy && input.mouseY < hy + rowH;
+                    if (hovered && input.leftButtonPressedThisFrame) {
+                        interactiveClicked = true;
+                        const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
+                        if (bit < 64u) window.rightPaneCollapsedTypesMask ^= (1ULL << bit);
+                    }
+                    if (visible) {
+                        const uint32_t hdrBg = hovered ? uiActiveColors.tabBackgroundHover : uiActiveColors.tabBackground;
+                        pushRect(contentX, hy, headerW, rowH, hdrBg);
+                        if (sec.isCommonSection) {
+                            std::string labelUtf8;
+                            const char32_t* loc = LocalizedUIString(UITextID::PropCommonSection);
+                            uint8_t locLen = 0; while (loc && loc[locLen] && locLen < 60) ++locLen;
+                            u32ToUtf8(loc, locLen, labelUtf8);
+                            char countBuf[20];
+                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
+                            *rc.ptr = '\0';
+                            std::string full = labelUtf8 + " (" + countBuf + ")";
+                            char32_t hdrU32[96];
+                            utf8ToU32(full, hdrU32, 96);
+                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
+                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
+                        } else {
+                            char countBuf[20];
+                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
+                            *rc.ptr = '\0';
+                            const char* prefix = collapsed ? "> " : "v ";
+                            std::string full = std::string(prefix) +
+                                VishwakarmaStorage::ObjectTypeDisplayName(sec.scopeObjectType) +
+                                " (" + countBuf + ")";
+                            char32_t hdrU32[96];
+                            utf8ToU32(full, hdrU32, 96);
+                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
+                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
+                        }
+                    }
+                    rowY += rowStride;
+                }
+
+                if (collapsed) continue;
+
+                for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                    const uint64_t rowKey = makeRowKey(sec, row.propertyID);
                     const float fy = rowY;
-                    const bool fieldHovered = input.mouseX >= fieldX && input.mouseX < fieldX + fieldW &&
-                        input.mouseY >= fy && input.mouseY < fy + rowH;
+                    const bool visible = isRowVisible(fy, rowH);
+                    const char32_t* labelU32 = LocalizedUIString(row.labelStringID);
 
-                    // Live value in shortest round-trip form (also used to seed the buffer on focus).
-                    char liveText[32];
-                    { auto r = std::to_chars(liveText, liveText + sizeof(liveText) - 1, fieldValues[i]);
-                      *r.ptr = '\0'; }
-
-                    if (!fieldsEditable) { // Read-only: a plain label/value row, not a text field.
-                        drawStaticRow(LocalizedUIString(fd.labelStringID), liveText);
+                    // Read-only rows render statically.
+                    if (row.isReadOnly) {
+                        if (row.isMixed) {
+                            drawStaticRowU32(labelU32, LocalizedUIString(UITextID::PropVaries), kMutedTextColor);
+                        } else if (!row.isSet) {
+                            drawStaticRowU32(labelU32, LocalizedUIString(UITextID::PropUnset), kMutedTextColor);
+                        } else if (row.kind == PropertyFieldKind::Utf8String) {
+                            drawStaticRow(labelU32, row.stringValue.c_str());
+                        } else {
+                            char valAscii[40];
+                            formatRowDisplayValue(row, valAscii, sizeof(valAscii));
+                            drawStaticRow(labelU32, valAscii);
+                        }
                         continue;
                     }
 
-                    if (input.leftButtonPressedThisFrame && fieldHovered) {
-                        fieldClicked = true;
-                        if (!focused) { // Focus + seed from the currently displayed value (caret at end).
-                            edit.length = 0;
-                            for (const char* p = liveText; *p && edit.length < 31; ++p) {
-                                edit.buffer[edit.length++] = static_cast<char32_t>(static_cast<unsigned char>(*p));
+                    const bool fieldHovered = visible &&
+                        input.mouseX >= fieldX && input.mouseX < fieldX + fieldW &&
+                        input.mouseY >= fy && input.mouseY < fy + rowH;
+
+                    // --- Enum row (inline dropdown) ---
+                    if (row.kind == PropertyFieldKind::Enum && row.enumOptions && row.enumOptionCount > 0) {
+                        const bool isOpen = (window.rightPaneExpandedEnumKey == rowKey);
+                        if (fieldHovered && input.leftButtonPressedThisFrame) {
+                            interactiveClicked = true;
+                            enumPopupClicked = true;
+                            edit.focusedFieldKey = 0;
+                            window.rightPaneExpandedEnumKey = isOpen ? 0 : rowKey;
+                        }
+                        if (visible) {
+                            pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
+                                uiActiveColors.actionText, uiTextScale);
+                            const uint32_t bg = (isOpen || fieldHovered) ? uiActiveColors.tabBackgroundHover : kFieldBgNormal;
+                            pushRect(fieldX, fy, fieldW, rowH, bg);
+                            const char32_t* displayOpt = LocalizedUIString(UITextID::PropVaries);
+                            uint32_t txtCol = kMutedTextColor;
+                            if (!row.isSet) {
+                                displayOpt = LocalizedUIString(UITextID::PropUnset);
+                            } else if (!row.isMixed) {
+                                const uint32_t curVal = static_cast<uint32_t>(row.numericValue);
+                                txtCol = 0xFF000000u;
+                                for (uint8_t oi = 0; oi < row.enumOptionCount; ++oi) {
+                                    if (row.enumOptions[oi].value == curVal) {
+                                        displayOpt = LocalizedUIString(row.enumOptions[oi].labelStringID);
+                                        break;
+                                    }
+                                }
                             }
-                            edit.buffer[edit.length] = 0;
+                            const float chevW = std::round(3.0f * pixelsPerMMx);
+                            pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
+                                displayOpt, std::max(4.0f, fieldW - chevW - 2.0f * textPad), txtCol, uiTextScale);
+                            const char32_t chev[2] = { isOpen ? U'^' : U'v', 0 };
+                            pushTextClipped(fieldX + fieldW - chevW, textBaselineY(fy, rowH, uiTextScale),
+                                chev, chevW, uiActiveColors.actionText, uiTextScale);
+                        }
+                        rowY += rowStride;
+
+                        if (window.rightPaneExpandedEnumKey == rowKey) {
+                            for (uint8_t oi = 0; oi < row.enumOptionCount; ++oi) {
+                                const float oy = rowY;
+                                const bool optVis = isRowVisible(oy, rowH);
+                                const bool optHov = optVis &&
+                                    input.mouseX >= fieldX && input.mouseX < fieldX + fieldW &&
+                                    input.mouseY >= oy && input.mouseY < oy + rowH;
+                                if (optHov && input.leftButtonPressedThisFrame) {
+                                    interactiveClicked = true;
+                                    enumPopupClicked = true;
+                                    pushPropertyCmd(sec, row, false, false,
+                                        static_cast<double>(row.enumOptions[oi].value), std::string{}, 0);
+                                    window.rightPaneExpandedEnumKey = 0;
+                                }
+                                if (optVis) {
+                                    const bool selected = !row.isMixed && row.isSet &&
+                                        static_cast<uint32_t>(row.numericValue) == row.enumOptions[oi].value;
+                                    const uint32_t optBg = optHov ? uiActiveColors.actionGroupHoverBackground
+                                        : (selected ? uiActiveColors.tabBackground : 0xFFFFFFFFu);
+                                    pushRect(fieldX, oy, fieldW, rowH, dataTreeActiveColor);
+                                    pushRect(fieldX + 1.0f, oy, fieldW - 2.0f, rowH - 1.0f, optBg);
+                                    pushTextClipped(fieldX + textPad, textBaselineY(oy, rowH, uiTextScale),
+                                        LocalizedUIString(row.enumOptions[oi].labelStringID),
+                                        fieldW - 2.0f * textPad, 0xFF000000u, uiTextScale);
+                                }
+                                rowY += rowStride;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // --- Bool row (click toggle) ---
+                    if (row.kind == PropertyFieldKind::Bool) {
+                        if (fieldHovered && input.leftButtonPressedThisFrame) {
+                            interactiveClicked = true;
+                            edit.focusedFieldKey = 0;
+                            window.rightPaneExpandedEnumKey = 0;
+                            const double nextVal = (row.isMixed || !row.isSet || row.numericValue == 0.0) ? 1.0 : 0.0;
+                            pushPropertyCmd(sec, row, false, false, nextVal, std::string{}, 0);
+                        }
+                        if (visible) {
+                            pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
+                                uiActiveColors.actionText, uiTextScale);
+                            pushRect(fieldX, fy, fieldW, rowH, fieldHovered ? uiActiveColors.tabBackgroundHover : kFieldBgNormal);
+                            if (row.isMixed) {
+                                pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
+                                    LocalizedUIString(UITextID::PropVaries), fieldW - 2.0f * textPad, kMutedTextColor, uiTextScale);
+                            } else if (!row.isSet) {
+                                pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
+                                    LocalizedUIString(UITextID::PropUnset), fieldW - 2.0f * textPad, kMutedTextColor, uiTextScale);
+                            } else {
+                                char32_t bU32[8];
+                                asciiToU32(row.numericValue != 0.0 ? "True" : "False", bU32, 8);
+                                pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
+                                    bU32, fieldW - 2.0f * textPad, 0xFF000000u, uiTextScale);
+                            }
+                        }
+                        rowY += rowStride;
+                        continue;
+                    }
+
+                    // --- Editable text-backed rows (Real, Float, Int, Uint, ColorABGR, Utf8String) ---
+                    bool focused = (edit.focusedFieldKey == rowKey && edit.editingSelectionSig == snap.selectionSignature);
+
+                    char liveAscii[40];
+                    formatRowDisplayValue(row, liveAscii, sizeof(liveAscii));
+
+                    if (fieldHovered && input.leftButtonPressedThisFrame) {
+                        interactiveClicked = true;
+                        window.rightPaneExpandedEnumKey = 0;
+                        if (!focused) {
+                            edit.length = 0;
+                            if (!row.isMixed && row.isSet) {
+                                if (row.kind == PropertyFieldKind::Utf8String) {
+                                    edit.length = utf8ToU32(row.stringValue, edit.buffer, 128);
+                                } else {
+                                    for (const char* p = liveAscii; *p && edit.length < 127; ++p) {
+                                        edit.buffer[edit.length++] = static_cast<char32_t>(static_cast<unsigned char>(*p));
+                                    }
+                                    edit.buffer[edit.length] = 0;
+                                }
+                            } else {
+                                edit.buffer[0] = 0;
+                            }
                             edit.caret = edit.length;
-                            edit.focusedFieldKey = key;
-                            edit.editingObjectId = selId;
+                            edit.focusedFieldKey = rowKey;
+                            edit.editingSelectionSig = snap.selectionSignature;
                             focused = true;
+                            double parsedNum = 0.0;
+                            std::string parsedStr;
+                            edit.draftSyntaxValid = parseEditSyntax(row.kind, parsedNum, parsedStr);
+                            if (edit.draftSyntaxValid) {
+                                edit.draftSeq = ++window.rightPaneDraftSeq;
+                                pushPropertyCmd(sec, row, true, row.kind == PropertyFieldKind::Utf8String,
+                                    parsedNum, parsedStr, edit.draftSeq);
+                            }
                         }
                     }
 
-                    // Parse the buffer (fully consumed) and run the shared MVP validator.
-                    auto evaluateBuffer = [&](double& outValue) -> bool {
-                        char ascii[32];
-                        size_t n = 0;
-                        for (uint8_t k = 0; k < edit.length && n + 1 < sizeof(ascii); ++k) {
-                            char32_t c = edit.buffer[k];
-                            if (c >= 128) return false;
-                            ascii[n++] = static_cast<char>(c);
-                        }
-                        if (n == 0) return false;
-                        auto res = fast_float::from_chars(ascii, ascii + n, outValue);
-                        if (res.ec != std::errc() || res.ptr != ascii + n) return false;
-                        return ValidatePropertyEdit(*table, fieldValues, fieldValueCount, i, outValue);
-                    };
-
-                    if (focused) {
+                    if (focused && input.textInputCount > 0) {
+                        bool bufferChanged = false;
                         for (uint8_t c = 0; c < input.textInputCount; ++c) {
-                            char32_t ch = input.textInputThisFrame[c];
-                            if (ch == U'\r' || ch == U'\n') { // Enter: validate, commit, drop focus.
-                                double parsed = 0.0;
-                                if (evaluateBuffer(parsed)) {
-                                    const uint64_t p1 = (static_cast<uint64_t>(activeTabIndex) << 8) | i;
-                                    PushUIAction(kPropertyCommitUIAction, p1, selId,
-                                        std::bit_cast<uint64_t>(parsed));
-                                    edit.focusedFieldKey = 0;
-                                    focused = false;
+                            const char32_t ch = input.textInputThisFrame[c];
+                            if (ch == U'\r' || ch == U'\n') {
+                                double parsedNum = 0.0;
+                                std::string parsedStr;
+                                if (parseEditSyntax(row.kind, parsedNum, parsedStr)) {
+                                    const bool verdictExplicitlyInvalid =
+                                        (latestVerdict.seq == edit.draftSeq &&
+                                         latestVerdict.status == PropertyDraftStatus::AllInvalid);
+                                    if (!verdictExplicitlyInvalid) {
+                                        pushPropertyCmd(sec, row, false, row.kind == PropertyFieldKind::Utf8String,
+                                            parsedNum, parsedStr, 0);
+                                        edit.focusedFieldKey = 0;
+                                        focused = false;
+                                    }
                                 }
                                 break;
                             } else if (ch == 0x1B) { // Escape: revert + drop focus.
@@ -2349,70 +2731,140 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                 focused = false;
                                 break;
                             } else if (ch == U'\b') {
-                                if (edit.length > 0) { edit.buffer[--edit.length] = 0; edit.caret = edit.length; }
-                            } else if ((ch >= U'0' && ch <= U'9') || ch == U'.' || ch == U'-' ||
-                                ch == U'+' || ch == U'e' || ch == U'E') {
-                                if (edit.length < 31) {
+                                if (edit.length > 0) {
+                                    edit.buffer[--edit.length] = 0;
+                                    edit.caret = edit.length;
+                                    bufferChanged = true;
+                                }
+                            } else {
+                                bool accepted = false;
+                                if (row.kind == PropertyFieldKind::Utf8String) {
+                                    accepted = (ch >= 0x20u);
+                                } else if (row.kind == PropertyFieldKind::ColorABGR) {
+                                    accepted = (ch == U'#' || (ch >= U'0' && ch <= U'9') ||
+                                        (ch >= U'a' && ch <= U'f') || (ch >= U'A' && ch <= U'F'));
+                                } else if (row.kind == PropertyFieldKind::Int) {
+                                    accepted = ((ch >= U'0' && ch <= U'9') || ch == U'-' || ch == U'+');
+                                } else if (row.kind == PropertyFieldKind::Uint) {
+                                    accepted = (ch >= U'0' && ch <= U'9');
+                                } else { // Real / Float
+                                    accepted = ((ch >= U'0' && ch <= U'9') || ch == U'.' || ch == U'-' ||
+                                        ch == U'+' || ch == U'e' || ch == U'E');
+                                }
+                                if (accepted && edit.length < 127) {
                                     edit.buffer[edit.length++] = ch;
                                     edit.buffer[edit.length] = 0;
                                     edit.caret = edit.length;
+                                    bufferChanged = true;
                                 }
+                            }
+                        }
+                        if (focused && bufferChanged) {
+                            double parsedNum = 0.0;
+                            std::string parsedStr;
+                            edit.draftSyntaxValid = parseEditSyntax(row.kind, parsedNum, parsedStr);
+                            if (edit.draftSyntaxValid) {
+                                edit.draftSeq = ++window.rightPaneDraftSeq;
+                                pushPropertyCmd(sec, row, true, row.kind == PropertyFieldKind::Utf8String,
+                                    parsedNum, parsedStr, edit.draftSeq);
                             }
                         }
                     }
 
-                    // Field background + focus border (accent when valid, red while invalid).
-                    const uint32_t fieldBg = 0xFFF7F7F7u;
-                    if (focused) {
-                        double v = 0.0;
-                        const uint32_t border = evaluateBuffer(v) ? dataTreeActiveColor : 0xFF0000FFu;
-                        pushRect(fieldX, fy, fieldW, rowH, border);
-                        pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f, fieldBg);
-                    } else {
-                        pushRect(fieldX, fy, fieldW, rowH, fieldBg);
-                    }
-
-                    pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale),
-                        LocalizedUIString(fd.labelStringID), labelW, uiActiveColors.actionText, uiTextScale);
-
-                    if (focused) {
-                        pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale), edit.buffer,
-                            fieldW - 2.0f * textPad, 0xFF000000u, uiTextScale);
-                        if (((GetTickCount64() / 500ULL) % 2ULL) == 0ULL) {
-                            const float caretX = std::min(fieldX + textPad + measureU32(edit.buffer, edit.length),
-                                fieldX + fieldW - textPad);
-                            pushRect(caretX, fy + 2.0f, 1.0f, rowH - 4.0f, 0xFF000000u);
+                    if (visible) {
+                        uint32_t bg = kFieldBgNormal;
+                        uint32_t border = dataTreeActiveColor;
+                        if (focused) {
+                            if (!edit.draftSyntaxValid) {
+                                bg = kFieldBgRed;
+                                border = kBorderRed;
+                            } else if (latestVerdict.seq == edit.draftSeq) {
+                                if (latestVerdict.status == PropertyDraftStatus::AllInvalid) {
+                                    bg = kFieldBgRed;
+                                    border = kBorderRed;
+                                } else if (latestVerdict.status == PropertyDraftStatus::PartialValid) {
+                                    bg = kFieldBgYellow;
+                                    border = kBorderYellow;
+                                }
+                            }
+                            pushRect(fieldX, fy, fieldW, rowH, border);
+                            pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f, bg);
+                        } else {
+                            pushRect(fieldX, fy, fieldW, rowH, bg);
                         }
-                    } else {
-                        char32_t liveU32[32];
-                        asciiToU32(liveText, liveU32, 32);
-                        pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale), liveU32,
-                            fieldW - 2.0f * textPad, 0xFF000000u, uiTextScale);
+
+                        pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
+                            uiActiveColors.actionText, uiTextScale);
+
+                        float textStartX = fieldX + textPad;
+                        float textAvailW = fieldW - 2.0f * textPad;
+                        if (row.kind == PropertyFieldKind::ColorABGR) {
+                            const float swatchSz = std::max(6.0f, rowH - 4.0f);
+                            uint32_t swatchColor = (!row.isMixed && row.isSet)
+                                ? (static_cast<uint32_t>(row.numericValue) | 0xFF000000u)
+                                : 0xFFCCCCCCu;
+                            if (focused) {
+                                double parsedNum = 0.0; std::string dummy;
+                                if (parseEditSyntax(PropertyFieldKind::ColorABGR, parsedNum, dummy)) {
+                                    swatchColor = static_cast<uint32_t>(parsedNum) | 0xFF000000u;
+                                }
+                            }
+                            pushRect(fieldX + 2.0f, fy + 2.0f, swatchSz, swatchSz, 0xFF404040u);
+                            pushRect(fieldX + 3.0f, fy + 3.0f, swatchSz - 2.0f, swatchSz - 2.0f, swatchColor);
+                            textStartX = fieldX + swatchSz + 4.0f;
+                            textAvailW = std::max(4.0f, fieldX + fieldW - textPad - textStartX);
+                        }
+
+                        if (focused) {
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), edit.buffer,
+                                textAvailW, 0xFF000000u, uiTextScale);
+                            if (((GetTickCount64() / 500ULL) % 2ULL) == 0ULL) {
+                                const float caretX = std::min(textStartX + measureU32(edit.buffer, edit.length),
+                                    fieldX + fieldW - textPad);
+                                pushRect(caretX, fy + 2.0f, 1.0f, rowH - 4.0f, 0xFF000000u);
+                            }
+                        } else if (row.isMixed) {
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale),
+                                LocalizedUIString(UITextID::PropVaries), textAvailW, kMutedTextColor, uiTextScale);
+                        } else if (!row.isSet) {
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale),
+                                LocalizedUIString(UITextID::PropUnset), textAvailW, kMutedTextColor, uiTextScale);
+                        } else if (row.kind == PropertyFieldKind::Utf8String) {
+                            char32_t strU32[128];
+                            utf8ToU32(row.stringValue, strU32, 128);
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), strU32,
+                                textAvailW, 0xFF000000u, uiTextScale);
+                        } else {
+                            char32_t liveU32[40];
+                            asciiToU32(liveAscii, liveU32, 40);
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), liveU32,
+                                textAvailW, 0xFF000000u, uiTextScale);
+                        }
                     }
 
-                    rowY += rowH + rowGap;
+                    rowY += rowStride;
                 }
+            }
 
-                // A click anywhere that is not a field drops focus without committing (MVP UX).
-                if (input.leftButtonPressedThisFrame && !fieldClicked) edit.focusedFieldKey = 0;
-            } else {
-                // Multi-selection or empty selection: a static count line, no field editing.
-                edit.focusedFieldKey = 0;
-                char num[16];
-                { auto r = std::to_chars(num, num + sizeof(num) - 1, static_cast<unsigned long long>(selectionCount));
-                  *r.ptr = '\0'; }
-                char line[48];
-                size_t li = 0;
-                for (const char* p = num; *p && li + 1 < sizeof(line); ++p) line[li++] = *p;
-                for (const char* p = " objects selected"; *p && li + 1 < sizeof(line); ++p) line[li++] = *p;
-                line[li] = '\0';
-                char32_t lineU32[64];
-                asciiToU32(line, lineU32, 64);
-                pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), lineU32,
-                    rightPaneWidthPx - 2.0f * pad, uiActiveColors.actionText, uiTextScale);
+            // Draw thin vertical scrollbar thumb when content exceeds pane height.
+            if (maxScroll > 0.0f && overlayHeight > 12.0f) {
+                const float trackX = paneX + rightPaneWidthPx - scrollbarW - 1.0f;
+                const float thumbRatio = std::clamp(overlayHeight / totalContentHeight, 0.08f, 1.0f);
+                const float thumbH = std::max(14.0f, overlayHeight * thumbRatio);
+                const float scrollFrac = window.rightPaneScrollOffsetPx / maxScroll;
+                const float thumbY = overlayTop + scrollFrac * (overlayHeight - thumbH);
+                pushRect(trackX, overlayTop, scrollbarW, overlayHeight, 0xFFEAEAEAu);
+                pushRect(trackX, thumbY, scrollbarW, thumbH, 0xFFA0A0A0u);
+            }
+
+            // Click outside active controls drops text focus and closes any open enum popup.
+            if (input.leftButtonPressedThisFrame) {
+                if (!interactiveClicked) edit.focusedFieldKey = 0;
+                if (!enumPopupClicked) window.rightPaneExpandedEnumKey = 0;
             }
         } else {
-            edit.focusedFieldKey = 0; // Pane closed → no active edit.
+            edit.focusedFieldKey = 0; // Pane closed -> no active edit.
+            window.rightPaneExpandedEnumKey = 0;
         }
 
         // Publish overlay width + keyboard-capture state for the WndProc / engineering input guards.
@@ -2424,6 +2876,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         // input and no keyboard capture. Clearing the focused field matters because the pane that
         // owned it is gone from this frame on - it must not stay focused behind the tab switch.
         window.textEditState.focusedFieldKey = 0;
+        window.rightPaneExpandedEnumKey = 0;
         window.rightOverlayWidthPx.store(0, std::memory_order_release);
         window.uiKeyboardCaptureCount.store(0, std::memory_order_release);
     }

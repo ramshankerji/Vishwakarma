@@ -205,8 +205,9 @@ Four heap/arena layouts were weighed for storing undo records and `UPDATE` paylo
 - **Option M3 — Property/transform delta patches (PLANNED FUTURE OPTIMIZATION):** Instead of
   serializing full-object Protobuf blobs for `UPDATE`, record only changed fields or compact
   transform deltas (e.g., 3D `Placement3D` translation/rotation or 2D affine delta — avoiding
-  re-encoding a 10,000-vertex polyline twice). Deferred until after v1 ships and profiling identifies
-  real memory hotspots.
+  re-encoding a 10,000-vertex polyline twice), keying property deltas on the global `PropertyID`
+  registry (`PropertyID.h`, `propertiesPane.md`). Deferred until after v1 ships and profiling
+  identifies real memory hotspots.
 - **Option M4 — Single pre-allocated circular byte arena (REJECTED for v1):** One fixed circular
   byte buffer per tab eliminates `malloc`/`free`, but pre-reserves memory even for idle tabs and
   complicates independent lifetime management if `afterSlab` is shared with `outboxQueue`.
@@ -617,7 +618,8 @@ inverse transaction**, and may be invalid for four reasons:
    checks pass, a synthesised undo (or any optimistic local edit) can lose a race at the authority.
    How the client processes authority rejection is **deliberately kept OPEN** for Phase 7: a
    baseline LIFO suffix rollback of unacked local transactions is one candidate, alongside a future
-   **per-entity-type, per-property conflict resolution mechanism** so safe non-overlapping
+   **per-entity-type, per-property conflict resolution mechanism** (keyed on `(ObjectType,
+   PropertyID)` from `PropertyID.h` / `propertiesPane.md`) so safe non-overlapping
    engineering edits can be resolved cleanly rather than discarded wholesale.
 4. **Offline 24-hour grace expiry (`storage.md` §5):** While disconnected within the 24-hour grace
    period, local edits and undo/redo continue optimistically — local `undoRing` evicts freely by
@@ -681,9 +683,10 @@ false, when `!sessionEditable`, or on the Application Tab.
 
 **`isDeleted` ghosts across readers.** Every new reader of `storageObjects3D`,
 `storageLogicalObjects`, and `storageObjects2D` must skip `obj->isDeleted`. All existing 2D readers
-(`RenderPage2D.cpp`), UI readers (Data Tree builder and 3D Properties Pane in `UserInterface.cpp`),
-and 3D readers (Zoom-to-Extents, Hide/Show, `TranslateSelectedSceneObjects`, `ModifyObjectProperty`
-in `विश्वकर्मा.cpp`) filter `isDeleted`.
+(`RenderPage2D.cpp`), UI readers (Data Tree builder in `UserInterface.cpp`),
+and engineering readers (Zoom-to-Extents, Hide/Show, `TranslateSelectedSceneObjects`, and the
+unified Properties Pane `CollectActivePropertyTargets` / `ProcessPropertyEditCommands` path across
+3D, 2D, and Logical objects in `विश्वकर्मा.cpp`) filter `isDeleted`.
 
 **No runtime `assert()`.** Match the codebase convention: runtime invariant checks in
 `TransactionLog` use `#ifdef _DEBUG` tagged `std::cout` warnings (`[undo][warn] ...`), never

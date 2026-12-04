@@ -235,6 +235,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClInclude Include="ImprovementData.h" />
     <ClInclude Include="..\code-core\CommonNamedNumbers.h" />
     <ClInclude Include="DataTreeView.h" />
+    <ClInclude Include="PropertyID.h" />
     <ClInclude Include="PropertyPane.h" />
     <ClInclude Include="DataStorage.h" />
     <ClInclude Include="DataStorageCodec.h" />

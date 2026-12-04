@@ -3,8 +3,13 @@ title: "Right Side Properties Pane"
 weight: 100109
 ---
 This page is the Design Document for the right-side icon bar, the object properties pane, and the
-first editable text-field UI element. To be referred by AI for coding as well as humans. It is a
-plan; sections marked as decisions are locked, defaults are changeable until first implementation.
+first editable text-field UI element. To be referred by AI for coding as well as humans.
+
+> **Status (2026-12-05 — v2 SHIPPED):** The original MVP sections below are preserved as historical
+> record. The **v2 architecture** at the bottom of this page (*Global `PropertyID`, Multi-Selection,
+> and Streaming Snapshots*, Steps 0–5) is **implemented and active**, superseding the MVP's `void*`
+> accessors, `fieldIndex`, `Cad2DReadPaneSelection`, `kPropertyCommitUIAction` /
+> `MODIFY_OBJECT_PROPERTY`, read-only Page2D tables, and single-selection-only limits.
 
 The feature: a vertical icon bar occupies the right **8mm** of the screen (below the top ribbon).
 It initially holds a single icon-only "Properties" button. Clicking it opens a **64mm** wide
@@ -565,13 +570,13 @@ When multiple objects are selected (e.g., 1 `Line2D` + 1 `Circle2D`, or 500 Line
     skipped on others).
   - **Red background:** Validation failing (no target object accepts the value).
 
-### 6. Incremental Phased Rollout
+### 6. Incremental Phased Rollout *(Steps 0–5 SHIPPED 2026-12-05)*
 
-| Step | Deliverable | Verification |
+| Step | Deliverable | Status |
 |---|---|---|
-| **0** *(Done)* | Retire `void*` → `META_DATA*`; apply **Placement C** (move 2D codecs into `डेटा-सामान्य-2D.cpp` and move all 13 property descriptor tables to their per-domain `.cpp` files) | Debug x64 clean build (0 warnings) + `.yyy` round-trip 5/5 PASS |
-| **1** | Add `PropertyID` (`uint32_t`) enum header + migrate existing 3D/2D tables and edit protocol from `fieldIndex` to `PropertyID` | Existing 3D edits & 2D display unchanged; Undo/Redo still passes |
-| **2** | Add `PropertyValue` + `Enum`/`ColorABGR`/`Uint`/`Int`/`Bool`/`Utf8String` kinds; expose 2D `LineWeight`/`LineWeightMode`/`Color` + `Polygon2D`; wire **2D property editing + Undo/Redo + `EnqueueCad2D*` upsert** | Edit 2D line endpoints, weight, mode, color live → viewport updates + Ctrl+Z/Y restores cleanly |
-| **3** | Implement **T2** `PropertyPaneSnapshot` publishing (engineering thread → render thread) + pane vertical scrolling | Render thread no longer takes `storageObjectsMutex` for Properties Pane; tall tables scroll smoothly |
-| **4** | Implement **U2** multi-selection (Common + collapsible Per-Type sections, `"<varies>"`, partial-apply batch commit in one Undo transaction) | Select 1 `Line2D` + 1 `Circle2D` → edit `LineWeight`/`Color` together, edit radius separately; Ctrl+Z undoes batch as 1 step |
-| **5** | Engineering-thread draft validation verdicts (Normal / Yellow / Red) + remaining types (`Text2D`, `Elbow`, `Tee`, `Flange`, Logical `Folder`/`Page2D`/`Scene3D`) + `Optional64` presence rows | Partial-valid Pipe batch flashes Yellow and updates only valid pipes; Red rejects invalid |
+| **0** | Retire `void*` → `META_DATA*`; apply **Placement C** (move 2D codecs into `डेटा-सामान्य-2D.cpp` and move all property descriptor tables to per-domain `.cpp` files) | **SHIPPED** — Debug x64 0 warnings, `.yyy` round-trip 5/5 PASS |
+| **1** | Add `PropertyID` (`enum class PropertyID : uint32_t` in `PropertyID.h`), O(1) `FindPropertyTable`, inclusive `[minValue, maxValue]` bounds, and migrate all tables & edit protocol to `PropertyID` | **SHIPPED** |
+| **2** | Add `PropertyFieldKind` (`Real`, `Float`, `Int`, `Uint`, `Bool`, `Enum`, `ColorABGR`, `Utf8String`), `PropertyEnumOption`, `getString`/`setString`; expose full editable 2D tables (`Line2D`, `Polyline2D`, `Polygon2D`, `Circle2D`, `Ellipse2D`, `Arc2D`, `Text2D`) with live `LineWeight`/`LineWeightMode`/`Color` + Undo/Redo + `Cad2DBuildGpuCommandForObject` / `Cad2DRebuildContainerTextForGpu` upserts | **SHIPPED** |
+| **3** | Implement **T2** `PropertyPaneSnapshotChannel` on `DATASETTAB` (engineering thread publishes double-buffered `PropertyPaneSnapshot`; render thread reads lock-free in steady state, never touching `storageObjectsMutex`; `Cad2DReadPaneSelection` retired) + vertical mouse-wheel scrolling and scrollbar thumb | **SHIPPED** |
+| **4** | Implement **U2** multi-selection (Common section via `PropertyID` intersection + collapsible Per-Type sections auto-collapsed above 3 distinct types, `"<varies>"` short-circuited on first mismatch, partial-apply batch commit inside one Undo transaction via `PropertyEditCommand` queue; `kPropertyCommitUIAction` / `MODIFY_OBJECT_PROPERTY` retired) | **SHIPPED** |
+| **5** | Engineering-thread draft validation verdicts (`draftVerdictPacked` lock-free atomic: Normal / **Yellow** `PartialValid` / **Red** `AllInvalid` or syntax error) + remaining domain tables (`Elbow`, `Tee`, `Flange` in `डेटा-पाइप.cpp`; `ProfileId` on `LineMember`; Logical `Folder`, `Page2D`, `Scene3D` driven by Data Tree clicks with live sub-tab title sync) + `Optional64` `isSet`/`unset` (`"<unset>"`) descriptor hooks | **SHIPPED** |

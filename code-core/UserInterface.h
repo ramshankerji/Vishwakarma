@@ -308,13 +308,16 @@ struct UIDropdownState {
 };
 
 // Editable text-field state (UI/render thread owned). One in-progress edit per window.
-// Keystrokes mutate this buffer only; the committed value reaches the engineering thread on Enter.
+// Keystrokes mutate this buffer only; drafts and commits flow to the engineering thread via
+// PropertyPaneSnapshotChannel::commandQueue.
 struct UITextEditState {
-    uint64_t focusedFieldKey = 0; // 0 = none. Key = hash(objectId, fieldIndex).
-    char32_t buffer[32] = {};     // Numeric entry never needs more.
+    uint64_t focusedFieldKey = 0; // 0 = none. Key = hash(scopeObjectType, propertyID).
+    char32_t buffer[128] = {};    // Numeric, hex color, or UTF-8 string entry.
     uint8_t  length = 0;
     uint8_t  caret = 0;
-    uint64_t editingObjectId = 0; // Guard: commit only to the object the edit started on.
+    uint64_t editingSelectionSig = 0; // Guard: cancel edit when selection changes.
+    uint32_t draftSeq = 0;            // Sequence sent for the latest engineering draft check.
+    bool     draftSyntaxValid = true; // Local syntax-only check (number / #RRGGBB / non-empty).
 };
 
 struct UIColors { // Standard UI Colours (ABGR format for DX12)
@@ -355,10 +358,9 @@ struct UIActionEntry {
     uint64_t p3 = 0; // Third payload word (property commits need tab+field, id and value all together).
 };
 
-// Property edit commit: UI (render thread) -> engineering thread. Payload packing documented at
-// website/content/software/propertiesPane.md §5. p1 = (tabIndex << 8) | fieldIndex,
-// p2 = objectMemoryId, p3 = std::bit_cast<uint64_t>(double value).
-constexpr uint32_t kPropertyCommitUIAction = 0xE0000020u;
+// Property edits & drafts now flow directly through DATASETTAB::propertyPane->commandQueue
+// (T2 channel, website/content/software/propertiesPane.md). kPropertyCommitUIAction (0xE0000020)
+// is retired.
 
 namespace InternalSubTabs {
 constexpr uint32_t kOpenUIAction = 0xE0000010u;

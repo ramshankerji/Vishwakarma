@@ -14,6 +14,9 @@
 #include "डेटा-पाइप.h"
 
 #include "DataStorageProtoHelpers.h"
+#include "PropertyPane.h"
+
+#include <iterator>
 
 #include "DataStorage_ELBOW.pb.h"
 #include "DataStorage_FLANGE.pb.h"
@@ -126,3 +129,179 @@ bool FLANGE::decode(const std::vector<uint8_t>& payload) {
     placement = message.has_placement() ? ReadPlacement(message.placement()) : Placement3D{};
     return true;
 }
+
+// --------------------------- Properties Pane Tables ---------------------------
+
+namespace {
+
+using VishwakarmaStorage::ObjectType;
+
+void CopyPipeWithEdit(double* dst, const double* src, uint8_t count, uint8_t editIndex, double newValue) {
+    for (uint8_t i = 0; i < count && i < kMaxPropertyFieldsPerType; ++i) dst[i] = src[i];
+    if (editIndex < count && editIndex < kMaxPropertyFieldsPerType) dst[editIndex] = newValue;
+}
+
+bool PipePointsDistinct(const double* v, int a, int b) {
+    return !(v[a] == v[b] && v[a + 1] == v[b + 1] && v[a + 2] == v[b + 2]);
+}
+
+// ELBOW: Center X/Y/Z, Bend Radius, OD, ID, Sweep Angle (deg).
+const PropertyFieldDescriptor kElbowFields[] = {
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->center.x; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->center.x = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->center.y; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->center.y = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterZ, UITextID::PropCenterZ,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->center.z; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->center.z = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::BendRadius, UITextID::PropBendRadius,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->bendRadius; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->bendRadius = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::OutsideDiameter, UITextID::PropOutsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->outsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->outsideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::InsideDiameter, UITextID::PropInsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const ELBOW*>(o)->insideDiameter; },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->insideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::SweepAngle, UITextID::PropSweepAngle,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const ELBOW*>(o)->sweepAngleRadians) * (180.0 / M_PI); },
+        [](META_DATA* o, double v) { static_cast<ELBOW*>(o)->sweepAngleRadians = static_cast<float>(v * (M_PI / 180.0)); },
+        PropertyFieldKind::Float, 1.0, 360.0 },
+};
+
+bool CrossElbow(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
+    double f[kMaxPropertyFieldsPerType];
+    CopyPipeWithEdit(f, values, count, editIndex, newValue);
+    return f[5] < f[4] && (f[4] * 0.5) < f[3]; // ID < OD and pipe outer radius < bend radius.
+}
+
+// TEE: P1/P2, Main OD/ID, Branch Angle/Length/OD/ID.
+const PropertyFieldDescriptor kTeeFields[] = {
+    { PropertyID::Point1X, UITextID::PropPoint1X,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center1.x; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center1.x = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center1.y; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center1.y = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Z, UITextID::PropPoint1Z,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center1.z; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center1.z = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center2.x; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center2.x = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center2.y; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center2.y = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Z, UITextID::PropPoint2Z,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->center2.z; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->center2.z = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::MainOutsideDiameter, UITextID::PropMainOutsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->mainOutsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->mainOutsideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::MainInsideDiameter, UITextID::PropMainInsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->mainInsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->mainInsideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::BranchAngle, UITextID::PropBranchAngle,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->branchAngleDegrees; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->branchAngleDegrees = static_cast<float>(v); },
+        PropertyFieldKind::Float, 45.0, 135.0 },
+    { PropertyID::BranchLength, UITextID::PropBranchLength,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->branchLength; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->branchLength = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::BranchOutsideDiameter, UITextID::PropBranchOutsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->branchOutsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->branchOutsideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::BranchInsideDiameter, UITextID::PropBranchInsideDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const TEE*>(o)->branchInsideDiameter; },
+        [](META_DATA* o, double v) { static_cast<TEE*>(o)->branchInsideDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+};
+
+bool CrossTee(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
+    double f[kMaxPropertyFieldsPerType];
+    CopyPipeWithEdit(f, values, count, editIndex, newValue);
+    if (!(f[7] < f[6])) return false;   // Main ID < Main OD
+    if (!(f[11] < f[10])) return false; // Branch ID < Branch OD
+    return PipePointsDistinct(f, 0, 3);
+}
+
+// FLANGE: P1/P2, Flange OD, Bore ID, Raised Face Diameter, Raised Face Projection.
+const PropertyFieldDescriptor kFlangeFields[] = {
+    { PropertyID::Point1X, UITextID::PropPoint1X,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center1.x; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center1.x = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center1.y; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center1.y = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Z, UITextID::PropPoint1Z,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center1.z; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center1.z = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center2.x; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center2.x = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center2.y; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center2.y = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Z, UITextID::PropPoint2Z,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->center2.z; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->center2.z = static_cast<float>(v); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::FlangeOuterDiameter, UITextID::PropFlangeOuterDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->flangeOuterDiameter; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->flangeOuterDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::BoreDiameter, UITextID::PropBoreDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->boreDiameter; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->boreDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RaisedFaceDiameter, UITextID::PropRaisedFaceDiameter,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->raisedFaceDiameter; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->raisedFaceDiameter = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RaisedFaceProjection, UITextID::PropRaisedFaceProjection,
+        [](const META_DATA* o) -> double { return static_cast<const FLANGE*>(o)->raisedFaceProjection; },
+        [](META_DATA* o, double v) { static_cast<FLANGE*>(o)->raisedFaceProjection = static_cast<float>(v); },
+        PropertyFieldKind::Float, 0.0, kNoMaxLimit },
+};
+
+bool CrossFlange(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
+    double f[kMaxPropertyFieldsPerType];
+    CopyPipeWithEdit(f, values, count, editIndex, newValue);
+    if (!(f[7] < f[8] && f[8] <= f[6])) return false; // Bore < RF <= Flange OD.
+    return PipePointsDistinct(f, 0, 3);
+}
+
+} // namespace
+
+extern const PropertyTypeDescriptor kElbowPropertyTable = {
+    ObjectType::Elbow, kElbowFields, static_cast<uint8_t>(std::size(kElbowFields)), CrossElbow, { 0, 0 }, 1
+};
+extern const PropertyTypeDescriptor kTeePropertyTable = {
+    ObjectType::Tee, kTeeFields, static_cast<uint8_t>(std::size(kTeeFields)), CrossTee, { 0, 3 }, 2
+};
+extern const PropertyTypeDescriptor kFlangePropertyTable = {
+    ObjectType::Flange, kFlangeFields, static_cast<uint8_t>(std::size(kFlangeFields)), CrossFlange, { 0, 3 }, 2
+};
