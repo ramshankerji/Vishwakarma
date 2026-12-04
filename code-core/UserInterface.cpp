@@ -1000,6 +1000,26 @@ static bool SnapControlLatched(const DATASETTAB& tab, Commands command) {
     return false;
 }
 
+// Runtime enablement hook for ribbon buttons whose state changes during a session (undo-redo.md §1.7).
+// Read lock-free from per-tab atomics; disables Undo/Redo at history bounds and on non-editable tabs.
+static bool ControlRuntimeEnabled(const DATASETTAB* tab, Commands command) {
+    if (command == Commands::EDIT_UNDO) {
+        if (!tab || ApplicationTab::IsApplicationTab(tab->tabID)) return false;
+        return tab->sessionEditable.load(std::memory_order_acquire) &&
+               tab->canUndo.load(std::memory_order_acquire);
+    }
+    if (command == Commands::EDIT_REDO) {
+        if (!tab || ApplicationTab::IsApplicationTab(tab->tabID)) return false;
+        return tab->sessionEditable.load(std::memory_order_acquire) &&
+               tab->canRedo.load(std::memory_order_acquire);
+    }
+    if (command == Commands::EDIT_DELETE) {
+        if (!tab || ApplicationTab::IsApplicationTab(tab->tabID)) return false;
+        return tab->sessionEditable.load(std::memory_order_acquire);
+    }
+    return true;
+}
+
 /* The snap hover marker (snapping.md section 13): the per-kind glyph at the snapped screen point,
 plus its name once the point has held still for kSnapHoverLabelDelayMs.
 
@@ -1537,9 +1557,10 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         // Snap toggles are the ribbon's only LATCHED controls: they keep a visible "currently on"
         // state after the click, which every momentary button above deliberately does not.
         const bool latched = ribbonTab && SnapControlLatched(*ribbonTab, ctrl.action);
+        const bool controlEnabled = ctrl.isEnabled && ControlRuntimeEnabled(ribbonTab, ctrl.action);
 
         if (ctrl.type == 1 || ctrl.type == 2) {                     // Button or Dropdown trigger
-            hovered = controlVisible && ctrl.isEnabled && (input.mouseX >= btnX && input.mouseX < btnX + btnWidth &&
+            hovered = controlVisible && controlEnabled && (input.mouseX >= btnX && input.mouseX < btnX + btnWidth &&
                 input.mouseY >= btnY && input.mouseY < btnY + btnHeight);
             uint32_t drawColor = hovered && input.leftButtonDown ? 0xFF333333 : baseColor;
             if (hovered && !input.leftButtonDown) drawColor = 0xFF555555;
@@ -1559,7 +1580,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
 
             bool clicked = hovered && input.leftButtonPressedThisFrame;
 
-            if (clicked && ctrl.isEnabled) {
+            if (clicked && controlEnabled) {
                 ImprovementData::RecordRibbonAction((uint32_t)ctrl.action); // Usage statistics.
                 PushUIAction((uint32_t)ctrl.action);
                 if (ctrl.zIndex == 1) { // Dropdown trigger
@@ -1594,7 +1615,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         float iconX = btnX + (iconReservedWidthPx - iconSizePx) * 0.5f;
         float iconY = btnY + (btnHeight - iconSizePx) * 0.5f;
         if (hasDedicatedSVGIcon) {
-            const uint32_t dedicatedIconColor = ctrl.isEnabled ? 0xFFFFFFFF : uiActiveColors.actionIconDisabled;
+            const uint32_t dedicatedIconColor = controlEnabled ? 0xFFFFFFFF : uiActiveColors.actionIconDisabled;
             PushIcon(ctx, iconX, iconY, iconSizePx, iconSizePx, resolvedIconChar, dedicatedIconColor, uiRes);
         }
         else if (ctx.iconData && !ctx.iconData->metadata.mixedIconCodepoints.empty()) {
@@ -1609,7 +1630,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             float textWidth = btnWidth - textStartOffsetPx - textEndInsetPx;
             uint32_t textColor = 0xFFFFFFFF; // default hovered/active color (white)
             if (!hovered && !latched) {      // Latched draws on the accent, so it keeps white too.
-                textColor = ctrl.isEnabled ? uiActiveColors.actionText : kUIDisabledTextGray;
+                textColor = controlEnabled ? uiActiveColors.actionText : kUIDisabledTextGray;
             }
             pushTextClipped(textX, textBaselineY(btnY, btnHeight, uiTextScale),
                 label, textWidth, textColor, uiTextScale);
@@ -1787,7 +1808,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 }
 
                 for (const StoredLogicalObject& object : tab.storageLogicalObjects) {
-                    if (!object.object) continue;
+                    if (!object.object || object.object->isDeleted) continue;
                     DataTreeView::Node node;
                     node.objectId = object.object->memoryID;
                     node.parentObjectId = object.object->memoryIDContainer;
@@ -1799,7 +1820,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 }
 
                 for (const StoredGeometryObject3D& object : tab.storageObjects3D) {
-                    if (!object.object) continue;
+                    if (!object.object || object.object->isDeleted) continue;
                     DataTreeView::Node node;
                     node.objectId = object.object->memoryID;
                     node.parentObjectId = object.object->memoryIDContainer;
@@ -2200,14 +2221,16 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     if (selectionCount == 1 && tab.storageObjectsMutex) {
                         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
                         if (ResolvedObject resolved = FindGeometryObject3D(tab, singleSelectedId)) {
-                            selType = resolved.objectType;
-                            selId = resolved.object->memoryID;
-                            table = FindPropertyTable(selType);
-                            if (table) {
-                                fieldValueCount = table->fieldCount;
-                                // World space, so a moved object reads out where it is displayed
-                                // rather than where it was authored (10M plan Step 4).
-                                ReadPropertyValuesForDisplay(*table, resolved.object, fieldValues);
+                            if (!resolved.object->isDeleted) {
+                                selType = resolved.objectType;
+                                selId = resolved.object->memoryID;
+                                table = FindPropertyTable(selType);
+                                if (table) {
+                                    fieldValueCount = table->fieldCount;
+                                    // World space, so a moved object reads out where it is displayed
+                                    // rather than where it was authored (10M plan Step 4).
+                                    ReadPropertyValuesForDisplay(*table, resolved.object, fieldValues);
+                                }
                             }
                         }
                     }

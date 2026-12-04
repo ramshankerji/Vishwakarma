@@ -148,7 +148,10 @@ enum class ACTION_TYPE : uint16_t { // Specifying uint16_t ensures that it is of
     pieces of mode state that are deliberately NOT mask bits (section 12). */
     SNAP_TOGGLE_KIND2D = 30036,
     SNAP_TOGGLE_KIND3D = 30037,
-    SNAP_SET_WORKPLANE = 30038   // x = kWorkPlaneAxis{X,Y,Z}. Radio, not a toggle.
+    SNAP_SET_WORKPLANE = 30038,   // x = kWorkPlaneAxis{X,Y,Z}. Radio, not a toggle.
+    UNDO = 30039,                 // Execute local undo on this tab's engineering thread.
+    REDO = 30040,                 // Execute local redo on this tab's engineering thread.
+    DELETE_SELECTED = 30041       // Soft-delete selected 3D/2D objects in one transaction.
 };
 
 /* x values of SNAP_TOGGLE_KIND2D / SNAP_TOGGLE_KIND3D that are not SnapKind values. Chosen above

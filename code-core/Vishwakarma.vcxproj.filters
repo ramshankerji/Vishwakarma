@@ -28,6 +28,12 @@
     <ClCompile Include="DataStorage.cpp">
       <Filter>code-core</Filter>
     </ClCompile>
+    <ClCompile Include="DataStorageCodec.cpp">
+      <Filter>code-core</Filter>
+    </ClCompile>
+    <ClCompile Include="TransactionLog.cpp">
+      <Filter>code-core</Filter>
+    </ClCompile>
     <ClCompile Include="..\code-core\डेटा-सामान्य-3D.cpp">
       <Filter>code-core</Filter>
     </ClCompile>
@@ -211,6 +217,12 @@
       <Filter>code-core</Filter>
     </ClInclude>
     <ClInclude Include="DataStorage.h">
+      <Filter>code-core</Filter>
+    </ClInclude>
+    <ClInclude Include="DataStorageCodec.h">
+      <Filter>code-core</Filter>
+    </ClInclude>
+    <ClInclude Include="TransactionLog.h">
       <Filter>code-core</Filter>
     </ClInclude>
     <ClInclude Include="..\code-core\CommonNamedNumbers.h">

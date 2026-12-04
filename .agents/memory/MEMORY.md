@@ -33,7 +33,7 @@
 - [Page2D live preview](page2d-live-preview.md) — armed 2D tools draw what the next click would commit (amber); preview is BUILT by the click path and CONVERTED on the engineering thread via lock-free RCU; 100k cap removed in Step 3B; 2D text is not click-selectable
 - [Page2D transforms](page2d-transforms.md) — Copy/Offset/Mirror/Rotate/Move via Cad2DTransformKind + BEGIN_TRANSFORM2D; copy-thread Add* = upsert; arc CCW mirror-swap, polygon param-angle math
 - [Asset2D system](asset2d-system.md) — hidden masters at container 0, parentObjectId linkage, FK row order + two-phase load gotchas; DXF blocks never explode, insert scale/rotation baked at instantiation
-- [Undo/redo design](undo-redo-design.md) — DESIGNED ONLY (undo-redo.md, Phases 0–7 pending); Option M2 contiguous CRT heap slabs (out of `राम`), RAM-governed growable ring, Option N2 separate `outboxQueue` (null in solo; N3 rejected for RTT), Option A deferred Polyline2D/Text2D commit & skip `isDeleted && persistedId==0` on `.yyy` save, unselected restore, 1st tab group + minimalist SVG icons
+- [Undo/redo design](undo-redo-design.md) — **Phases 0–6 SHIPPED & manually verified** (2026-12-04; Phase 7 collaboration deferred); `DataStorageCodec.h/.cpp` + `TransactionLog.h/.cpp` (Option M2, 64 B `OBJECT_CHANGE_RECORD`, RAM-governed ring `clamp(10% RAM, 256 MB, 2 GB)`, Option N2 `outboxQueue = nullptr`), Undo/Redo/Delete in 1st tab group + Ctrl+Z/Y/Del, Option A Polyline2D/Text2D & `.yyy` save, unselected restore; incremental SQLite persistence options S1–S3 in `storage.md` §4.1
 
 ## Extensions, server, writing
 - [Login design](login-design.md) — DESIGNED ONLY (login.md doc): account = immutable Ed25519 keypair + salt, disable-only credential slots, no merger ever, pepper-vs-salt hash split

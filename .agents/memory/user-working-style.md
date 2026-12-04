@@ -57,8 +57,10 @@ house diagnostic, flagged to him as a deviation from his literal wording. The re
 `codeconventions.md` does NOT document this, so it is only discoverable by grepping.
 
 **Verification.** He wants changes actually exercised, not just compiled — standalone driver scripts
-for workers, env-var auto-import hooks for the GUI, screenshot+click for UI. He does the final
-in-app confirmation himself and reports back.
+for workers, env-var auto-import hooks for the GUI, screenshot+click for UI. He is not a fan of
+unnecessary standalone unit test suites checked into the repo; verify through the existing harnesses
+(e.g. `.yyy` round-trip) and real app runs, and he does the final in-app confirmation himself and
+reports back.
 
 **Design docs: don't close doors he hasn't closed.** When he hasn't settled a modality, he wants it
 written into the doc as an explicit OPEN section listing every option with trade-offs — not resolved
