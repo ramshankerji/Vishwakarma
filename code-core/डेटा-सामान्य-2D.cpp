@@ -347,73 +347,273 @@ bool Cad2DAssetInsertRecordCPU::decode(const std::vector<uint8_t>& payload,
 }
 
 // --------------------------- Properties Pane Tables ---------------------------
-// Read-only in MVP (setters are nullptr); Page2D coordinates are already page coordinates so no
-// 3D point groups are declared. POLYLINE2D / POLYGON2D / TEXT2D tables arrive in v2 Step 2/5.
+// Full editable Page2D descriptor tables (Placement C). Page2D coordinates are already page
+// coordinates so no 3D point groups are declared.
 
 namespace {
 
 using VishwakarmaStorage::ObjectType;
 
+const PropertyEnumOption kLineWeightModeOptions[] = {
+    { static_cast<uint32_t>(Cad2DLineWeightMode::ModelComputerUnit), UITextID::PropWeightModeModel },
+    { static_cast<uint32_t>(Cad2DLineWeightMode::ScreenPixel),       UITextID::PropWeightModePixel },
+    { static_cast<uint32_t>(Cad2DLineWeightMode::PaperMM),           UITextID::PropWeightModePaperMM },
+};
+
+const PropertyEnumOption kTextJustificationOptions[] = {
+    { static_cast<uint32_t>(Cad2DTextJustification::TopLeft),      UITextID::PropJustTopLeft },
+    { static_cast<uint32_t>(Cad2DTextJustification::TopMiddle),    UITextID::PropJustTopMiddle },
+    { static_cast<uint32_t>(Cad2DTextJustification::TopRight),     UITextID::PropJustTopRight },
+    { static_cast<uint32_t>(Cad2DTextJustification::MiddleLeft),   UITextID::PropJustMiddleLeft },
+    { static_cast<uint32_t>(Cad2DTextJustification::Center),       UITextID::PropJustCenter },
+    { static_cast<uint32_t>(Cad2DTextJustification::MiddleRight),  UITextID::PropJustMiddleRight },
+    { static_cast<uint32_t>(Cad2DTextJustification::BottomLeft),   UITextID::PropJustBottomLeft },
+    { static_cast<uint32_t>(Cad2DTextJustification::BottomCenter), UITextID::PropJustBottomCenter },
+    { static_cast<uint32_t>(Cad2DTextJustification::BottomRight),  UITextID::PropJustBottomRight },
+};
+
+bool CrossLine2D(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
+    double f[kMaxPropertyFieldsPerType];
+    for (uint8_t i = 0; i < count && i < kMaxPropertyFieldsPerType; ++i) f[i] = values[i];
+    if (editIndex < count && editIndex < kMaxPropertyFieldsPerType) f[editIndex] = newValue;
+    return !(f[0] == f[2] && f[1] == f[3]); // Endpoints must remain distinct.
+}
+
 const PropertyFieldDescriptor kLine2DFields[] = {
-    { UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->x1; },
-        nullptr, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->y1; },
-        nullptr, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->x2; },
-        nullptr, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->y2; },
-        nullptr, PropertyFieldKind::Real, 3, false },
+    { PropertyID::Point1X, UITextID::PropPoint1X,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->x1; },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->x1 = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->y1; },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->y1 = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->x2; },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->x2 = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->y2; },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->y2 = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DLineRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DLineRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DLineRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DLineRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+};
+
+const PropertyFieldDescriptor kPolyline2DFields[] = {
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolylineRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolylineRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DPolylineRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolylineRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DPolylineRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolylineRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+};
+
+const PropertyFieldDescriptor kPolygon2DFields[] = {
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolygonRecordCPU*>(o)->centerX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolygonRecordCPU*>(o)->centerY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Radius, UITextID::PropRadius,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolygonRecordCPU*>(o)->radius; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->radius = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::SegmentCount, UITextID::PropSegmentCount,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DPolygonRecordCPU*>(o)->lineSegmentCount); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->lineSegmentCount = ClampedPolygonLineSegmentCount(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Uint, 3.0, 16.0 },
+    { PropertyID::RotationZ, UITextID::PropRotationZ,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolygonRecordCPU*>(o)->rotationDegrees; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->rotationDegrees = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolygonRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DPolygonRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DPolygonRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPolygonRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
 };
 
 const PropertyFieldDescriptor kCircle2DFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->centerX; },
-        nullptr, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->centerY; },
-        nullptr, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropRadius, [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->radius; },
-        nullptr, PropertyFieldKind::Real, 2, true },
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->centerX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->centerY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Radius, UITextID::PropRadius,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->radius; },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->radius = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DCircleRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DCircleRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DCircleRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DCircleRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
 };
 
 const PropertyFieldDescriptor kEllipse2DFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->centerX; },
-        nullptr, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->centerY; },
-        nullptr, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropRadiusX, [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->radiusX; },
-        nullptr, PropertyFieldKind::Real, 2, true },
-    { UITextID::PropRadiusY, [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->radiusY; },
-        nullptr, PropertyFieldKind::Real, 3, true },
-    { UITextID::PropRotationZ, [](const META_DATA* o) -> double {
-            return static_cast<const Cad2DEllipseRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
-        nullptr, PropertyFieldKind::Real, 4, false },
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->centerX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->centerY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::RadiusX, UITextID::PropRadiusX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->radiusX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->radiusX = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::RadiusY, UITextID::PropRadiusY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->radiusY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->radiusY = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::RotationZ, UITextID::PropRotationZ,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->rotationRadians = v * kPi / 180.0; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DEllipseRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DEllipseRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DEllipseRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DEllipseRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
 };
 
 const PropertyFieldDescriptor kArc2DFields[] = {
-    { UITextID::PropCenterX, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->centerX; },
-        nullptr, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropCenterY, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->centerY; },
-        nullptr, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropRadiusX, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->radiusX; },
-        nullptr, PropertyFieldKind::Real, 2, true },
-    { UITextID::PropRadiusY, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->radiusY; },
-        nullptr, PropertyFieldKind::Real, 3, true },
-    { UITextID::PropRotationZ, [](const META_DATA* o) -> double {
-            return static_cast<const Cad2DArcRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
-        nullptr, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropStartX, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->startX; },
-        nullptr, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropStartY, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->startY; },
-        nullptr, PropertyFieldKind::Real, 6, false },
-    { UITextID::PropEndX, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->endX; },
-        nullptr, PropertyFieldKind::Real, 7, false },
-    { UITextID::PropEndY, [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->endY; },
-        nullptr, PropertyFieldKind::Real, 8, false },
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->centerX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->centerY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::RadiusX, UITextID::PropRadiusX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->radiusX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->radiusX = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::RadiusY, UITextID::PropRadiusY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->radiusY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->radiusY = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::RotationZ, UITextID::PropRotationZ,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->rotationRadians = v * kPi / 180.0; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::StartX, UITextID::PropStartX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->startX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->startX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::StartY, UITextID::PropStartY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->startY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->startY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::EndX, UITextID::PropEndX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->endX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->endX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::EndY, UITextID::PropEndY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->endY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->endY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DArcRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DArcRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DArcRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DArcRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+};
+
+const PropertyFieldDescriptor kText2DFields[] = {
+    { PropertyID::TextContent, UITextID::PropTextContent, nullptr, nullptr,
+        PropertyFieldKind::Utf8String, kNoMinLimit, kNoMaxLimit, nullptr, 0,
+        [](const META_DATA* o, std::string& out) { out.assign(static_cast<const Cad2DTextRecordCPU*>(o)->text.view()); },
+        [](META_DATA* o, std::string_view v) { static_cast<Cad2DTextRecordCPU*>(o)->setText(v); } },
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DTextRecordCPU*>(o)->x; },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->x = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DTextRecordCPU*>(o)->y; },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->y = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::TextHeight, UITextID::PropTextHeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DTextRecordCPU*>(o)->textHeightCU; },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->textHeightCU = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::RotationZ, UITextID::PropRotationZ,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DTextRecordCPU*>(o)->rotationRadians) * 180.0 / kPi; },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->rotationRadians = static_cast<float>(v * kPi / 180.0); },
+        PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::TextJustification, UITextID::PropTextJustification,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DTextRecordCPU*>(o)->justification)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->justification = ReadTextJustification(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 8.0, kTextJustificationOptions, static_cast<uint8_t>(std::size(kTextJustificationOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DTextRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DTextRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
 };
 
 } // namespace
 
 extern const PropertyTypeDescriptor kLine2DPropertyTable = {
-    ObjectType::Line2D, kLine2DFields, static_cast<uint8_t>(std::size(kLine2DFields)), nullptr, { 0, 0 }, 0
+    ObjectType::Line2D, kLine2DFields, static_cast<uint8_t>(std::size(kLine2DFields)), CrossLine2D, { 0, 0 }, 0
+};
+extern const PropertyTypeDescriptor kPolyline2DPropertyTable = {
+    ObjectType::Polyline2D, kPolyline2DFields, static_cast<uint8_t>(std::size(kPolyline2DFields)), nullptr, { 0, 0 }, 0
+};
+extern const PropertyTypeDescriptor kPolygon2DPropertyTable = {
+    ObjectType::Polygon2D, kPolygon2DFields, static_cast<uint8_t>(std::size(kPolygon2DFields)), nullptr, { 0, 0 }, 0
 };
 extern const PropertyTypeDescriptor kCircle2DPropertyTable = {
     ObjectType::Circle2D, kCircle2DFields, static_cast<uint8_t>(std::size(kCircle2DFields)), nullptr, { 0, 0 }, 0
@@ -423,4 +623,7 @@ extern const PropertyTypeDescriptor kEllipse2DPropertyTable = {
 };
 extern const PropertyTypeDescriptor kArc2DPropertyTable = {
     ObjectType::Arc2D, kArc2DFields, static_cast<uint8_t>(std::size(kArc2DFields)), nullptr, { 0, 0 }, 0
+};
+extern const PropertyTypeDescriptor kText2DPropertyTable = {
+    ObjectType::Text2D, kText2DFields, static_cast<uint8_t>(std::size(kText2DFields)), nullptr, { 0, 0 }, 0
 };

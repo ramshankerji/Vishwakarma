@@ -12,6 +12,7 @@
 #include "UserInputProcessing.h"
 #include "CommonNamedNumbers.h"
 #include "DataTreeView.h"
+#include "PropertyPane.h"
 #include "TransactionLog.h"
 #include "डेटा.h"
 #include "Snap.h"
@@ -300,6 +301,10 @@ struct DATASETTAB {
     bool autoCameraRotation = true;
     bool autoGenerateRandomGeometry = true;
     DataTreeView::State dataTreeView;
+    // T2 double-buffered Properties Pane snapshot + UI->Engineering command queue.
+    // Render thread reads snapshots here without ever touching storageObjectsMutex.
+    std::unique_ptr<PropertyPaneSnapshotChannel> propertyPane;
+    uint64_t selectedLogicalObjectId = 0; // Data-tree logical selection (Folder/Page2D/Scene3D).
     // Per-tab local undo/redo transaction log (undo-redo.md §3). undoLog is engineering-thread-only;
     // UI/render threads read only canUndo / canRedo / sessionEditable atomics.
     TransactionLogState undoLog;
@@ -321,6 +326,7 @@ struct DATASETTAB {
         todoCPUQueue = std::make_unique<ThreadSafeQueueCPU>();
         storageObjectsMutex = std::make_unique<std::mutex>();
         cad2d = std::make_unique<TabCad2DStorage>();
+        propertyPane = std::make_unique<PropertyPaneSnapshotChannel>();
         publishedSubTabIndexes.store(subTabIndexesA, std::memory_order_relaxed);
         for (int i = 0; i < MV_MAX_SUBTABS; ++i) {
             subTabHostWindowSlots[i].store(-1, std::memory_order_relaxed);
@@ -407,6 +413,14 @@ struct SingleUIWindow {
     // Right-side object properties pane (website/content/software/propertiesPane.md). UI-only state,
     // same class as activeDropdownAction: toggled directly in the immediate-mode hit test.
     bool rightPaneOpen = false;
+    // T2 render-thread cached snapshot & UI-only view state (scroll, collapsed per-type mask, enum popup).
+    PropertyPaneSnapshot rightPaneCachedSnapshot;
+    int rightPaneCachedTabIndex = -1;
+    float rightPaneScrollOffsetPx = 0.0f;
+    uint64_t rightPaneLastSelectionSig = 0;
+    uint64_t rightPaneCollapsedTypesMask = 0; // Bit (1ULL << ObjectType) = per-type section collapsed.
+    uint64_t rightPaneExpandedEnumKey = 0;    // Currently open inline Enum dropdown row key (0 = none).
+    uint32_t rightPaneDraftSeq = 0;           // Monotonic sequence for draft validation verdicts.
     // Insert Asset pane: opened by the INSERT_ASSET2D ribbon button; shares the right-side pane
     // slot with the properties pane. Its dropdown picks the asset the next Page2D clicks place.
     bool assetInsertPaneOpen = false;

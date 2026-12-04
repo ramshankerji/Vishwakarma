@@ -180,3 +180,75 @@ Setup executable — `Vishwakarma_UserSetup_win10_win11_x64.exe` (handled in `co
 | `--no-launch` | Do not launch the application after the install finishes. Combined with `--update` by the scheduled task so a background upgrade never opens a window; also intended for scripted installs. |
 
 Only one installer runs at a time (named mutex `Global\MissionVishwakarmaInstallerLock`, falling back to the `Local\` namespace).
+
+## Microsoft Store (MSIX) Distribution Plan
+
+Distributing Vishwakarma through the Microsoft Store as an **MSIX** package provides a zero-cost way to eliminate Windows SmartScreen warnings before purchasing a commercial code-signing certificate:
+
+* **MSIX vs. Win32 `.exe` on the Store:** Submitting a raw Win32 `.exe` installer to the Microsoft Store still requires your own commercial CA-signed Authenticode certificate (Microsoft does not re-sign it). For an **MSIX** submission, Microsoft strips any local test signature and **re-signs the package with Microsoft's own trusted Store certificate for free**, removing SmartScreen prompts from day one.
+* **Dual-track release:** The existing `Vishwakarma_UserSetup_win10_win11_x64.exe` + Ed25519 self-updater track stays unchanged for direct GitHub / website downloads; MSIX adds a parallel Store channel.
+
+### 1. Signup and Store Onboarding (Manual Steps)
+
+1. **Register a Microsoft Store Individual Developer Account:** Sign up at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) (`$0` registration fee; identity is verified with a government-issued photo ID and selfie — no company registration required).
+2. **Reserve the App Name in Partner Center:** Create a new app and reserve `"Mission Vishwakarma"` (or `"Vishwakarma"`). Partner Center generates the exact `Identity/@Name`, `Publisher` (`CN=<GUID>`), and `PublisherDisplayName` values required in `AppxManifest.xml`.
+3. **Prepare Store Listing & Compliance Metadata:**
+   * Privacy policy URL (link to the website Privacy Policy page), age rating questionnaire, description, and screenshots.
+   * **Restricted capability justification:** Because desktop Win32 / DirectX 12 apps packaged as MSIX declare `runFullTrust`, Partner Center shows a validation notice and requires a brief explanation in *Submission options* -> *Restricted capabilities* (e.g., *"Desktop C++/DirectX 12 CAD application packaged as MSIX requiring standard Win32 desktop APIs"*).
+
+### 2. Codebase Readiness and Required Packaging Changes (Analysis Only)
+
+#### Already MSIX-compatible
+
+* **Zero external runtime dependencies:** Both `code-core/Vishwakarma.vcxproj` and `code-core/VishwakarmaExtension.vcxproj` link the static `/MT` CRT (`MultiThreaded`) and static libraries (`VishwakarmaExternal.lib`, `python313.lib`, protobuf), so no VC++ Redistributable framework packages are needed.
+* **Read-only install folder safe for extensions:** `code-core/VishwakarmaExtension.cpp` already sets `config.write_bytecode = 0`, preventing CPython from writing `__pycache__` into the read-only `WindowsApps` install directory.
+* **Writable state outside the install folder:** `AccountManager.cpp`, `ImprovementData.cpp`, and `SoftwareUpdate.cpp` write under `%LOCALAPPDATA%\Mission Vishwakarma` (and importer logs go to `%TEMP%`), not beside `Vishwakarma.exe`. *(When testing the packaged build, verify how Desktop Bridge `%LOCALAPPDATA%` redirection affects sharing or isolating state with standalone installs.)*
+
+#### Changes needed when implementing MSIX
+
+1. **Gate off the self-updater in packaged builds:** Microsoft Store prohibits MSIX apps from downloading or executing binary self-updates, and `WindowsApps` is read-only. In `code-core/SoftwareUpdate.cpp` (and `code-core/Main.cpp`), detect packaged execution via `GetCurrentPackageFullName` (`ERROR_SUCCESS` = MSIX/Store; `APPMODEL_ERROR_NO_PACKAGE` = standalone). When packaged:
+   * Skip `SoftwareUpdateOnAppLaunch()` and `StartSoftwareUpdateThread()`.
+   * Return early from `RunBackgroundUpdate()` and `RequestImmediateSoftwareUpdateCheck()`, and make the Check Update ribbon action a no-op (or inform the user that updates are managed by Microsoft Store).
+   * Never invoke `VishwakarmaSetup.exe`, `CreateUpgradeScheduledTask`, or `RunUninstall()` (the Store handles install, Start Menu integration, updates, and uninstall).
+2. **Stage the MSIX payload directory:** Mirror what `VishwakarmaSetup.exe` extracts on disk (without `VishwakarmaSetup.exe` itself):
+   * `Vishwakarma.exe`
+   * `VishwakarmaExtension.exe`
+   * `extensions\Interoperability-STD\*.py` (including generated `ExtensionIPC_pb2.py`)
+   * `extensions\Interoperability-DXF\*.py`
+   * `OpenSourceLicenses\*` (third-party notices plus `LICENSE.md`)
+   * `Vishwakarma_release_details.json` (generated from `EmbeddedReleaseDetails.json`) so `ImprovementData.cpp` (`InstalledAppVersion()`) continues reporting the real build number instead of `0` while the updater itself remains disabled by package detection.
+   * `Assets\` Store PNG tiles/icons (`Square44x44Logo`, `Square150x150Logo`, `StoreLogo`, etc.) exported from `code-core/logo.svg` / `code-core/logo.ico`.
+3. **Add `AppxManifest.xml`:**
+   * Target `Windows.Desktop` (`ProcessorArchitecture="x64"`), declare `<rescap:Capability Name="runFullTrust"/>`, and match `Identity/@Name` and `Publisher` to Partner Center.
+   * Map the monotonic `git rev-list --count HEAD` integer into MSIX's 4-part `Major.Minor.Build.Revision` format (each part `0`–`65535`, with `Revision` kept `0` for Store submissions — e.g., `0.1.<commitCount>.0`).
+4. **Package and validate:**
+   * Add an MSIX packaging step in `code-miscellaneous/GenerateRelease.ps1` (using Windows SDK `makeappx.exe pack`) to produce `Vishwakarma_x64.msix` (or `.msixupload`), and add `*.msix` / `*.msixupload` to `.gitignore`.
+   * For local sideload testing, sign with a self-signed certificate matching the manifest `Publisher`; for Store upload, submit the `.msix` / `.msixupload` to Partner Center so Microsoft signs it.
+   * Run the **Windows App Certification Kit (WACK)** locally before submitting to verify launch, `VishwakarmaExtension.exe` import workflows, and Store compliance.
+
+## Code Signing Certificate Options (Individual Developer, India)
+
+For the standalone `Vishwakarma_UserSetup_win10_win11_x64.exe` installer distributed outside the Microsoft Store, the lowest-cost options for an individual developer in India split into **Cloud HSM** (no physical shipping, relies on cloud/2FA login) and **Offline Hardware Token (Physical HSM)** (private key lives on a physical USB token/smartcard you plug directly into your build machine):
+
+### Cloud HSM Options (SimplySign)
+
+| Option | Provider | 1-Year | 2-Year / 3-Year | Token / Shipping | Eligibility & Key Restriction |
+| --- | --- | --- | --- | --- | --- |
+| **Cheapest Individual Option** (valid now) | **My-SSL** (`my-ssl.com`) — Certum Standard Code Signing (SimplySign) | **$99.00 USD** | **2yr:** $149.00 ($74.50/yr)<br>**3yr:** $229.00 ($76.33/yr) | **$0** (Cloud HSM included) | Verified individual person in India (government ID + webcam check or notarized/photo ID + utility bill). Valid for commercial and source-available software. |
+| **Cheaper Open-Source Option** (future, post-AGPLv3) | **Certum Open Source Code Signing** (`shop.certum.eu` / `certum.store` / `sslcertshop.com`) | **€49.00 EUR** (`shop.certum.eu`) / **$58.00 USD** (`certum.store`) / **$49.99 USD** (`sslcertshop.com`) | 1-year annual term | **$0** (SimplySign Cloud HSM) | **Non-commercial open-source software only** (subject displays `"Open Source Developer"`, requires public OSS repository URL + ID/utility bill; revoked if used commercially). |
+
+### Offline Hardware Token (Physical HSM) Options
+
+| Option | Provider & Hardware | 1-Year | 2-Year / 3-Year | Hardware / Shipping to India | Notes & Eligibility |
+| --- | --- | --- | --- | --- | --- |
+| **Cheapest Offline HSM Overall** (valid now) | **SSL.com IV Code Signing** (`ssl.com`) + **Bring Your Own YubiKey 5 FIPS** | **$129.00 USD** (cert only) | **2yr:** $232.20 ($116.10/yr)<br>**3yr:** $328.95 ($109.65/yr) | **$0** SSL.com attestation fee; buy **YubiKey 5 NFC/5C FIPS** once locally in India (~₹6,400–₹8,900 INR / ~$75–$105) | Verified individual worldwide (gov ID + phone). Avoids SSL.com's `+$379` pre-loaded YubiKey and international CA courier/customs. Requires RSA-3072 (YubiKey firmware 5.7.4+) or ECC P-384, attested via `ykman`. |
+| **All-in-One CA Token Set** (runner-up, valid now) | **Certum Standard Code Signing — Set** (`shop.certum.eu` EUR) | **€199.00** (Set)<br>**from €139.00** (Renewal code) | **Set:** €319 (2yr) / €439 (3yr)<br>**Code renewal:** €239 (2yr) / €319 (3yr) | **+€94.00 EUR** courier to India on initial Set (+ import customs duty); **€0** on future code-only renewals | Includes cryptoCertum card + USB reader (`certum.store` USD is pricier: `$219` + `$110` shipping). `my-ssl.com` and `sslcertshop.com` sell SimplySign Cloud only, not physical sets. |
+| **Cheaper Open-Source Offline HSM** (future, post-AGPLv3) | **Certum Open Source Code Signing — Set** (`shop.certum.eu` EUR) | **€69.00** (Set)<br>**€25.00** (Renewal code) | 1-year annual term | **+€94.00 EUR** courier to India on initial Set (+ import customs duty); **€0** on future `€25/yr` code renewals | **Non-commercial open-source software only** (`certum.store` USD: `$89` + `$110` shipping; `$29/yr` code renewal). Blocked until `LICENSE.md` adopts GNU AGPLv3. |
+
+### Operational Notes
+
+* **Open-source eligibility blocker:** Per `LICENSE.md`, Mission Vishwakarma is currently source-available pending formal approval for **GNU AGPLv3**, so it does **not** yet qualify for the Certum Open Source tier (cloud or physical). Until AGPLv3 is formally adopted, **My-SSL (SimplySign Cloud)** is cheapest overall and **SSL.com IV + local YubiKey 5 FIPS** is cheapest for offline hardware-token signing.
+* **Local DSC tokens:** Budget ₹350–₹550 Indian DSC USB tokens (ProxKey, mToken, ePass) are not accepted for BYO attestation by global Microsoft-trusted CAs (SSL.com requires YubiKey FIPS / enterprise HSM attestation; Certum requires its cryptoCertum card).
+* **Multi-year re-issuance:** CA/B Forum validity caps (~459 days) mean 2-year and 3-year plans are fulfilled via included certificate re-issuances over the subscription term.
+* **CI signing workflow:** Certum SimplySign authenticates through **SimplySign Desktop** + mobile TOTP 2FA, while an offline YubiKey / cryptoCertum card requires the token plugged into the signing machine (with its PIN). Neither runs unattended on ephemeral GitHub-hosted `windows-latest` runners; signing happens locally or on a self-hosted Windows runner.
+* **SmartScreen expectations:** Paid Standard/IV (and EV) certificates immediately replace *"Unknown publisher"* with your verified legal name, though new `.exe` hashes still build SmartScreen reputation across downloads (Microsoft removed automatic day-1 EV SmartScreen bypass). Shipping the MSIX build through the Microsoft Store remains the fastest way to remove SmartScreen prompts immediately.

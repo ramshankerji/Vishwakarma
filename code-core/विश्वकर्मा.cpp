@@ -306,8 +306,11 @@ static void SetActiveDataTreeBranch(DATASETTAB* targetTab, uint64_t memoryId) {
 
     std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
     ResolvedObject resolved = FindLogicalObject(*targetTab, memoryId);
-    if (resolved && resolved.objectType == VishwakarmaStorage::ObjectType::Scene3D) {
-        targetTab->activeScene3DMemoryId = memoryId;
+    if (resolved) {
+        targetTab->selectedLogicalObjectId = memoryId;
+        if (resolved.objectType == VishwakarmaStorage::ObjectType::Scene3D) {
+            targetTab->activeScene3DMemoryId = memoryId;
+        }
     }
 }
 
@@ -904,51 +907,268 @@ static void FlushGeneratedGeometryBatch(DATASETTAB* targetTab, GeneratedGeometry
     toCopyThreadCV.notify_one();
 }
 
-// Applies one committed property edit: validate against live values (authoritative gate), store the
-// field, bump dataVersion, regenerate geometry and push a MODIFY to the copy thread. The two mutexes
-// are taken strictly one after the other, never nested (matching AppendObjectToTab /
-// RegisterGeneratedGeometryElement). See propertiesPane.md §5.
-static void ModifyObjectProperty(DATASETTAB* myTab, uint64_t objectId, uint8_t fieldIndex, double value) {
-    if (!myTab || !myTab->storageObjectsMutex) return;
+// Collects the active view's live selection targets (2D if Page2D active, else 3D; falls back to
+// selectedLogicalObjectId when viewport selection is empty), along with deterministic FNV-1a
+// digests of the selection membership and object dataVersions for fast T2 dirty checks.
+static void CollectActivePropertyTargets(DATASETTAB& tab,
+    std::vector<PropertySelectionTarget>& outTargets,
+    uint64_t& outSelectionSignature, uint64_t& outDataVersionDigest, bool& outIs2DView) {
+    outTargets.clear();
+    outIs2DView = Cad2DIsActivePage2D(tab);
 
-    // The engineering thread is the sole writer of storageObjects3D, so the lookup needs no lock.
-    ResolvedObject resolved = FindGeometryObject3D(*myTab, objectId);
-    if (!resolved || !resolved.object || resolved.object->isDeleted) return;
-    META_DATA* object = resolved.object;
-    VishwakarmaStorage::ObjectType objectType = resolved.objectType;
+    constexpr uint64_t kFnvOffset = 0xCBF29CE484222325ULL;
+    constexpr uint64_t kFnvPrime  = 0x100000001B3ULL;
+    auto foldU64 = [](uint64_t h, uint64_t v) -> uint64_t {
+        return (h ^ v) * kFnvPrime;
+    };
 
-    const PropertyTypeDescriptor* table = FindPropertyTable(objectType);
-    if (!table || fieldIndex >= table->fieldCount) return;
+    uint64_t selSig = foldU64(kFnvOffset, outIs2DView ? 2ULL : 3ULL);
+    uint64_t verDig = kFnvOffset;
 
-    // Re-run the MVP validator against live values. The UI pre-validated, so this only fires on
-    // races or bugs; on rejection we simply drop the commit.
-    // Both the validation snapshot and the incoming value are in the same space the pane showed -
-    // WORLD for point components. Every rule is placement-invariant, so the verdict is unchanged.
-    double values[16] = {};
-    const uint8_t count = table->fieldCount;
-    ReadPropertyValuesForDisplay(*table, object, values);
-    if (!ValidatePropertyEdit(*table, values, count, fieldIndex, value)) return;
-
-    TransactionBegin(*myTab, Commands::INVALID, TransactionKind::UserEdit);
-    RecordObjectChange(*myTab, object->memoryID, TransactionOpType::Update, objectType);
-    {
-        // Hold storageObjectsMutex only for the store, so the render thread (which takes it every
-        // frame) is not stalled by geometry generation.
-        std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
-        ApplyPropertyValueFromDisplay(*table, object, fieldIndex, value);
-        object->dataVersion++;
+    std::vector<uint64_t> ids;
+    if (outIs2DView && tab.cad2d) {
+        std::lock_guard<std::mutex> lock(tab.cad2d->selection2DMutex);
+        ids.assign(tab.cad2d->selectedObjectIds.begin(), tab.cad2d->selectedObjectIds.end());
+        std::sort(ids.begin(), ids.end()); // Stable ordering regardless of unordered_set bucket layout.
+    } else {
+        std::lock_guard<std::mutex> lock(tab.selection.selectedMutex);
+        ids = tab.selection.selectedObjectIds;
     }
-    TransactionCommit(*myTab);
 
-    GeometryData geo; // Regenerate with no lock held.
-    if (!GeometryForObject(objectType, object, geo)) return;
-
-    {
-        std::lock_guard<std::mutex> lock(toCopyThreadMutex);
-        commandToCopyThreadQueue.push({ CommandToCopyThreadType::MODIFY, std::move(geo), object->memoryID,
-            myTab->tabID, object->memoryIDContainer });
+    if (!ids.empty()) {
+        // Active geometry selection takes precedence; clear stale logical fallback.
+        tab.selectedLogicalObjectId = 0;
+        outTargets.reserve(ids.size());
+        for (uint64_t id : ids) {
+            ResolvedObject res = outIs2DView
+                ? FindGeometryObject2D(tab, id)
+                : FindGeometryObject3D(tab, id);
+            if (!res || !res.object || res.object->isDeleted) continue;
+            outTargets.push_back({ res.objectType, res.object });
+            selSig = foldU64(selSig, id);
+            verDig = foldU64(verDig, res.object->dataVersion);
+        }
+    } else if (tab.selectedLogicalObjectId != 0) {
+        ResolvedObject res = FindLogicalObject(tab, tab.selectedLogicalObjectId);
+        if (res && res.object && !res.object->isDeleted) {
+            outTargets.push_back({ res.objectType, res.object });
+            selSig = foldU64(selSig, res.object->memoryID);
+            verDig = foldU64(verDig, res.object->dataVersion);
+        } else {
+            tab.selectedLogicalObjectId = 0;
+        }
     }
-    toCopyThreadCV.notify_one();
+
+    selSig = foldU64(selSig, static_cast<uint64_t>(outTargets.size()));
+    outSelectionSignature = selSig;
+    outDataVersionDigest = verDig;
+}
+
+// Processes queued T2/U2 property edit commits and live draft validation requests on the
+// engineering thread. Handles 3D, 2D, and Logical objects uniformly with partial-apply on batch
+// edits (valid targets apply in one Undo transaction, invalid targets are skipped).
+static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
+    if (!myTab || !myTab->propertyPane || !myTab->storageObjectsMutex) return;
+
+    std::deque<PropertyEditCommand> cmds;
+    DrainPropertyEditCommands(*myTab->propertyPane, cmds);
+    if (cmds.empty()) return;
+
+    std::vector<PropertySelectionTarget> allTargets;
+    uint64_t selSig = 0, verDig = 0;
+    bool is2DView = false;
+    CollectActivePropertyTargets(*myTab, allTargets, selSig, verDig, is2DView);
+
+    // Filter targets for one command (respecting scopeObjectType and single-object guard).
+    auto gatherCommandTargets = [&](const PropertyEditCommand& cmd,
+        std::vector<ResolvedObject>& outFiltered) {
+        outFiltered.clear();
+        if (cmd.expectedSingleObjectId != 0) {
+            ResolvedObject res = ResolveObject(*myTab, cmd.expectedSingleObjectId);
+            if (res && res.object && !res.object->isDeleted) {
+                if (cmd.scopeObjectType == VishwakarmaStorage::ObjectType::Unknown ||
+                    res.objectType == cmd.scopeObjectType) {
+                    outFiltered.push_back(res);
+                }
+            }
+            return;
+        }
+        outFiltered.reserve(allTargets.size());
+        for (const PropertySelectionTarget& t : allTargets) {
+            if (!t.object || t.object->isDeleted) continue;
+            if (cmd.scopeObjectType != VishwakarmaStorage::ObjectType::Unknown &&
+                t.objectType != cmd.scopeObjectType) {
+                continue;
+            }
+            outFiltered.push_back({ t.objectType, const_cast<META_DATA*>(t.object) });
+        }
+    };
+
+    auto validateTarget = [&](const ResolvedObject& target, const PropertyEditCommand& cmd,
+        const PropertyTypeDescriptor*& outTable, uint8_t& outFieldIndex) -> bool {
+        outTable = FindPropertyTable(target.objectType);
+        if (!outTable) return false;
+        outFieldIndex = FindFieldIndexByPropertyID(*outTable, cmd.propertyID);
+        if (outFieldIndex == kInvalidPropertyFieldIndex) return false;
+        const PropertyFieldDescriptor& fd = outTable->fields[outFieldIndex];
+        if (!fd.IsWritable()) return false;
+        if (cmd.isStringValue) {
+            return ValidatePropertyStringEdit(*outTable, outFieldIndex, cmd.stringValue);
+        }
+        double vals[kMaxPropertyFieldsPerType] = {};
+        if (outTable->pointGroupCount > 0) {
+            ReadPropertyValuesForDisplay(*outTable, target.object, vals);
+        } else {
+            ReadPropertyValuesRaw(*outTable, target.object, vals);
+        }
+        return ValidatePropertyEdit(*outTable, vals, outTable->fieldCount, outFieldIndex, cmd.numericValue);
+    };
+
+    std::vector<ResolvedObject> filtered;
+    for (const PropertyEditCommand& cmd : cmds) {
+        gatherCommandTargets(cmd, filtered);
+
+        if (cmd.isDraft) {
+            uint16_t validCount = 0;
+            const uint16_t totalCount = static_cast<uint16_t>(
+                (std::min)(filtered.size(), static_cast<size_t>(16383u)));
+            for (const ResolvedObject& target : filtered) {
+                const PropertyTypeDescriptor* tbl = nullptr;
+                uint8_t idx = kInvalidPropertyFieldIndex;
+                if (validateTarget(target, cmd, tbl, idx)) ++validCount;
+            }
+            PropertyDraftVerdict verdict;
+            verdict.seq = cmd.draftSeq;
+            verdict.validCount = validCount;
+            verdict.totalCount = totalCount;
+            if (totalCount == 0 || validCount == 0) {
+                verdict.status = PropertyDraftStatus::AllInvalid;
+            } else if (validCount < totalCount) {
+                verdict.status = PropertyDraftStatus::PartialValid;
+            } else {
+                verdict.status = PropertyDraftStatus::AllValid;
+            }
+            myTab->propertyPane->draftVerdictPacked.store(
+                PackPropertyDraftVerdict(verdict), std::memory_order_release);
+            continue;
+        }
+
+        // Commit path (partial apply: apply to every valid target in ONE Undo transaction).
+        struct ValidTarget {
+            ResolvedObject resolved;
+            const PropertyTypeDescriptor* table;
+            uint8_t fieldIndex;
+        };
+        std::vector<ValidTarget> validTargets;
+        validTargets.reserve(filtered.size());
+        for (const ResolvedObject& target : filtered) {
+            const PropertyTypeDescriptor* tbl = nullptr;
+            uint8_t idx = kInvalidPropertyFieldIndex;
+            if (validateTarget(target, cmd, tbl, idx)) {
+                validTargets.push_back({ target, tbl, idx });
+            }
+        }
+        if (validTargets.empty()) continue;
+
+        std::vector<CommandToCopyThread2D> gpu2DCmds;
+        std::vector<uint64_t> dirtyText2DContainers;
+        std::vector<ResolvedObject> dirty3DTargets;
+
+        TransactionBegin(*myTab, Commands::INVALID, TransactionKind::UserEdit);
+        for (const ValidTarget& vt : validTargets) {
+            RecordObjectChange(*myTab, vt.resolved.object->memoryID,
+                TransactionOpType::Update, vt.resolved.objectType);
+        }
+        {
+            std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
+            for (const ValidTarget& vt : validTargets) {
+                if (cmd.isStringValue) {
+                    vt.table->fields[vt.fieldIndex].setString(vt.resolved.object, cmd.stringValue);
+                } else {
+                    ApplyPropertyValueFromDisplay(*vt.table, vt.resolved.object,
+                        vt.fieldIndex, cmd.numericValue);
+                }
+                vt.resolved.object->dataVersion++;
+
+                if (VishwakarmaStorage::IsGeometry3DObjectType(vt.resolved.objectType)) {
+                    dirty3DTargets.push_back(vt.resolved);
+                } else if (VishwakarmaStorage::IsGeometry2DObjectType(vt.resolved.objectType)) {
+                    if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Text2D) {
+                        const uint64_t cid = vt.resolved.object->memoryIDContainer;
+                        if (cid != 0 && std::find(dirtyText2DContainers.begin(),
+                            dirtyText2DContainers.end(), cid) == dirtyText2DContainers.end()) {
+                            dirtyText2DContainers.push_back(cid);
+                        }
+                    } else {
+                        CommandToCopyThread2D gpuCmd{};
+                        if (Cad2DBuildGpuCommandForObject(myTab->tabID, vt.resolved.objectType,
+                            vt.resolved.object, true, gpuCmd)) {
+                            gpu2DCmds.push_back(std::move(gpuCmd));
+                        }
+                    }
+                } else if (VishwakarmaStorage::IsLogicalObjectType(vt.resolved.objectType) &&
+                    cmd.propertyID == PropertyID::Name) {
+                    const int slot = FindPublishedSubTabSlot(*myTab, vt.resolved.object->memoryID);
+                    if (slot >= 0) {
+                        myTab->subTabs[slot].title = LogicalObjectNameForInternalSubTab(
+                            vt.resolved.objectType, vt.resolved.object);
+                    }
+                }
+            }
+        }
+        TransactionCommit(*myTab);
+
+        // Emit GPU updates outside storageObjectsMutex (never nest storageObjectsMutex + toCopyThreadMutex).
+        if (!dirty3DTargets.empty()) {
+            std::vector<CommandToCopyThread> gpu3DCmds;
+            gpu3DCmds.reserve(dirty3DTargets.size());
+            for (const ResolvedObject& t3d : dirty3DTargets) {
+                GeometryData geo;
+                if (GeometryForObject(t3d.objectType, t3d.object, geo)) {
+                    gpu3DCmds.push_back({ CommandToCopyThreadType::MODIFY, std::move(geo),
+                        t3d.object->memoryID, myTab->tabID, t3d.object->memoryIDContainer });
+                }
+            }
+            if (!gpu3DCmds.empty()) {
+                {
+                    std::lock_guard<std::mutex> lock(toCopyThreadMutex);
+                    for (auto& c : gpu3DCmds) commandToCopyThreadQueue.push(std::move(c));
+                }
+                toCopyThreadCV.notify_one();
+            }
+        }
+        if (!gpu2DCmds.empty()) EnqueueCad2DGpuCommandBatch(gpu2DCmds);
+        for (uint64_t cid : dirtyText2DContainers) {
+            Cad2DRebuildContainerTextForGpu(*myTab, cid);
+        }
+    }
+}
+
+// Publishes a fresh T2 PropertyPaneSnapshot whenever selection, active view mode, or selected
+// objects' dataVersions change. Render threads read only the published snapshot (no storage locks).
+static void RefreshPropertyPaneSnapshotIfNeeded(DATASETTAB* myTab) {
+    if (!myTab || !myTab->propertyPane) return;
+    PropertyPaneSnapshotChannel& ch = *myTab->propertyPane;
+
+    std::vector<PropertySelectionTarget> targets;
+    uint64_t selSig = 0, verDig = 0;
+    bool is2DView = false;
+    CollectActivePropertyTargets(*myTab, targets, selSig, verDig, is2DView);
+
+    if (ch.hasPublishedOnce &&
+        ch.lastSelectionSignature == selSig &&
+        ch.lastDataVersionDigest == verDig &&
+        ch.lastWas2DView == is2DView) {
+        return; // Nothing changed — zero work, zero swap lock.
+    }
+
+    PropertyPaneSnapshot snap;
+    BuildPropertyPaneSnapshot(targets, selSig, is2DView, snap);
+    PublishPropertyPaneSnapshot(ch, std::move(snap));
+    ch.lastSelectionSignature = selSig;
+    ch.lastDataVersionDigest = verDig;
+    ch.lastWas2DView = is2DView;
+    ch.hasPublishedOnce = true;
 }
 
 static XMFLOAT3 AddPoint(const XMFLOAT3& a, const XMFLOAT3& b) {
@@ -3121,9 +3341,6 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                 ImportStdFileIntoTab(myTab, nextWorkTODO.objectId);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::IMPORT_DXF_FILE) {
                 ImportDxfFileIntoTab(myTab, nextWorkTODO.objectId);
-            } else if (nextWorkTODO.actionType == ACTION_TYPE::MODIFY_OBJECT_PROPERTY) {
-                ModifyObjectProperty(myTab, nextWorkTODO.objectId, static_cast<uint8_t>(nextWorkTODO.x),
-                    std::bit_cast<double>(nextWorkTODO.auxValue));
             } else if (nextWorkTODO.actionType == ACTION_TYPE::ZOOM_MAX_EXTENTS ||
                        nextWorkTODO.actionType == ACTION_TYPE::ZOOM_FOCUS_SELECTED) {
                 const bool selectedOnly = nextWorkTODO.actionType == ACTION_TYPE::ZOOM_FOCUS_SELECTED;
@@ -3171,6 +3388,8 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             }
         }
 
+        ProcessPropertyEditCommands(myTab);
+        RefreshPropertyPaneSnapshotIfNeeded(myTab);
         CleanupReleasedSubTabs(myTab); // Delayed sub-tab slot release once GPU fences passed.
 
         std::this_thread::sleep_for(std::chrono::milliseconds(10));// Sleep to yield CPU

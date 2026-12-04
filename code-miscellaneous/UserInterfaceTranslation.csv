@@ -369,6 +369,45 @@ WordID,ShortWordName,English,Comments
 1443,PropStartY,Start Y,Properties pane field label. ARC2D sweep start point, page coordinates.
 1444,PropEndX,End X,Properties pane field label. ARC2D sweep end point, page coordinates.
 1445,PropEndY,End Y,Properties pane field label. ARC2D sweep end point, page coordinates.
+1446,PropLineWeight,Line Weight,Properties pane field label. 2D stroke thickness.
+1447,PropLineWeightMode,Weight Mode,Properties pane field label. 2D stroke thickness unit mode.
+1448,PropColor,Color,Properties pane field label. Hex RGB color.
+1449,PropSegmentCount,Sides,Properties pane field label. POLYGON2D side count (3-16).
+1450,PropBendRadius,Bend Radius,Properties pane field label. ELBOW bend radius.
+1451,PropSweepAngle,Sweep Angle (deg),Properties pane field label. ELBOW sweep angle in degrees.
+1452,PropMainOutsideDiameter,Main OD,Properties pane field label. TEE main run outside diameter.
+1453,PropMainInsideDiameter,Main ID,Properties pane field label. TEE main run inside diameter.
+1454,PropBranchAngle,Branch Angle (deg),Properties pane field label. TEE branch angle (45-135 deg).
+1455,PropBranchLength,Branch Length,Properties pane field label. TEE branch length from centerline.
+1456,PropBranchOutsideDiameter,Branch OD,Properties pane field label. TEE branch outside diameter.
+1457,PropBranchInsideDiameter,Branch ID,Properties pane field label. TEE branch inside diameter.
+1458,PropFlangeOuterDiameter,Flange OD,Properties pane field label. FLANGE outer diameter.
+1459,PropBoreDiameter,Bore Diameter,Properties pane field label. FLANGE bore diameter.
+1460,PropRaisedFaceDiameter,RF Diameter,Properties pane field label. FLANGE raised face diameter.
+1461,PropRaisedFaceProjection,RF Projection,Properties pane field label. FLANGE raised face projection.
+1462,PropProfileId,Profile ID,Properties pane field label. LINE_MEMBER steel catalog profile id.
+1463,PropTextContent,Text,Properties pane field label. TEXT2D string content.
+1464,PropTextHeight,Text Height,Properties pane field label. TEXT2D character height.
+1465,PropTextJustification,Justification,Properties pane field label. TEXT2D alignment justification.
+1466,PropName,Name,Properties pane field label. Logical container or object name.
+1467,PropShortCode,Short Code,Properties pane field label. FOLDER short code.
+1468,PropWidthMM,Width (mm),Properties pane field label. PAGE2D sheet width in millimeters.
+1469,PropHeightMM,Height (mm),Properties pane field label. PAGE2D sheet height in millimeters.
+1470,PropCommonSection,Common,Properties pane section header for shared multi-selection properties.
+1471,PropVaries,<varies>,Properties pane placeholder when selected objects have differing values.
+1472,PropUnset,<unset>,Properties pane placeholder when an optional property is not set.
+1473,PropWeightModeModel,Model,LineWeightMode enum option: Model Computer Units.
+1474,PropWeightModePixel,Pixel,LineWeightMode enum option: Screen Pixels.
+1475,PropWeightModePaperMM,Paper mm,LineWeightMode enum option: Paper millimeters.
+1476,PropJustTopLeft,Top Left,Text2D justification enum option.
+1477,PropJustTopMiddle,Top Mid,Text2D justification enum option.
+1478,PropJustTopRight,Top Right,Text2D justification enum option.
+1479,PropJustMiddleLeft,Mid Left,Text2D justification enum option.
+1480,PropJustCenter,Center,Text2D justification enum option.
+1481,PropJustMiddleRight,Mid Right,Text2D justification enum option.
+1482,PropJustBottomLeft,Bot Left,Text2D justification enum option.
+1483,PropJustBottomCenter,Bot Mid,Text2D justification enum option.
+1484,PropJustBottomRight,Bot Right,Text2D justification enum option.
 1842915037,EDIT_UNDO,Undo,Undo last change (Ctrl+Z).
 2719384605,EDIT_REDO,Redo,Redo undone change (Ctrl+Y).
 3648192053,EDIT_DELETE,Delete,Delete selected objects (Delete).

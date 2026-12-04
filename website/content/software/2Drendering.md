@@ -286,9 +286,11 @@ command list is opened at all, at 0.075 ms.
 **What is still O(N), deliberately.** The hit test itself scans `storageObjects2D` for the active
 container. That is a spatial-index problem rather than a paging one and was out of scope by decision,
 along with the equivalent scans behind snapping candidates and zoom-to-extents. The properties pane
-is no longer among them: `Cad2DReadPaneSelection` runs once per frame per monitor and resolves the
-selected id via `FindGeometryObject2D` (`O(log N)` binary search on `storageObjects2D` with zero
-extra index memory).
+is no longer among them: under v2 T2 snapshot publishing (`propertiesPane.md`), the engineering
+thread resolves selected 2D ids via `FindGeometryObject2D` (`O(log N)` binary search on
+`storageObjects2D` with zero extra index memory) and publishes a double-buffered
+`PropertyPaneSnapshot` whenever selection or `dataVersion` changes; the render thread never touches
+`storageObjects2D` or `storageObjectsMutex` (`Cad2DReadPaneSelection` is retired).
 
 **Not implemented, and no longer obviously wanted:** the `R32_UINT` ID target and the pick compute
 shader this section proposed. The case that would still earn them is hover-highlight at interactive
@@ -458,8 +460,9 @@ from `RenderPage2D-DirectX12` with zero mutexes in the 2D copy and render pipeli
 `MemoryManagerCPU.h`). The nine Page2D record types originally did neither: they were plain structs
 living by value in `std::vector` members of `TabCad2DStorage`.
 
-That split cost twice. The Properties Pane had to widen its whole accessor contract to `void*`
-because the two worlds had no common base (`propertiesPane.md`, amendment), and `snapping.md` §14
+That split cost twice. The Properties Pane originally had to widen its whole accessor contract to
+`void*` because the two worlds had no common base (`propertiesPane.md`, retired 2026-12-04 once all
+nine 2D types derived `META_DATA`), and `snapping.md` §14
 was about to plan a second candidate gatherer for the same reason — there was no one type to
 dispatch on.
 

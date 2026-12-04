@@ -65,29 +65,30 @@ using VishwakarmaStorage::ObjectType;
 // LINE_MEMBER: P1 X/Y/Z, P2 X/Y/Z (meters), Parameter 1/2 (parametric section dims,
 // millimeters; 0 = the catalog row's defaults, so zero stays editable-legal).
 const PropertyFieldDescriptor kLineMemberFields[] = {
-    { UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.x; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.x = static_cast<float>(v); }, PropertyFieldKind::Real, 0, false },
-    { UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.y; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.y = static_cast<float>(v); }, PropertyFieldKind::Real, 1, false },
-    { UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.z; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.z = static_cast<float>(v); }, PropertyFieldKind::Real, 2, false },
-    { UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.x; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.x = static_cast<float>(v); }, PropertyFieldKind::Real, 3, false },
-    { UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.y; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.y = static_cast<float>(v); }, PropertyFieldKind::Real, 4, false },
-    { UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.z; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.z = static_cast<float>(v); }, PropertyFieldKind::Real, 5, false },
-    { UITextID::PropParameter1, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->userParameter1; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->userParameter1 = static_cast<float>(v); }, PropertyFieldKind::Real, 6, false },
-    { UITextID::PropParameter2, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->userParameter2; },
-        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->userParameter2 = static_cast<float>(v); }, PropertyFieldKind::Real, 7, false },
+    { PropertyID::Point1X, UITextID::PropPoint1X, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.x; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.y; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point1Z, UITextID::PropPoint1Z, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point1.z; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point1.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2X, UITextID::PropPoint2X, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.x; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.x = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.y; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.y = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Point2Z, UITextID::PropPoint2Z, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->point2.z; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->point2.z = static_cast<float>(v); }, PropertyFieldKind::Float, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::SectionParameter1, UITextID::PropParameter1, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->userParameter1; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->userParameter1 = static_cast<float>(v); }, PropertyFieldKind::Float, 0.0, kNoMaxLimit },
+    { PropertyID::SectionParameter2, UITextID::PropParameter2, [](const META_DATA* o) -> double { return static_cast<const LINE_MEMBER*>(o)->userParameter2; },
+        [](META_DATA* o, double v) { static_cast<LINE_MEMBER*>(o)->userParameter2 = static_cast<float>(v); }, PropertyFieldKind::Float, 0.0, kNoMaxLimit },
+    { PropertyID::ProfileId, UITextID::PropProfileId, [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const LINE_MEMBER*>(o)->profileId); },
+        nullptr, PropertyFieldKind::Uint, 0.0, kNoMaxLimit },
 };
 
 bool CrossLineMember(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
-    double f[8];
-    for (uint8_t i = 0; i < count; ++i) f[i] = values[i];
-    if (editIndex < count) f[editIndex] = newValue;
-    if (f[6] < 0.0 || f[7] < 0.0) return false;
+    double f[kMaxPropertyFieldsPerType];
+    for (uint8_t i = 0; i < count && i < kMaxPropertyFieldsPerType; ++i) f[i] = values[i];
+    if (editIndex < count && editIndex < kMaxPropertyFieldsPerType) f[editIndex] = newValue;
     return !(f[0] == f[3] && f[1] == f[4] && f[2] == f[5]);
 }
 
