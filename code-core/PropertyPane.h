@@ -15,10 +15,11 @@
 #include "CommonNamedNumbers.h"                // VishwakarmaStorage::ObjectType
 #include "UserInterfaceTranslationCompiled.h" // UITextID
 
-struct META_DATA; // 3D objects. Concrete down-casts live in PropertyPane.cpp.
+struct META_DATA; // Base of all 3D, 2D, and Logical arena objects. Concrete down-casts live in PropertyPane.cpp.
 
-/* Accessors take `void*`, not `META_DATA*`, as a uniform descriptor interface across both 3D and
-2D arena-allocated META_DATA subclasses. Each accessor casts to the concrete type its table names.
+/* Accessors take `const META_DATA*` / `META_DATA*`, now that all 3D, 2D (`Cad2D*RecordCPU`), and
+Logical objects share `META_DATA` as a common base. Each accessor casts to the concrete type its
+table names.
 
 They traffic in `double`, not `float`, because Page2D ComputerUnits are millimetres: a drawing
 1.2 km across is 1.2e6 mm, where float32 spacing is 0.125 mm. Displaying a snapped coordinate
@@ -28,12 +29,12 @@ that IS the stored width there. */
 enum class PropertyFieldKind : uint8_t { Real /*, Int, Text, Derived... future*/ };
 
 struct PropertyFieldDescriptor {
-    UITextID  labelStringID;         // e.g. UITextID::PropRadius, UITextID::PropCenterX
-    double (*get)(const void*);      // typed accessor; reads the raw stored field
-    void   (*set)(void*, double);    // engineering thread only. nullptr = READ-ONLY field.
-    PropertyFieldKind kind;          // MVP: Real only
-    uint8_t   fieldIndex;            // Stable per-type index, used in the edit protocol.
-    bool      mustBePositive;        // MVP validation hint (radii, diameters).
+    UITextID  labelStringID;              // e.g. UITextID::PropRadius, UITextID::PropCenterX
+    double (*get)(const META_DATA*);      // typed accessor; reads the raw stored field
+    void   (*set)(META_DATA*, double);    // engineering thread only. nullptr = READ-ONLY field.
+    PropertyFieldKind kind;               // MVP: Real only
+    uint8_t   fieldIndex;                 // Stable per-type index, used in the edit protocol.
+    bool      mustBePositive;             // MVP validation hint (radii, diameters).
 };
 
 // No 3D type needs more than two point triples today (an axis has two ends). Fixed slots rather
@@ -63,11 +64,7 @@ struct PropertyTypeDescriptor {
     uint8_t pointGroupCount;
 };
 
-extern const PropertyTypeDescriptor kPropertyTables[]; // Sphere, Cylinder, Cone, Torus, Ellipsoid,
-                                                       // Pipe, FrustumOfCone ... then the 2D ones.
-extern const size_t kPropertyTableCount;
-
-// Returns the table for a type, or nullptr for vertex-list types (Type + ID only in the MVP).
+// Returns the table for a type, or nullptr for vertex-list / variable-arity types (Type + ID only).
 const PropertyTypeDescriptor* FindPropertyTable(VishwakarmaStorage::ObjectType objectType);
 
 // MVP commit-time validator: reject NaN/Inf, reject <= 0 for mustBePositive fields, and run the
@@ -101,4 +98,4 @@ what a Page2D record wants - a 2D record has no placement to undo, because a hit
 selects the WHOLE instance (Cad2DHandleSelectionClick), so the single-object path only ever sees a
 plain page object whose stored coordinates are already page coordinates. It is also the first half
 of ReadPropertyValuesForDisplay, which then converts the 3D point groups. */
-void ReadPropertyValuesRaw(const PropertyTypeDescriptor& table, const void* object, double* out);
+void ReadPropertyValuesRaw(const PropertyTypeDescriptor& table, const META_DATA* object, double* out);

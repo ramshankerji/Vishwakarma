@@ -51,21 +51,26 @@ Right-side properties pane, designed and implemented 2026-07-05. Architecture do
   DirectXMath in डेटा.h) *before* that define. A new TU must `#include "डेटा.h"` first — a bare
   `#include <cmath>` does NOT fix it on MSVC.
 
-**THE `void*` REASON EXPIRED ON 2026-08-26** and nobody has revisited the contract: all nine
-`Cad2D*RecordCPU` types now derive `META_DATA`, so the two worlds DO have a common base and the
-accessors could narrow to `const META_DATA*`. Not urgent, and not free either - the records are
-still the storage, so a narrowing buys type safety rather than any new capability. Flagged so the
-`void*` is not treated as a permanent constraint. See [[object-model-unification]]. The original
-reasoning follows.
+**`void*` RETIRED (2026-12-04):** Accessors now take `const META_DATA*` / `META_DATA*` across both
+3D and 2D (all nine `Cad2D*RecordCPU` types derive `META_DATA`). They still traffic in `double`
+because Page2D ComputerUnits are millimetres (0.005 mm grid precision requires double).
 
-**The pane serves BOTH worlds since 2026-08-22, and the descriptor contract changed to allow it.**
-Accessors are now `double (*get)(const void*)` / `void (*set)(void*, double)` - `void*` because 2D
-objects had NO `META_DATA` representation at the time (there is no `LINE2D` struct; the
-`Cad2D*RecordCPU` record IS the storage), and `double` because Page2D ComputerUnits are millimetres.
-That second half is load-bearing, not tidiness: measured at a 0.005 mm ambient grid step the pane
-shows `-5075.295` where float32 would render `-5075.294921875`, and an edit would commit that
-perturbation back. The commit transport was ALWAYS a double (`p3 = double value bits`); only the
-descriptor and display layers were narrow. `PropertyFieldKind::Float32` was renamed `Real`.
+**v2 Architecture LOCKED (2026-12-04, see `website/content/software/propertiesPane.md`):**
+- **P2 Global Semantic `PropertyID` (`uint32_t`)**: zero per-instance RAM cost (lives in static
+  descriptor tables only); RAM-only/derived = `0`; P1 (local proto tags) & P3 (global proto tags)
+  rejected.
+- **U2 Multi-Selection**: Common section on top + collapsible Per-Type sections below; `<varies>`
+  for mixed values; partial-apply on batch edits (valid applied in one Undo txn, invalid skipped;
+  future Yellow = partial/warning, Red = failing).
+- **D1 Compile-Time Tables + Placement C (LOCKED 2026-12-04)**: plain structs + function pointers
+  (no template jungle); both Protobuf `encode()`/`decode()` codecs AND D1 property tables live in
+  per-domain `.cpp` files (`डेटा-सामान्य-3D.cpp`, `डेटा-सामान्य-2D.cpp`, `डेटा-पाइप.cpp`,
+  `डेटा-संरचना.cpp`, …), keeping data `.h` headers lean and `DataStorageCodec.cpp` /
+  `PropertyPane.cpp` thin central registries.
+- **T2 Snapshot Publishing + Offline Validation**: engineering thread builds & publishes
+  `PropertyPaneSnapshot`; render thread never takes `storageObjectsMutex` for the Properties Pane
+  (T1 discarded). Authoritative validation stays off the render thread (engineering thread today,
+  extensible to an offline worker thread without blocking UI responsiveness).
 
 Things that will bite when extending this:
 - **Which selection set is authoritative follows the VIEW.** 3D = `tab.selection.selectedObjectIds`

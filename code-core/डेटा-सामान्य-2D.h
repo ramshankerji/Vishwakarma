@@ -163,6 +163,9 @@ struct Cad2DLineRecordCPU : META_DATA {
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 static_assert(sizeof(Cad2DLineRecordCPU) == 112,
     "Cad2DLineRecordCPU grew - see 2Drendering.md, Measured sizes.");
@@ -182,6 +185,8 @@ struct Cad2DPolylineRecordCPU : META_DATA {
     void setPoints(const std::vector<Cad2DPoint2D>& src) {
         points.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()));
     }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 struct Cad2DPolygonRecordCPU : META_DATA {
@@ -196,6 +201,9 @@ struct Cad2DPolygonRecordCPU : META_DATA {
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 struct Cad2DCircleRecordCPU : META_DATA {
@@ -208,6 +216,9 @@ struct Cad2DCircleRecordCPU : META_DATA {
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 struct Cad2DEllipseRecordCPU : META_DATA {
@@ -222,6 +233,9 @@ struct Cad2DEllipseRecordCPU : META_DATA {
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 struct Cad2DArcRecordCPU : META_DATA {
@@ -242,6 +256,9 @@ struct Cad2DArcRecordCPU : META_DATA {
     float lineWeight = 0.25f;
     Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
     uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 struct Cad2DTextRecordCPU : META_DATA {
@@ -262,6 +279,8 @@ struct Cad2DTextRecordCPU : META_DATA {
     void setText(std::string_view sv) {
         text.assign(cpu.MemoryGroupOf(this), memoryID, sv);
     }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 // Non-parametric asset definition. Virtual container object: never rendered or hit-tested itself.
@@ -279,6 +298,9 @@ struct Cad2DAssetDefinitionRecordCPU : META_DATA {
     double baseX = 0.0; // Insert base point: middle of the bounding box of the source objects.
     double baseY = 0.0; // Master geometry keeps source page coordinates; each insert places
                         // members at insert + R(rotation) * S(scale) * (master - base).
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
 };
 
 // One placed instance of an asset on a Page2D. Virtual container object: never rendered itself;
@@ -300,6 +322,10 @@ struct Cad2DAssetInsertRecordCPU : META_DATA {
     double scaleX = 1.0;
     double scaleY = 1.0;
     double rotationDegrees = 0.0; // Counter-clockwise.
+
+    bool encode(uint64_t definitionId, std::vector<uint8_t>& payload,
+        std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload, uint64_t& outDefinitionId);
 };
 
 // Arena decommit never invokes C++ destructors (notifyTabClosed decommits whole 4 MB chunks).
