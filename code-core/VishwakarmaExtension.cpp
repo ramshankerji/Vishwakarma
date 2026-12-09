@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // VishwakarmaExtension.exe - the out-of-process CPython worker that runs extensions
 // (importers / exporters / plugins). Design: website/content/software/extensions.md

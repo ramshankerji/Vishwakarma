@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
 // The Application Tab (website/content/software/tabs.md): allTabs[0]. It carries no engineering
@@ -9,7 +10,7 @@
 
 struct DATASETTAB;
 struct UIDrawContext;   // UserInterface.h
-struct UIInput;         // UserInterface.h - the Stats view scrolls, so it needs wheel/mouse state.
+struct UIInput;         // UserInterface.h - the Stats and License views scroll, so they need wheel/mouse state.
 struct DX12ResourcesUI; // Platform GPU resources; full definition in UserInterface-<Platform>.h.
 
 namespace ApplicationTab {
@@ -18,7 +19,7 @@ constexpr uint64_t kApplicationTabId = 0;
 
 inline bool IsApplicationTab(uint64_t tabID) { return tabID == kApplicationTabId; }
 
-// The 8 fixed views of the Application Tab, in sub-tab band order. The enumerator value is also
+// The 9 fixed views of the Application Tab, in sub-tab band order. The enumerator value is also
 // the low byte of the view's synthetic container id below, so slot k-1 holds view kind k.
 enum class AppViewKind : uint8_t {
     Launcher = 1,
@@ -28,9 +29,10 @@ enum class AppViewKind : uint8_t {
     PeerChat,
     Documentation,
     CommonGeometry,
-    Stats
+    Stats,
+    License
 };
-constexpr uint8_t kAppViewCount = 8;
+constexpr uint8_t kAppViewCount = 9;
 
 // Real container memory ids come from GetNewTempID(), which counts up from 1 - so low constants
 // would collide and the views take the top of the range instead. Never persisted: the storage

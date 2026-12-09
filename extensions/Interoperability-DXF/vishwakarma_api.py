@@ -1,4 +1,6 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Note: This file may also be licensed under the MIT License on a case-by-case basis to commercial software vendors.
 """vishwakarma_api v1 — stable Python API for Vishwakarma extensions.
 
 Extensions talk to the host only through this module. It encapsulates the

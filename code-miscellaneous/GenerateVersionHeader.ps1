@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Writes VersionGenerated.h (VS_VERSION_INFO macros) into -OutDir so that Vishwakarma.rc and
 # VishwakarmaSetup.rc can embed the version number, git commit hash and build date into the exe's
 # Windows version resource (Right-click -> Properties -> Details). Called from each project's

@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /* GPU picking pixel shader. Writes the object's pick id into RT0 (R32_UINT) and the NDC depth
 into RT1 (R32_FLOAT). The bound depth-stencil ensures the nearest surface wins per pixel, so RT0

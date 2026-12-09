@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Scene3D sky background. Replaces the old 48 banded ClearRenderTargetView calls with one quad:
 // no vertex buffer, the four corners come from SV_VertexID as a triangle strip. The quad spans

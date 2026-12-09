@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Protobuf encode()/decode() members and Properties Pane descriptor tables for the Page2D object
 // model declared in डेटा-सामान्य-2D.h (Placement C: per-domain .cpp). Split out of

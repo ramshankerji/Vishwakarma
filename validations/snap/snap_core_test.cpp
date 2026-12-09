@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Verifies the snapping.md section 5 resolution rule and the section 10 ambient ladder.
 #include "Snap.h"
 #include <cstdio>

@@ -1,13 +1,19 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ApplicationTab.h"
 #include "विश्वकर्मा.h"
 #include "UserInterface.h"
 #include "colors.h"
+#include "resource.h"
 
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _DEBUG
@@ -37,6 +43,7 @@ constexpr AppViewDescriptor kAppViews[kAppViewCount] = {
     { "Docs",      "Documentation",   "A local copy of the online documentation will be read here." },
     { "Geometry",  "Common Geometry", "The instanced master geometry will be catalogued here." },
     { "Stats",     "Stats",           "" }, // Draws live counters instead of a placeholder line.
+    { "License",   "GNU AGPLv3+ License", "" }, // Draws the full LICENSE.md text.
 };
 
 const AppViewDescriptor& DescriptorFor(AppViewKind kind) {
@@ -52,7 +59,7 @@ void InitializeApplicationTab(DATASETTAB& tab) {
     tab.fileName = L"विश्वकर्मा";
     tab.dataTreeView.isVisible.store(false, std::memory_order_release);
 
-    // The 8 views are opened here, once, before any render thread exists - so the published list
+    // The 9 views are opened here, once, before any render thread exists - so the published list
     // is immutable for the rest of the run and there is nothing to race on. No lock needed, and
     // list A stays the published buffer forever (nothing ever re-publishes tab 0's views).
     for (uint8_t kind = 1; kind <= kAppViewCount; ++kind) {
@@ -239,12 +246,115 @@ void FormatBlockHeading(char (&buffer)[96], const char* prefix, uint32_t index, 
 constexpr uint64_t kBytesPerMB = 1024ull * 1024ull;
 constexpr uint64_t kBytesPerKB = 1024ull;
 
-/* Scroll state for the Stats view. A file-local singleton rather than per-window state, because
-tab 0 is itself a singleton and its Stats view is only ever drawn by the one window hosting it.
-Written and read by render threads, hence atomic; nothing here is control flow for the engine. */
-std::atomic<float> gStatsScrollPx{ 0.0f };
-std::atomic<bool> gStatsScrollbarDragging{ false };
-std::atomic<float> gStatsScrollGrabOffsetPx{ 0.0f };
+/* Scroll state for scrollable Application Tab views. File-local singletons rather than per-window
+state, because tab 0 is itself a singleton and its active view is only ever drawn by the one window
+hosting it. Written and read by render threads, hence atomic; nothing here is engine control flow. */
+struct ScrollState {
+    std::atomic<float> scrollPx{ 0.0f };
+    std::atomic<bool> dragging{ false };
+    std::atomic<float> grabOffsetPx{ 0.0f };
+};
+
+ScrollState gStatsScroll;
+ScrollState gLicenseScroll;
+
+// Clamps scrollPx against the measured contentHeightPx, handles wheel + scrollbar interaction, and
+// draws the scrollbar track/thumb before the second (drawing) pass runs.
+float UpdateScrollAndDrawScrollbar(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& input,
+    ScrollState& state, float widthPx, float clipTop, float clipBottom, float rowHeightPx,
+    float scrollbarWidth, float scrollbarX, float contentHeightPx) {
+    float scrollPx = state.scrollPx.load(std::memory_order_relaxed);
+    const float viewportHeight = clipBottom - clipTop;
+    const float maxScroll = (std::max)(0.0f, contentHeightPx - viewportHeight);
+    const float trackHeight = viewportHeight;
+    const float thumbHeight = contentHeightPx > 0.0f
+        ? std::clamp(trackHeight * (viewportHeight / contentHeightPx),
+            (std::min)(rowHeightPx * 2.0f, trackHeight), trackHeight)
+        : trackHeight;
+    const float thumbTravel = trackHeight - thumbHeight;
+    const float thumbY = maxScroll > 0.0f
+        ? clipTop + thumbTravel * std::clamp(scrollPx / maxScroll, 0.0f, 1.0f)
+        : clipTop;
+
+    bool dragging = state.dragging.load(std::memory_order_acquire);
+    if (!input.leftButtonDown || input.leftButtonReleasedThisFrame || maxScroll <= 0.0f) {
+        dragging = false;
+        state.dragging.store(false, std::memory_order_release);
+    }
+
+    const bool overPanel = input.mouseX >= 0.0f && input.mouseX < widthPx &&
+        input.mouseY >= clipTop && input.mouseY < clipBottom;
+    const bool overTrack = overPanel && input.mouseX >= scrollbarX;
+    const bool overThumb = overTrack &&
+        input.mouseY >= thumbY && input.mouseY < thumbY + thumbHeight;
+
+    if (overPanel && input.mouseWheelDelta != 0) {
+        // Three rows per notch, matching the data tree's feel. Over the track too - a wheel
+        // that stops working when the pointer strays onto the scrollbar reads as a bug.
+        scrollPx -= (input.mouseWheelDelta / static_cast<float>(WHEEL_DELTA)) * rowHeightPx * 3.0f;
+    }
+    if (input.leftButtonPressedThisFrame && overTrack && maxScroll > 0.0f) {
+        // Grabbing the thumb keeps the pointer where it landed; clicking the bare track
+        // centres the thumb under the pointer and jumps there.
+        state.grabOffsetPx.store(
+            overThumb ? input.mouseY - thumbY : thumbHeight * 0.5f, std::memory_order_release);
+        state.dragging.store(true, std::memory_order_release);
+        dragging = true;
+    }
+    if (dragging && thumbTravel > 0.0f) {
+        const float grab = state.grabOffsetPx.load(std::memory_order_acquire);
+        const float travelled =
+            std::clamp(input.mouseY - grab - clipTop, 0.0f, thumbTravel);
+        scrollPx = maxScroll * (travelled / thumbTravel);
+    }
+
+    scrollPx = std::clamp(scrollPx, 0.0f, maxScroll);
+    state.scrollPx.store(scrollPx, std::memory_order_relaxed);
+
+    // Scrollbar, drawn before the rows so a row can never be painted over by the track.
+    if (maxScroll > 0.0f) {
+        const float drawnThumbY = clipTop + thumbTravel * (scrollPx / maxScroll);
+        PushWidgetRect(ctx, uiRes, scrollbarX, clipTop, scrollbarWidth, trackHeight, 0x66333333);
+        PushWidgetRect(ctx, uiRes, scrollbarX, drawnThumbY, scrollbarWidth, thumbHeight,
+            dragging ? 0xFF3399FF : (overThumb ? 0xFF5CB4FF : 0xCC8A8A8A));
+    }
+    return scrollPx;
+}
+
+// Loads the embedded LICENSE.md RCDATA resource once into printable ASCII lines.
+const std::vector<std::string>& LicenseLines() {
+    static std::vector<std::string> lines;
+    static std::once_flag once;
+    std::call_once(once, []() {
+        HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_LICENSE_MD), RT_RCDATA);
+        HGLOBAL loaded = res ? LoadResource(nullptr, res) : nullptr;
+        const char* data = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+        const DWORD size = res ? SizeofResource(nullptr, res) : 0;
+        if (!data || size == 0) {
+            lines.emplace_back("License resource (LICENSE.md) could not be loaded.");
+            return;
+        }
+        std::string current;
+        for (DWORD i = 0; i < size; ++i) {
+            const unsigned char ch = static_cast<unsigned char>(data[i]);
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                lines.push_back(std::move(current));
+                current.clear();
+            } else {
+                current.push_back((ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?');
+            }
+        }
+        if (!current.empty()) lines.push_back(std::move(current));
+    });
+    return lines;
+}
+
+float CharAdvancePx(unsigned char ch, float textScale) {
+    auto it = glyphLookup.find(static_cast<char32_t>(ch));
+    if (it == glyphLookup.end()) return 0.0f;
+    return static_cast<float>(it->second.advanceX) * textScale;
+}
 } // namespace
 
 void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& input,
@@ -271,9 +381,75 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
         view.panelTitle, textWidth, uiActiveColors.actionText, headingScale);
     rowY += rowHeightPx * 1.8f;
 
-    if (kind != AppViewKind::Stats) {
+    if (kind != AppViewKind::Stats && kind != AppViewKind::License) {
         PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
             view.placeholder, textWidth, kUIDisabledTextGray, textScale);
+        return;
+    }
+
+    const float clipTop = rowY;
+    const float clipBottom = contentTopPx + panelHeight;
+    const float viewportHeight = clipBottom - clipTop;
+    if (viewportHeight <= 0.0f) return;
+
+    const float scrollbarWidth = (std::max)(6.0f, rowHeightPx * 0.35f);
+    const float scrollbarX = widthPx - scrollbarWidth;
+
+    if (kind == AppViewKind::License) {
+        const auto& lines = LicenseLines();
+        const float wrapWidth = (std::max)(rowHeightPx * 4.0f, scrollbarX - marginX - rowHeightPx * 0.5f);
+        const uint32_t textColor = uiActiveColors.actionText;
+        float scrollPx = gLicenseScroll.scrollPx.load(std::memory_order_relaxed);
+
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool measuring = (pass == 0);
+            float contentY = 0.0f;
+
+            auto EmitLine = [&](std::string_view slice) {
+                const float y = clipTop + contentY - scrollPx;
+                contentY += rowHeightPx;
+                if (measuring || slice.empty() || y < clipTop || y + rowHeightPx > clipBottom) return;
+                char buf[256];
+                const size_t len = (std::min)(slice.size(), sizeof(buf) - 1);
+                std::memcpy(buf, slice.data(), len);
+                buf[len] = '\0';
+                PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(y, rowHeightPx, textScale),
+                    buf, wrapWidth, textColor, textScale);
+            };
+
+            for (const std::string& rawLine : lines) {
+                const std::string_view sv(rawLine);
+                if (sv.empty()) {
+                    EmitLine({});
+                    continue;
+                }
+                size_t start = 0;
+                while (start < sv.size()) {
+                    float lineWidth = 0.0f;
+                    size_t lastSpace = std::string_view::npos;
+                    size_t idx = start;
+                    while (idx < sv.size() && (idx - start) < 255) {
+                        const unsigned char ch = static_cast<unsigned char>(sv[idx]);
+                        const float adv = CharAdvancePx(ch, textScale);
+                        if (idx > start && lineWidth + adv > wrapWidth) break;
+                        lineWidth += adv;
+                        if (ch == ' ') lastSpace = idx;
+                        ++idx;
+                    }
+                    if (idx < sv.size() && lastSpace != std::string_view::npos && lastSpace > start) {
+                        EmitLine(sv.substr(start, lastSpace - start));
+                        start = lastSpace + 1;
+                    } else {
+                        EmitLine(sv.substr(start, idx - start));
+                        start = idx;
+                    }
+                }
+            }
+
+            if (!measuring) break;
+            scrollPx = UpdateScrollAndDrawScrollbar(ctx, uiRes, input, gLicenseScroll,
+                widthPx, clipTop, clipBottom, rowHeightPx, scrollbarWidth, scrollbarX, contentY);
+        }
         return;
     }
 
@@ -284,13 +460,6 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
     carrying last frame's height instead would lag by a frame every time a tab opens. */
     const AppStats stats = SampleStats();
 
-    const float clipTop = rowY;                          // First pixel a stats row may occupy.
-    const float clipBottom = contentTopPx + panelHeight;
-    const float viewportHeight = clipBottom - clipTop;
-    if (viewportHeight <= 0.0f) return;
-
-    const float scrollbarWidth = (std::max)(6.0f, rowHeightPx * 0.35f);
-    const float scrollbarX = widthPx - scrollbarWidth;
     // Two columns: labels left, numbers at a fixed offset. A fixed column beats right-alignment
     // here because the value strings are short and this keeps the whole view measurement-free.
     const float valueX = marginX + (std::min)(textWidth * 0.62f, rowHeightPx * 18.0f);
@@ -301,9 +470,8 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
     const uint32_t labelColor = kUIDisabledTextGray;
     const uint32_t valueColor = uiActiveColors.actionText;
 
-    float scrollPx = gStatsScrollPx.load(std::memory_order_relaxed);
+    float scrollPx = gStatsScroll.scrollPx.load(std::memory_order_relaxed);
     float contentY = 0.0f;
-    float contentHeightPx = 0.0f;
     bool measuring = true;
 
     // One row of the list. Rows are drawn only when they fit ENTIRELY inside the band, so a
@@ -473,62 +641,8 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
 
         if (!measuring) break;
 
-        // Between the passes: clamp the offset against the height just measured, then apply this
-        // frame's input to it. Wheel anywhere over the panel; drag on the scrollbar.
-        contentHeightPx = contentY;
-        const float maxScroll = (std::max)(0.0f, contentHeightPx - viewportHeight);
-        const float trackHeight = viewportHeight;
-        const float thumbHeight = contentHeightPx > 0.0f
-            ? std::clamp(trackHeight * (viewportHeight / contentHeightPx),
-                (std::min)(rowHeightPx * 2.0f, trackHeight), trackHeight)
-            : trackHeight;
-        const float thumbTravel = trackHeight - thumbHeight;
-        const float thumbY = maxScroll > 0.0f
-            ? clipTop + thumbTravel * std::clamp(scrollPx / maxScroll, 0.0f, 1.0f)
-            : clipTop;
-
-        bool dragging = gStatsScrollbarDragging.load(std::memory_order_acquire);
-        if (!input.leftButtonDown || input.leftButtonReleasedThisFrame || maxScroll <= 0.0f) {
-            dragging = false;
-            gStatsScrollbarDragging.store(false, std::memory_order_release);
-        }
-
-        const bool overPanel = input.mouseX >= 0.0f && input.mouseX < widthPx &&
-            input.mouseY >= clipTop && input.mouseY < clipBottom;
-        const bool overTrack = overPanel && input.mouseX >= scrollbarX;
-        const bool overThumb = overTrack &&
-            input.mouseY >= thumbY && input.mouseY < thumbY + thumbHeight;
-
-        if (overPanel && input.mouseWheelDelta != 0) {
-            // Three rows per notch, matching the data tree's feel. Over the track too - a wheel
-            // that stops working when the pointer strays onto the scrollbar reads as a bug.
-            scrollPx -= (input.mouseWheelDelta / static_cast<float>(WHEEL_DELTA)) * rowHeightPx * 3.0f;
-        }
-        if (input.leftButtonPressedThisFrame && overTrack && maxScroll > 0.0f) {
-            // Grabbing the thumb keeps the pointer where it landed; clicking the bare track
-            // centres the thumb under the pointer and jumps there.
-            gStatsScrollGrabOffsetPx.store(
-                overThumb ? input.mouseY - thumbY : thumbHeight * 0.5f, std::memory_order_release);
-            gStatsScrollbarDragging.store(true, std::memory_order_release);
-            dragging = true;
-        }
-        if (dragging && thumbTravel > 0.0f) {
-            const float grab = gStatsScrollGrabOffsetPx.load(std::memory_order_acquire);
-            const float travelled =
-                std::clamp(input.mouseY - grab - clipTop, 0.0f, thumbTravel);
-            scrollPx = maxScroll * (travelled / thumbTravel);
-        }
-
-        scrollPx = std::clamp(scrollPx, 0.0f, maxScroll);
-        gStatsScrollPx.store(scrollPx, std::memory_order_relaxed);
-
-        // Scrollbar, drawn before the rows so a row can never be painted over by the track.
-        if (maxScroll > 0.0f) {
-            const float drawnThumbY = clipTop + thumbTravel * (scrollPx / maxScroll);
-            PushWidgetRect(ctx, uiRes, scrollbarX, clipTop, scrollbarWidth, trackHeight, 0x66333333);
-            PushWidgetRect(ctx, uiRes, scrollbarX, drawnThumbY, scrollbarWidth, thumbHeight,
-                dragging ? 0xFF3399FF : (overThumb ? 0xFF5CB4FF : 0xCC8A8A8A));
-        }
+        scrollPx = UpdateScrollAndDrawScrollbar(ctx, uiRes, input, gStatsScroll,
+            widthPx, clipTop, clipBottom, rowHeightPx, scrollbarWidth, scrollbarX, contentY);
     }
 }
 

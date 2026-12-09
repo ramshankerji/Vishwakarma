@@ -1,6 +1,7 @@
 # Extracts the box topology tables VERBATIM from SnapPointsForObject and checks them as pure
 # combinatorics. A wrong index there puts snap points on edges the solid does not have.
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import re, sys
 from pathlib import Path
 

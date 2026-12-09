@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /* 3D scene vertex shader for the LEAN 16-BYTE vertex: position 12 + normal 4, no per-vertex color
 (website/software/graphics.md, "Vertex format" and "Vertex format variants").

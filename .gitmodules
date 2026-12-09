@@ -28,3 +28,6 @@
 [submodule "code-external/cpython"]
 	path = code-external/cpython
 	url = https://github.com/python/cpython
+[submodule "code-external/wolfssl"]
+	path = code-external/wolfssl
+	url = https://github.com/wolfSSL/wolfssl.git

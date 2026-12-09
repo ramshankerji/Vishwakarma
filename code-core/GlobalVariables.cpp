@@ -1,4 +1,5 @@
-// Copyright (c) 2025-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2025-2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Please do not use this way of storing global variables together. They are better placed where they are used!
 // Let compiler report all the global variables etc. Temporarily we could define few variable here, latter moved out.

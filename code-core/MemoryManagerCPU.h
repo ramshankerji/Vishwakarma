@@ -1,4 +1,5 @@
-﻿// Copyright (c) 2025-Present : Ram Shanker: All rights reserved.
+﻿// Copyright (c) 2025-2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /* Why our own memory allocator? Ask this question to any AI Chat: 
 When I create multiple pointers in c++ and assign to it the location of memory allocated using "new" operator, 
