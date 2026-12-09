@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Protobuf encode()/decode() members for the basic 3D geometry shapes declared in डेटा-सामान्य-3D.h.
 // Split out of DataStorage.cpp so each shape's serialization sits beside its struct and geometry.

@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Ensures every git submodule this repository builds is checked out before the build
 # consumes its sources. All of our external dependencies (openssl, protobuf, freetype,

@@ -1,0 +1,15 @@
+Server Dependencies & Data Notices (server/)
+============================================
+
+The backend telemetry server (`server/`) is not bundled into the Windows
+desktop installer (`VishwakarmaSetup.exe`). For completeness, its Python
+dependencies (`server/requirements.txt`) and embedded data notices are:
+
+- Django (>=5.2,<6.0): BSD-3-Clause (https://www.djangoproject.com/)
+- django-cors-headers (>=4.4): MIT (https://github.com/adamchainz/django-cors-headers)
+- cryptography (>=43.0): Apache-2.0 OR BSD-3-Clause (https://cryptography.io/)
+- gunicorn (>=23.0): MIT (https://gunicorn.org/)
+- The PCI ID Repository (`server/api/pci_ids_embedder.py`):
+  Distributed under GPL-2.0-or-later OR BSD-3-Clause; Mission Vishwakarma
+  redistributes generated slices under the 3-clause BSD License.
+  Source: https://pci-ids.ucw.cz/v2.2/pci.ids

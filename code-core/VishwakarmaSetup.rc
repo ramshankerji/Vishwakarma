@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Resources of VishwakarmaSetup.exe. Resource IDs 201/202 (payload), 205/206
 // (bundled extension zips), 207 (extension worker exe) and 208 (open-source license
 // texts zip) must match SoftwareUpdate.cpp.
@@ -27,7 +28,7 @@
 
 // License texts shown by the installer before installation. Single source of truth is the
 // website content; IDs 203/204 must match SoftwareUpdate.cpp.
-203 RCDATA "..\\website\\content\\start\\End User License Agreement.md"
+203 RCDATA "..\\website\\content\\start\\license-privacy.md"
 204 RCDATA "..\\website\\content\\start\\Privacy Policy.md"
 
 // Version resource: exposes version number, git commit hash and build date in
@@ -49,7 +50,7 @@ BEGIN
             VALUE "FileDescription", "Vishwakarma Setup / Installer"
             VALUE "FileVersion", VW_FILEVERSION_STR
             VALUE "InternalName", "VishwakarmaSetup.exe"
-            VALUE "LegalCopyright", "Copyright (C) 2026, All rights reserved."
+            VALUE "LegalCopyright", "Copyright (C) 2024-2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
             VALUE "OriginalFilename", "Vishwakarma_UserSetup_win10_win11_x64.exe"
             VALUE "ProductName", "Vishwakarma"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR

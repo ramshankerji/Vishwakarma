@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Release / install / update machinery of Vishwakarma. Design: website/content/software/release.md
 // This single file is compiled into two different binaries:
@@ -240,7 +241,7 @@ static std::string LoadResourceBytes(int id) {
 }
 
 // ------------------------------------------------------------------ License agreement dialog
-// Shows the EULA + Privacy Policy (embedded from website/content/start) with Accept / Reject.
+// Shows the License & Privacy Notice (embedded from website/content/start) with Accept / Reject.
 // Accept proceeds with the installation, Reject aborts it. Skipped in --update mode: the
 // user already accepted at first install and updates must stay silent.
 
@@ -275,7 +276,7 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
 }
 
 static bool ShowLicenseAgreementDialog() {
-    std::string text = "END USER LICENSE AGREEMENT\r\n\r\n"
+    std::string text = "LICENSE & PRIVACY NOTICE\r\n\r\n"
         + StripFrontMatter(LoadResourceBytes(IDR_VW_EULA_MD))
         + "\r\n\r\n========================================\r\n\r\nPRIVACY POLICY\r\n\r\n"
         + StripFrontMatter(LoadResourceBytes(IDR_VW_PRIVACY_MD));
@@ -304,7 +305,7 @@ static bool ShowLicenseAgreementDialog() {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     HWND hWnd = CreateWindowExW(0, wc.lpszClassName,
-        L"Vishwakarma Setup - License Agreement and Privacy Policy",
+        L"Vishwakarma Setup - License & Privacy Notice",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         (work.right - width) / 2, (work.bottom - height) / 2, width, height,
         nullptr, nullptr, wc.hInstance, nullptr);
@@ -314,7 +315,7 @@ static bool ShowLicenseAgreementDialog() {
     GetClientRect(hWnd, &client);
     const int margin = px(12), buttonWidth = px(120), buttonHeight = px(32);
     HWND label = CreateWindowExW(0, L"STATIC",
-        L"Please review the End User License Agreement and Privacy Policy below. "
+        L"Please review the License & Privacy Notice below. "
         L"Click Accept to proceed with the installation, or Reject to abort.",
         WS_CHILD | WS_VISIBLE, margin, margin, client.right - 2 * margin, px(34),
         hWnd, nullptr, wc.hInstance, nullptr);

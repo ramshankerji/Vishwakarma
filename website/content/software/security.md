@@ -16,7 +16,7 @@ the four subsystems: the C++ desktop application (`code-core`), the build / rele
 
 ## 1. Threat Model
 
-Security work is only meaningful against a stated adversary. Vishwakarma is a **source-available
+Security work is only meaningful against a stated adversary. Vishwakarma is a **open-source
 desktop CAD/CAM application** that runs with the logged-in user's full privileges, parses files
 authored by third parties, and auto-updates itself over the internet. That shape dictates the
 threat model.
@@ -326,7 +326,7 @@ dependency set; a documented owner and SLA exist.
   *Direction:* add a Cloudflare edge rate-limit rule and an IP-based pre-auth throttle so
   bad-signature traffic is dropped before signature math. Low priority — Cloudflare already
   fronts the origin and body size is capped at 1 MB.
-* **P4b — No `SECURITY.md` / disclosure policy.** A source-available app that parses untrusted
+* **P4b — No `SECURITY.md` / disclosure policy.** An open-source app that parses untrusted
   files needs a stated way to report vulnerabilities. *Direction:* add `SECURITY.md` with a
   contact and a coordinated-disclosure window.
 * **P4c — Static-site headers undocumented.** `hugo.toml` does not enable goldmark `unsafe`
@@ -424,7 +424,7 @@ fuzzing + nightly Valgrind → add the Windows sanitizer counterpart.
 
 * **Not** a penetration-test report or a compliance certification (SOC 2, etc.). This is an
   engineering roadmap.
-* **Not** DRM or anti-tamper. The software is source-available by design.
+* **Not** DRM or anti-tamper. The software is open-source by design.
 * **Not** confidentiality of telemetry content — it is aggregate and non-PII by design
   (`login.md`, `telemetry`).
 * **Not** a rewrite in a memory-safe language. Mitigation here is sandboxing + fuzzing +

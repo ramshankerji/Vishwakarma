@@ -1,6 +1,6 @@
 # Repository Specific Instructions
 Windows (Linux/Mac in future) Desktop C++ DirectX12 (Vulkan/Metal in future) application.  
-Source-available licensed software for CAD / CAM / Engineering application.  
+GNU AGPLv3 licensed software for CAD / CAM / Engineering application.  
 Encode all source file as UTF-8 byte. Line endings are LF, enforced by `.gitattributes` - see section 6.  
 All codes in code-core are our own source file. All codes in code-external are external library dependencies.  
 VishwakarmaExternal project is Static Library Building for all our external dependencies. It needs to be compiled ONLY when external dependencies change. Not when only our project files changes.  

@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Release packaging of Vishwakarma. Design: website/content/software/release.md
 #
 # Mode EmbeddedJson : writes build\<Configuration>\EmbeddedReleaseDetails.json and
@@ -91,12 +92,16 @@ function Write-EmbeddedJson([object]$info) {
     Write-Host "Wrote $path (version $($info.Version))"
 }
 
-# Third-party license texts (OpenSourceLicenses folder + LICENSE.md), embedded into the
-# setup exe as one zip and extracted beside Vishwakarma.exe at install time.
+# Third-party license texts (OpenSourceLicenses folder + LICENSE.md + Fonts SIL OFL notices),
+# embedded into the setup exe as one zip and extracted beside Vishwakarma.exe at install time.
 function Write-LicensesZip {
     New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
     $zipPath = Join-Path $buildDir "OpenSourceLicenses.zip"
-    Compress-Archive -Path (Join-Path $repoRoot "OpenSourceLicenses\*"), (Join-Path $repoRoot "LICENSE.md") `
+    Compress-Archive -Path `
+        (Join-Path $repoRoot "OpenSourceLicenses\*"), `
+        (Join-Path $repoRoot "LICENSE.md"), `
+        (Join-Path $repoRoot "Fonts\OFL.txt"), `
+        (Join-Path $repoRoot "Fonts\NotoSans-README.txt") `
         -DestinationPath $zipPath -Force
     Write-Host "Wrote $zipPath"
 }

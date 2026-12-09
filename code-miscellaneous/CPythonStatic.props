@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Copyright (c) 2026-Present : Ram Shanker: All rights reserved. -->
+<!-- Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026) -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Injected into CPython's PCbuild/pythoncore.vcxproj via /p:ForceImportBeforeCppTargets by
      BuildCPython.ps1. Turns the stock python313.dll project into a self-contained static
      library: /MT runtime (matching every other Vishwakarma binary) and Py_NO_ENABLE_SHARED

@@ -1,4 +1,5 @@
-// Copyright (c) 2025-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2025-2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 /* This file is a thin wrapper around libpng, libjpeg etc. 
 So that our application has a single consistent interface for loading images from both disk and memory. 
 It also handles the normalization of different PNG formats to a common RGBA8 format, 
