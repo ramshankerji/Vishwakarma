@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Builds the static protobuf-lite library and protoc.exe that Vishwakarma and
 # VishwakarmaExtension link against. Products land under <BuildDir>\<Configuration>\:
 #   libprotobuf-lited.lib / libprotobuf-lite.lib  - the runtime the app links.

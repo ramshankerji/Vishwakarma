@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # DXF Format is a registered trademark of Autodesk, Inc. in the USA and/or other countries.
 # This file has been developed by Claude Fable 5 using DXF Specification released by Autodesk.
 # autocad_2012_pdf_dxf-reference_enu.pdf and some sample DXF files from Internet.

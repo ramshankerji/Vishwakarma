@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Thin O(1) central registry, validation, U2 snapshot builder, T2 snapshot publisher, and
 // display/apply helpers for the right-side Properties Pane.

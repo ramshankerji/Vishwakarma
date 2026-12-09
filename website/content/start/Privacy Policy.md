@@ -3,63 +3,75 @@ title: "Privacy Policy"
 weight: 11230
 ---
 Privacy Policy for Mission Vishwakarma Software  
-Effective Date: 1st July 2025 
-Last Updated: 29th June 2025  
-This Privacy Policy explains how Ram Shanker and the Mission Vishwakarma development team ("we," "us," or "our") collect, use, share, and protect information gathered through the installation and use of software products distributed under the name Mission Vishwakarma ("Software").  
+Effective Date: 9th December 2026  
+Last Updated: 9th December 2026  
+This Privacy Policy explains how Ram Shanker and the Mission Vishwakarma development team ("we," "us," or "our") collect, use, share, and protect information gathered through the installation and use of software products distributed under the name Mission Vishwakarma ("Software") and visits to our official website (https://mv.ramshanker.in).  
+This Privacy Policy documents both data currently collected and data intended to be collected in future versions. Data items or controls not yet active in the current release are explicitly marked "(Planned for future)".  
 By installing or using the Software, you acknowledge that you have read, understood, and agree to be bound by this Privacy Policy.  
 
 ## 1. Information We Collect  
 
-1.1. Automatically Collected Technical Data  
+1.1. Automatically Collected Technical Data (Desktop Software)
 
-When you install or use the Software, we automatically collect the following technical information:
+When you install or use the Software, we automatically collect (or intend to collect in future releases, where marked "(Planned for future)") the following technical information:
 
 Hardware Information:
 
-* CPU model, architecture, instruction sets, and performance capabilities
-* GPU model, driver version, memory specifications, and rendering capabilities
-* RAM capacity, type, and configuration
-* Storage device types, capacities, and performance characteristics
-* Motherboard model, manufacturer, and chipset information
-* BIOS/UEFI version and settings relevant to software operation
+* CPU model, architecture, core counts, base clock speed, instruction sets, and performance capabilities
+* GPU model, PCI vendor and device IDs, driver version, memory specifications, discrete/integrated status, and rendering capabilities
+* RAM capacity, type, and configuration (including speed where reported via SMBIOS)
+* Storage device types (bus type and SSD/HDD classification), capacities (including total and free fixed-disk capacity), and performance characteristics
+* Motherboard model, manufacturer, and chipset information (Planned for future)
+* BIOS/UEFI version and settings relevant to software operation (Planned for future)
 
 System Environment:
 
-* Operating system name, version, build number, edition, and language settings
-* System uptime and boot configuration
-* Display configuration (resolution, refresh rate, multi-monitor setup)
-* Network adapter types and capabilities (no network traffic content)
+* Operating system name, version, build number, update build revision (UBR), and edition
+* Operating system language settings (Planned for future)
+* System uptime and boot configuration (Planned for future)
+* Display configuration (physical pixel resolution, refresh rate, multi-monitor setup, and physical panel dimensions in millimetres from EDID where exposed by the monitor)
+* Network adapter types and capabilities (no network traffic content) (Planned for future)
 
 Software Environment:
 
-* Presence of development tools, runtime environments, and system libraries
-* Windows services and drivers relevant to software functionality
-* Graphics driver timeout (TDR) settings and any Windows compatibility shims applied to the Software's own executable
+* Installed Software version
+* Presence of development tools, runtime environments, and system libraries (Planned for future)
+* Windows services and drivers relevant to software functionality (Planned for future)
+* Graphics driver timeout (TDR) settings and any Windows compatibility shims applied to the Software's own executable (Planned for future)
 
 System Identifiers:
 
-* Machine GUID and hardware-based unique identifiers
-* Software installation ID
-* Public IP address (for update checks and regional statistics only)
+* Machine GUID and hardware-based unique identifiers (Planned for future)
+* Software installation ID (locally generated Ed25519 installation public key and ephemeral per-launch session public key)
+* Public IP address (for update checks, telemetry transmission, and regional statistics only)
 
 Usage and Performance Data:
 
-* Feature usage frequency and patterns
-* Performance metrics (CPU usage, memory consumption, response times)
-* Error logs, crash dumps, and diagnostic information
-* User interface interactions and workflow patterns
-* Session duration and frequency of use
+* Feature usage frequency and patterns (ribbon command IDs and invocation counts)
+* Performance metrics (CPU usage, memory consumption, response times) (Planned for future)
+* Error logs, crash dumps, and diagnostic information (Planned for future)
+* Aggregate user interface interaction counts (total left, middle, and right mouse-click counts and total key-press counts within the Software only; never key identities, typed text, or cursor coordinates)
+* Detailed user interface interactions and workflow patterns (Planned for future)
+* Session duration and frequency of use (open duration and focused duration recorded in 5-minute intervals)
 
-1.2 Data We Do NOT Collect
+1.2 Website and Documentation Analytics
 
-We explicitly do not collect:
+When you visit our official website and documentation (https://mv.ramshanker.in), we use Google Analytics (gtag.js, Measurement ID G-4BHXRJ3P18) to understand website traffic, page views, and general usage trends. Google Analytics may set cookies or collect standard browser and device telemetry (such as pages visited, approximate region, referrer, and browser or operating system type) in accordance with Google's Privacy Policy. You may limit or opt out of Google Analytics tracking using browser privacy settings, cookie blockers, or the Google Analytics Opt-out Browser Add-on.
 
-* Personal files, documents, or user-created content
+1.3 Voluntarily Submitted Support Files
+
+If you voluntarily submit project files, logs, or other materials as part of a support request or bug report, we may use and anonymize them to diagnose issues and improve the Software, unless you specify otherwise at the time of submission.
+
+1.4 Data We Do NOT Automatically Collect
+
+We explicitly do not automatically collect:
+
+* Personal files, documents, or user-created content (unless voluntarily submitted by you for support or diagnostics)
 * Passwords, authentication tokens, or security credentials
-* Browser history, bookmarks, or web activity
+* Browser history, bookmarks, or web activity outside our website
 * Email content, chat messages, or communications
 * Financial information or payment details
-* Keystrokes or screenshots outside our application
+* Keystrokes, typed text, or screenshots (within the Software, only aggregate total key-press counts are recorded—never which keys were pressed, text content, or screenshots; nothing outside the Software is ever recorded)
 
 ## 2. Legal Basis and Purpose for Data Collection
 
@@ -93,7 +105,7 @@ We may publish anonymized, aggregated statistics such as:
 * Feature usage trends
 * Performance benchmarks across different system configurations
 
-All published statistics are aggregated and cannot identify individual users or systems.
+All published statistics are aggregated and cannot identify individual users or systems. Aggregated statistics may be published on our public telemetry dashboard (currently https://mv-server.ramshanker.in/api/stats; this URL may change in future releases) and/or on our official website. While monitor physical dimensions (EDID millimetres) are stored per hardware report, they are not published on the public aggregated dashboard.
 
 3.3 Third-Party Sharing
 
@@ -103,9 +115,11 @@ We may share data only in these limited circumstances:
 * Safety and Security: To protect against fraud, security threats, or illegal activities
 * Business Transfer: In the event of a merger, acquisition, or sale of assets (with continued privacy protection)
 
-3.4 International Data Transfers
+3.4 Service Infrastructure and International Data Transfers
 
-Data may be processed and stored in India or other countries where our service providers operate. We ensure appropriate safeguards are in place for international transfers as required by applicable law.
+Telemetry from the Software is currently transmitted over HTTPS to https://mv-server.ramshanker.in/api/logs (currently routed through a Cloudflare tunnel), and automatic update checks contact GitHub Releases. A separate endpoint (/api/login) is reserved on the server for future account or website authentication (Planned for future). Please note that these service URLs and hosting infrastructure may change in future releases.
+
+Data may be processed and stored in India or other countries where our service providers (such as Cloudflare, GitHub, and Google for website analytics) operate. We ensure appropriate safeguards are in place for international transfers as required by applicable law.
 
 ## 4. Data Security and Storage
 
@@ -138,9 +152,10 @@ In the unlikely event of a data breach involving your personal or system informa
 
 5.1 Opt-Out and Control Options
 
-* Telemetry Settings: [To be implemented] You can disable data collection through the application settings
-* Limited Collection Mode: [To be implemented] Minimal data collection option for essential functionality only
-* Uninstallation: Complete removal of software also removes associated data collection
+* Telemetry Settings: You can disable data collection through the application settings (Planned for future; not yet available in the current pre-alpha user interface)
+* Limited Collection Mode: Minimal data collection option for essential functionality only (Planned for future; not yet available in the current pre-alpha user interface)
+* Current Pre-Alpha Alternatives: Until in-app telemetry settings are implemented, users who do not wish to transmit telemetry from this official binary distribution may decline installation, block outbound network connections to the telemetry server (currently mv-server.ramshanker.in; URL may change in future), or inspect, modify, and rebuild the Software from source code under GNU AGPLv3
+* Uninstallation: Uninstalling the Software removes the application and deletes its local data folder (%LOCALAPPDATA%\Mission Vishwakarma), including the local statistics database (ImprovementStatistics.db) and installation keys (Credentials\InstallationKey.pem), which stops all future data collection. Previously uploaded server records remain governed by Section 4.2 unless erased under Section 5.2
 
 5.2 Data Subject Rights (GDPR and Similar Laws)
 
@@ -153,19 +168,22 @@ Where applicable by law, you have the right to:
 * Objection: Object to certain types of data processing
 * Restriction: Request limitation of data processing
 
-To exercise these rights, contact us at: [Email to be finalized.]
+To exercise these rights, contact us at: mv@ramshanker.in
+
+Because telemetry records on our server are keyed solely by your locally generated Ed25519 installation public key (with no name, email, or account attached), requests to access, export, or erase telemetry data must include your installation public key (stored at %LOCALAPPDATA%\Mission Vishwakarma\Credentials\InstallationKey.pub) prior to uninstalling the Software.
 
 5.3 Limitations on Rights
 
 Some rights may be limited by:
 
 * Technical impossibility (e.g., data already anonymized in aggregate datasets)
+* Inability to identify your records if you cannot provide your installation public key (for example, after uninstalling the Software and deleting local credentials)
 * Legal requirements to retain certain data
 * Legitimate interests in software security and functionality
 
 ## 6. Regional Privacy Considerations
 
-6.1 European Union (GDPR): Lawful basis for processing is clearly identified above. Data transfers outside EU are protected by appropriate safeguards. Data Protection Officer contact: [Will be designated if required by law].
+6.1 European Union (GDPR): Lawful basis for processing is clearly identified above. Data transfers outside EU are protected by appropriate safeguards. No Data Protection Officer is currently designated; privacy requests may be sent to the contact email in Section 9, and a DPO will be appointed if required by law.
 
 6.2 California (CCPA): California residents have additional rights under the CCPA. Categories of data collected and purposes are detailed above.
 
@@ -182,14 +200,12 @@ We may update this Privacy Policy to reflect:
 * Updates to our data practices or software functionality
 * Enhanced security measures or user controls
 
-Notification of Changes: Significant changes will be announced through the software interface. Updated policy will be posted on our website with revision date. Continued use after notification constitutes acceptance of updated terms
+Notification of Changes: Significant changes will be announced through the Software interface (where available), release notes, or on our official website. The updated policy will be posted on our website with a revised date. Continued use after notification constitutes acceptance of the updated terms.
 
 ## 9. Contact Information
 
-* Data Controller: [ To be designated.]
-* Email: [To be designated.]
+* Email: mv@ramshanker.in (email contact only)
 * Website: https://mv.ramshanker.in
-* Mailing Address: [ To be finalized.]
 
 ## 10. Miscellaneous
 

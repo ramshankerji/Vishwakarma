@@ -46,7 +46,7 @@ the signed PDF. The username is stored only as a display snapshot taken at signi
 The signer executes a single PDF, generated per contributor by our server, containing:
 
 1.  The verbatim **Developer Certificate of Origin v1.1** text (developercertificate.org).
-2.  A short preamble binding the DCO to this repository and to the project's source-available
+2.  A short preamble binding the DCO to this repository and to the project's AGPLv3+
     license, so one signature covers all future contributions (a "CLA-lite").
 3.  The contributor's identity block: **GitHub numeric user ID**, username snapshot, email,
     date, and the agreement **version**.

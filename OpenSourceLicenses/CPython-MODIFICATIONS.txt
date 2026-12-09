@@ -1,0 +1,27 @@
+Summary of Modifications to CPython 3.13 (PSF License Version 2, Section 3)
+===========================================================================
+
+VishwakarmaExtension.exe statically embeds CPython 3.13 built from the
+pinned `code-external/cpython` submodule without distributing a shared
+`python313.dll` or external standard-library directory. The build and
+embedding customizations are maintained in:
+
+1. `code-miscellaneous/CPythonStatic.props` & `CPythonStaticForceInclude.h`
+   - Forces `Py_NO_ENABLE_SHARED` and static `/MT` CRT (`MultiThreaded`) on
+     `PCbuild/pythoncore.vcxproj` so `python313.lib` links statically into
+     `VishwakarmaExtension.exe`.
+
+2. `code-miscellaneous/BuildCPython.ps1`
+   - Links `zlib` from `code-external/zlib`.
+   - Freezes a curated standard-library allowlist plus the `google.protobuf`
+     pure-Python runtime into `vk_frozen_modules.c` using `_freeze_module.exe`.
+   - Omits networking/OS-process modules (`_socket`, `select`, `ssl`,
+     `asyncio`, `subprocess`, `tempfile`, `ctypes`) and replaces `winreg`
+     with a raise-on-use stub.
+
+3. `code-core/VishwakarmaExtension.cpp`
+   - Supplies a curated builtin module table omitting `_winapi`, `winreg`,
+     `mmap`, `msvcrt`, `_lsprof`, `xxsubtype`, `_interpreters`,
+     `_interpchannels`, and `_interpqueues`.
+   - Scrubs process-creation primitives from the `nt` module via an extra
+     `Py_mod_exec` slot and disables bytecode generation (`write_bytecode = 0`).
