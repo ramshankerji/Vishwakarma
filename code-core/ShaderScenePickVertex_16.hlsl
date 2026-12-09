@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /* GPU picking vertex shader for the LEAN 16-BYTE vertex (position 12 + normal 4). Identical
 transform to ShaderSceneVertex_16, but instead of forwarding color/normal it forwards the per-draw

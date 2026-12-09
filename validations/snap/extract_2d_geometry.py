@@ -1,4 +1,5 @@
-# Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Slices the 2D snap geometry out of RenderPage2D.cpp for snap_2d_geometry_test.cpp.
 
 VERBATIM extraction is the point. A hand-copied version of this code would drift from what the

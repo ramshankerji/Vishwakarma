@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /* PARKED, alongside ShaderSceneVertex_24.hlsl: the pick shader for the 24-byte per-vertex-color
 vertex. The engine picks with ShaderScenePickVertex_16.hlsl today; this file is kept compiling so the

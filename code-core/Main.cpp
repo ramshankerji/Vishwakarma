@@ -1,4 +1,5 @@
-// Copyright (c) 2025-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2025-2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // compile with: /D_UNICODE /DUNICODE /DWIN32 /D_WINDOWS /c
 
@@ -1196,8 +1197,8 @@ static bool IsClientPointOverDataTreeScrollbar(
 }
 
 // The Application Tab owns its entire content area - one opaque panel below the top ribbon
-// (BuildUIOverlay draws it via BuildApplicationTabOverlay). Its Stats view scrolls, so the wheel
-// has to reach the per-window uiInput snapshot rather than being treated as a scene zoom.
+// (BuildUIOverlay draws it via BuildApplicationTabOverlay). Its Stats and License views scroll,
+// so the wheel has to reach the per-window uiInput snapshot rather than being treated as a scene zoom.
 static bool IsClientPointOverApplicationTabPanel(const SingleUIWindow* window, const POINT& pt) {
     if (!window || window->activeTabIndex < 0) return false;
     if (!ApplicationTab::IsApplicationTab(static_cast<uint64_t>(window->activeTabIndex))) return false;

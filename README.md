@@ -4,7 +4,7 @@
 ![Language](https://img.shields.io/badge/C%2B%2B-20-blue?style=flat-square)
 ![Graphics](https://img.shields.io/badge/Graphics-DirectX%2012-purple)
 ![LOC](https://raw.githubusercontent.com/ramshankerji/Vishwakarma/ci/loc-badge.svg)
-![License](https://img.shields.io/badge/License-Custom-lightgrey?style=flat-square)
+![License](https://img.shields.io/badge/License-AGPLv3-blue?style=flat-square)
 
 ## स्वागत, স্বাগতম, સ્વાગત, ಸ್ವಾಗತ, خوش آمدید, സ്വാഗതം, ꯈꯨꯔꯨꯝꯖꯔꯤ, ସ୍ୱାଗତ, ਸਵਾਗਤ, ᱥᱣᱟᱜᱟᱛ, ڀلي ڪري آيا, வரவேற்பு, స్వాగతం, Welcome.
 
@@ -15,8 +15,7 @@
 
 Official Website: https://mv.ramshanker.in  
 
-Vishwakarma, named after the God of Architectural Creation, is a Work-In-Progress *Engineering* software. It is NOT a validated or commercial software. You are free to look around and learn. This software can not open/interoperate with any commercial software generated files !
-
+Vishwakarma, named after the God of Architectural Creation, is a Work-In-Progress *Engineering* software. It is NOT a validated or commercial software. You are free to look around and learn.  
 
 ## Engineering Scope. 
 Please see our homepage https://mv.ramshanker.in for currently planned scope of this project.

@@ -1,4 +1,5 @@
-// Copyright (c) 2026-Present : Ram Shanker: All rights reserved.
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Force-included (/FI) into every pythoncore translation unit by CPythonStatic.props.
 // The stock PCbuild project passes Py_ENABLE_SHARED on the command line; undoing it
 // here (before PC/pyconfig.h is preprocessed) makes pyconfig.h configure a fully
