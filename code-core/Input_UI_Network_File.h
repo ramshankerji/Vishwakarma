@@ -60,7 +60,8 @@ void FileInputThread() {
 
     }
 
-    // Dev/testing hook: auto-import a STAAD file at startup when requested.
+#ifdef _DEBUG
+    // Dev/testing hook (Debug only): auto-import a STAAD file at startup when requested.
     // Polls for a published tab first, since tabs may not exist yet when this
     // thread starts.
     wchar_t autoImportStd[MAX_PATH] = {};
@@ -74,7 +75,6 @@ void FileInputThread() {
         }
     }
 
-#ifdef _DEBUG
     // Dev/testing hook (Debug only): activate the default Page2D, import a DXF into it,
     // then fit the view — exercises the whole 2D import pipeline and its console
     // diagnostics without any GUI interaction.

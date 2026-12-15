@@ -15,7 +15,7 @@ def generate_header(png_path, json_path, out_path):
     # 1. Read Image and convert to RGBA
     img = Image.open(png_path).convert('RGBA')
     width, height = img.size
-    pixels = list(img.getdata())
+    byte_array = img.tobytes()
     
     # 2. Read JSON
     with open(json_path, 'r', encoding='utf-8') as f:
@@ -39,7 +39,6 @@ def generate_header(png_path, json_path, out_path):
         
         # 3. Write Pixel Data
         f.write("inline const uint8_t NotoSansMSDF_Pixels[] = {\n")
-        byte_array = [b for pixel in pixels for b in pixel]
         
         lines = []
         for i in range(0, len(byte_array), 16):

@@ -21,7 +21,7 @@ if errorlevel 1 ( echo [ERROR] Python is not recognized. & exit /b 1 )
 :: 1A. Compile local ZLIB (Forced Static CRT)
 if not exist "%ZLIB_DIR%\build\Release\zs.lib" (
     echo [Pre-Build] Compiling local ZLIB...
-    cmake -S "%ZLIB_DIR%" -B "%ZLIB_DIR%\build" -A x64 -DCMAKE_BUILD_TYPE=Release ^
+    cmake -S "%ZLIB_DIR%" -B "%ZLIB_DIR%\build" -A x64 ^
         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
         -DBUILD_SHARED_LIBS=OFF
     if errorlevel 1 ( echo [ERROR] ZLIB Config failed. & exit /b 1 )
@@ -32,7 +32,7 @@ if not exist "%ZLIB_DIR%\build\Release\zs.lib" (
 :: 1B. Compile local LibPNG (Forced Static CRT)
 if not exist "%PNG_DIR%\build\Release\libpng16_static.lib" (
     echo [Pre-Build] Compiling local LibPNG...
-    cmake -S "%PNG_DIR%" -B "%PNG_DIR%\build" -A x64 -DCMAKE_BUILD_TYPE=Release ^
+    cmake -S "%PNG_DIR%" -B "%PNG_DIR%\build" -A x64 ^
         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
         -DPNG_SHARED=OFF -DPNG_TESTS=OFF ^
         -DZLIB_INCLUDE_DIR="%ZLIB_DIR%;%ZLIB_DIR%\build" ^
@@ -45,7 +45,7 @@ if not exist "%PNG_DIR%\build\Release\libpng16_static.lib" (
 :: 1C. Compile local FreeType (Forced Static CRT)
 if not exist "%FREETYPE_DIR%\build\Release\freetype.lib" (
     echo [Pre-Build] Compiling local FreeType...
-    cmake -S "%FREETYPE_DIR%" -B "%FREETYPE_DIR%\build" -A x64 -DCMAKE_BUILD_TYPE=Release ^
+    cmake -S "%FREETYPE_DIR%" -B "%FREETYPE_DIR%\build" -A x64 ^
         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
         -DBUILD_SHARED_LIBS=OFF -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON ^
         -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON

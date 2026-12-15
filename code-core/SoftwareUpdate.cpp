@@ -48,7 +48,7 @@ namespace fs = std::filesystem;
 #pragma comment(lib, "Advapi32.lib") // Registry + scheduled-task-adjacent Win32 calls.
 
 // ------------------------------------------------------------------ Constants
-static const wchar_t* kCompanyFolder = L"Mission Vishwakarma";
+static const wchar_t* kCompanyFolder = L"MissionVishwakarma";
 static const wchar_t* kAppExeName = L"Vishwakarma.exe";
 static const wchar_t* kReleaseJsonName = L"Vishwakarma_release_details.json";
 static const wchar_t* kScheduledTaskName = L"VishwakarmaUpgrade"; // Every-6-days background updater.
@@ -91,11 +91,24 @@ static fs::path KnownFolder(REFKNOWNFOLDERID id) {
     return result;
 }
 
-// %LOCALAPPDATA%\Mission Vishwakarma : updater state + staging area (not the install folder).
+// %LOCALAPPDATA%\MissionVishwakarma : updater state + staging area (not the install folder).
 static fs::path DataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder; }
 static fs::path StagingDir() { return DataDir() / L"Updates"; }
 static fs::path StagedMarkerPath() { return StagingDir() / L"staged.json"; }
 static fs::path UpdateStatePath() { return DataDir() / L"UpdateState.json"; }
+static fs::path PerUserInstallDir() { return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder; }
+static fs::path AllUsersInstallDir() { return KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder; }
+
+static bool SameDirectory(const fs::path& a, const fs::path& b) {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec;
+    if (fs::equivalent(a, b, ec) && !ec) return true;
+    std::wstring sa = a.lexically_normal().wstring();
+    std::wstring sb = b.lexically_normal().wstring();
+    while (!sa.empty() && (sa.back() == L'\\' || sa.back() == L'/')) sa.pop_back();
+    while (!sb.empty() && (sb.back() == L'\\' || sb.back() == L'/')) sb.pop_back();
+    return !sa.empty() && _wcsicmp(sa.c_str(), sb.c_str()) == 0;
+}
 
 static fs::path CurrentExeDir() {
     wchar_t buf[MAX_PATH];
@@ -358,7 +371,7 @@ static bool ShowLicenseAgreementDialog() {
 // and silently falls back to the per-user location when permission is denied.
 static fs::path PickInstallDir(bool allUsers) {
     if (allUsers) {
-        fs::path pf = KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder;
+        fs::path pf = AllUsersInstallDir();
         std::error_code ec;
         fs::create_directories(pf, ec);
         if (!ec) {
@@ -370,7 +383,7 @@ static fs::path PickInstallDir(bool allUsers) {
             }
         }
     }
-    return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder;
+    return PerUserInstallDir();
 }
 
 // Replace targetExe with the payload even while the old exe is running: a running exe cannot
@@ -556,11 +569,11 @@ static bool CreateUpgradeScheduledTask(const fs::path& appExe) {
     return RunProcessHidden(schtasks, cmd, 30000) == 0;
 }
 
-// Adds the per-user "Apps & features" entry so the user can uninstall from Windows Settings.
-// UninstallString points back at the application exe with --uninstall.
-static void RegisterUninstallEntry(const fs::path& dir, const fs::path& exe, long long version) {
+// Adds the "Apps & features" entry (HKCU for per-user installs, HKLM for --allUsers) so the
+// user can uninstall from Windows Settings. UninstallString points back at the app exe with --uninstall.
+static void RegisterUninstallEntry(HKEY rootKey, const fs::path& dir, const fs::path& exe, long long version) {
     HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER,
+    if (RegCreateKeyExW(rootKey,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma",
         0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
     auto setStr = [&](const wchar_t* name, const std::wstring& val) {
@@ -663,13 +676,15 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         // application re-creates it on launch if it ever goes missing.
         AccountManager::EnsureInstallationKey();
 
-        // The background-update task and the uninstall entry are per-user only: the task
-        // must run as the logged-in user (see release.md), which an elevated all-users install
-        // cannot reliably identify. Both are idempotent, so re-running on every update self-heals.
-        fs::path localPrograms = KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder;
-        if (dir == localPrograms) {
+        // The background-update scheduled task is per-user only: it must run as the logged-in
+        // user (see release.md), which an elevated all-users install cannot reliably identify.
+        // The uninstall entry is registered in HKCU for per-user installs and HKLM for --allUsers.
+        // Both are idempotent, so re-running on every update self-heals.
+        if (SameDirectory(dir, PerUserInstallDir())) {
             CreateUpgradeScheduledTask(exe);
-            RegisterUninstallEntry(dir, exe, newVersion);
+            RegisterUninstallEntry(HKEY_CURRENT_USER, dir, exe, newVersion);
+        } else if (SameDirectory(dir, AllUsersInstallDir())) {
+            RegisterUninstallEntry(HKEY_LOCAL_MACHINE, dir, exe, newVersion);
         }
     }
 
@@ -940,18 +955,20 @@ static void RunUpdateCheckOnce(long long currentVersion) {
         if (IsVersionBlocked(manifest, newVersion)) break;
         if (sha256.empty() || url.empty() || fileName.empty() || size <= 0) break;
 
-        state.lastAcceptedManifestSequence = sequence;
-        SaveUpdateState(state);
-
         // Already staged and intact? Nothing to download.
+        fs::path setupPath = StagingDir() / Utf8ToWide(fileName);
         std::string marker;
         if (ReadFileBytes(StagedMarkerPath(), marker) && JsonInt(marker, "version", 0) == newVersion &&
-            fs::exists(StagingDir() / Utf8ToWide(fileName)))
+            fs::exists(setupPath) && Sha256HexOfFile(setupPath) == sha256) {
+            if (sequence > state.lastAcceptedManifestSequence) {
+                state.lastAcceptedManifestSequence = sequence;
+                SaveUpdateState(state);
+            }
             break;
+        }
 
         std::error_code ec;
         fs::create_directories(StagingDir(), ec);
-        fs::path setupPath = StagingDir() / Utf8ToWide(fileName);
         std::string unused;
         if (!HttpGet(Utf8ToWide(url), unused, &setupPath)) break;
         if ((long long)fs::file_size(setupPath, ec) != size || Sha256HexOfFile(setupPath) != sha256) {
@@ -963,7 +980,11 @@ static void RunUpdateCheckOnce(long long currentVersion) {
         snprintf(markerJson, sizeof(markerJson),
                  "{\n  \"version\": %lld,\n  \"fileName\": \"%s\",\n  \"sha256\": \"%s\"\n}\n",
                  newVersion, fileName.c_str(), sha256.c_str());
-        WriteFileBytes(StagedMarkerPath(), markerJson, strlen(markerJson));
+        if (!WriteFileBytes(StagedMarkerPath(), markerJson, strlen(markerJson))) break;
+
+        // Persist the rollback floor only after the payload is verified and staged.
+        state.lastAcceptedManifestSequence = sequence;
+        SaveUpdateState(state);
     } while (false);
 
     ReleaseMutex(mutex);
@@ -1079,18 +1100,42 @@ int RunBackgroundUpdate() {
 }
 
 void RunUninstall() {
+    fs::path exeDir = CurrentExeDir();
+    const bool isPerUser = SameDirectory(exeDir, PerUserInstallDir());
+    const bool isAllUsers = SameDirectory(exeDir, AllUsersInstallDir());
+    // Guard against wiping an arbitrary folder (e.g. build/Debug or Downloads) if invoked
+    // manually with --uninstall outside a real installation directory.
+    if ((!isPerUser && !isAllUsers) || !fs::exists(exeDir / kReleaseJsonName)) {
+        MessageBoxW(nullptr,
+                    L"Uninstall can only be run from an installed copy of Mission Vishwakarma.",
+                    L"Vishwakarma Uninstall", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    if (isAllUsers) {
+        HKEY testKey = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                          0, KEY_WRITE, &testKey) != ERROR_SUCCESS) {
+            MessageBoxW(nullptr,
+                        L"Administrator privileges are required to uninstall the all-users installation.",
+                        L"Vishwakarma Uninstall", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        RegCloseKey(testKey);
+    }
+
     if (MessageBoxW(nullptr, L"Remove Mission Vishwakarma from this computer?",
                     L"Vishwakarma Uninstall", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
-    fs::path exeDir = CurrentExeDir();
     std::error_code ec;
 
-    DeleteUpgradeScheduledTask();
+    if (isPerUser) DeleteUpgradeScheduledTask();
 
     fs::path desktop = KnownFolder(FOLDERID_Desktop);
     if (!desktop.empty()) fs::remove(desktop / L"Vishwakarma.lnk", ec);
 
-    RegDeleteTreeW(HKEY_CURRENT_USER,
+    RegDeleteTreeW(isAllUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma");
 
     fs::remove_all(DataDir(), ec); // Updater state + staging area under %LOCALAPPDATA%.
