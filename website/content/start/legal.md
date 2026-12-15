@@ -79,7 +79,7 @@ Mission Vishwakarma uses third-party open-source libraries. These dependencies a
 | DirectX-Headers | MIT | [https://github.com/microsoft/DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | [Link](https://github.com/microsoft/DirectX-Headers) |
 | LunaSVG | MIT | [https://github.com/sammycage/lunasvg](https://github.com/sammycage/lunasvg) | [Link](https://github.com/sammycage/lunasvg) |
 | fast_float | Apache-2.0 / MIT / BSL-1.0 | [https://github.com/fastfloat/fast_float](https://github.com/fastfloat/fast_float) | [Link](https://github.com/fastfloat/fast_float) |
-| OpenSSL | Apache-2.0 | [https://www.openssl.org/](https://www.openssl.org/) | [Link](https://github.com/openssl/openssl) |
+| wolfSSL | GPLv3 | [https://www.wolfssl.com/](https://www.wolfssl.com/) | [Link](https://github.com/wolfSSL/wolfssl) |
 | wolfSSL | GPLv3 | [https://www.wolfssl.com/](https://www.wolfssl.com/) | [Link](https://github.com/wolfSSL/wolfssl) |
 | CPython | PSF-2.0 | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython) |
 | Protobuf | BSD-3-Clause | [https://protobuf.dev/](https://protobuf.dev/) | [Link](https://github.com/protocolbuffers/protobuf) |

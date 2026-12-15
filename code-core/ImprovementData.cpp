@@ -8,6 +8,7 @@
 #include "ImprovementData.h"
 #include "AccountManager.h"
 
+#include <winsock2.h>
 #include <windows.h>
 #include <shlobj.h>
 #include <knownfolders.h>
@@ -29,7 +30,9 @@
 #include <vector>
 
 #include "sqlite3.h"
-#include <openssl/evp.h>
+#include <wolfssl/options.h>
+#include <wolfssl/wolfcrypt/wc_port.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #pragma comment(lib, "Winhttp.lib")
 #pragma comment(lib, "Dxgi.lib")
@@ -102,12 +105,21 @@ static std::string JsonEscape(const std::string& s) {
 }
 
 static std::string Sha256Hex(const std::string& data) {
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int len = 0;
-    if (EVP_Digest(data.data(), data.size(), digest, &len, EVP_sha256(), nullptr) != 1) return "";
-    char hex[2 * EVP_MAX_MD_SIZE + 1];
-    for (unsigned int i = 0; i < len; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-    return std::string(hex, 2 * len);
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited) return "";
+    wc_Sha256 sha{};
+    if (wc_InitSha256(&sha) != 0) return "";
+    byte digest[WC_SHA256_DIGEST_SIZE]{};
+    std::string result;
+    if (wc_Sha256Update(&sha, (const byte*)data.data(), (word32)data.size()) == 0 &&
+        wc_Sha256Final(&sha, digest) == 0) {
+        char hex[2 * WC_SHA256_DIGEST_SIZE + 1];
+        for (size_t i = 0; i < WC_SHA256_DIGEST_SIZE; i++)
+            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        result.assign(hex, 2 * WC_SHA256_DIGEST_SIZE);
+    }
+    wc_Sha256Free(&sha);
+    return result;
 }
 
 // Version of this installation, read from the release json next to the exe (0 = dev build).

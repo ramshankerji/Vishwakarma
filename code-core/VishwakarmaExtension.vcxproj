@@ -87,7 +87,7 @@
     <None Include="..\code-miscellaneous\CPythonStatic.props" />
   </ItemGroup>
   <!-- The static CPython is rebuilt only when external dependencies change (same policy
-       as VishwakarmaExternal / OpenSSL); build it on demand when absent. -->
+       as VishwakarmaExternal / wolfSSL); build it on demand when absent. -->
   <Target Name="BuildStaticCPythonIfMissing" BeforeTargets="PrepareForBuild" Condition="!Exists('$(CPythonBuildDir)\python313.lib') Or !Exists('$(CPythonBuildDir)\vk_frozen_modules.c')">
     <Message Importance="high" Text="Static CPython not found - running BuildCPython.ps1 (one-time, several minutes)..." />
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(VishwakarmaRoot)code-miscellaneous\BuildCPython.ps1&quot;" />

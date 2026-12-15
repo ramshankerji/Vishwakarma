@@ -8,7 +8,7 @@
 // %LOCALAPPDATA%\Mission Vishwakarma\ImprovementStatistics.db (SQLite) and uploaded to the
 // telemetry server. No personally identifiable information is collected: only off-the-shelf
 // hardware/OS details and aggregate interaction counts. The installation is identified by
-// its Ed25519 public key (AccountManager).
+// its Ed448 public key (AccountManager).
 //
 // Collection cadence (all handled by the dedicated ImprovementDataThread):
 // - Every 5 minutes: one UsageLog row (open/focus seconds, click/key deltas, ribbon actions).

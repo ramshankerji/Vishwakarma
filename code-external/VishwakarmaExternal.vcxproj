@@ -45,7 +45,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <VishwakarmaRoot>$(MSBuildThisFileDirectory)..\</VishwakarmaRoot>
-    <OpenSSLSourceDir>$(MSBuildThisFileDirectory)openssl</OpenSSLSourceDir>
+    <WolfSSLSourceDir>$(MSBuildThisFileDirectory)wolfssl</WolfSSLSourceDir>
     <PocketPyDir>$(MSBuildThisFileDirectory)pocketpy</PocketPyDir>
     <ProtobufSourceDir>$(MSBuildThisFileDirectory)protobuf</ProtobufSourceDir>
     <!-- Config-derived so a Debug build produces build\protobuf-x64-debug (libprotobuf-lited.lib)
@@ -59,13 +59,13 @@
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\External\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\External\Intermediate\</IntDir>
     <TargetName>VishwakarmaExternal</TargetName>
-    <OpenSSLBuildDir>$(VishwakarmaRoot)build\openssl-x64-debug</OpenSSLBuildDir>
+    <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-debug</WolfSSLBuildDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\External\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\External\Intermediate\</IntDir>
     <TargetName>VishwakarmaExternal</TargetName>
-    <OpenSSLBuildDir>$(VishwakarmaRoot)build\openssl-x64-release</OpenSSLBuildDir>
+    <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-release</WolfSSLBuildDir>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -79,10 +79,10 @@
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <PreprocessorDefinitions>FT_STATIC;LUNASVG_BUILD_STATIC;PLUTOVG_BUILD_STATIC;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(OpenSSLBuildDir)\include;$(OpenSSLSourceDir)\include;fast_float\include;zlib;sqlite;libpng-code;freetype\include;lunasvg\include;lunasvg\source;lunasvg\plutovg\include;lunasvg\plutovg\source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(WolfSSLBuildDir);$(WolfSSLSourceDir);fast_float\include;zlib;sqlite;libpng-code;freetype\include;lunasvg\include;lunasvg\source;lunasvg\plutovg\include;lunasvg\plutovg\source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Lib>
-      <AdditionalDependencies>$(OpenSSLBuildDir)\libssl.lib;$(OpenSSLBuildDir)\libcrypto.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Lib>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -99,23 +99,19 @@
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <PreprocessorDefinitions>FT_STATIC;LUNASVG_BUILD_STATIC;PLUTOVG_BUILD_STATIC;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(OpenSSLBuildDir)\include;$(OpenSSLSourceDir)\include;fast_float\include;zlib;sqlite;libpng-code;freetype\include;lunasvg\include;lunasvg\source;lunasvg\plutovg\include;lunasvg\plutovg\source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(WolfSSLBuildDir);$(WolfSSLSourceDir);fast_float\include;zlib;sqlite;libpng-code;freetype\include;lunasvg\include;lunasvg\source;lunasvg\plutovg\include;lunasvg\plutovg\source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Lib>
-      <AdditionalDependencies>$(OpenSSLBuildDir)\libssl.lib;$(OpenSSLBuildDir)\libcrypto.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Lib>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <OpenSSLBuildInput Include="$(MSBuildProjectFullPath)" />
-    <OpenSSLBuildInput Include="$(VishwakarmaRoot)code-miscellaneous\BuildOpenSSL.ps1" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\Configure" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\VERSION.dat" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\build.info" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\Configurations\**\*" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\include\**\*" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\crypto\**\*" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\ssl\**\*" />
-    <OpenSSLBuildInput Include="$(OpenSSLSourceDir)\providers\**\*" />
+    <WolfSSLBuildInput Include="$(MSBuildProjectFullPath)" />
+    <WolfSSLBuildInput Include="$(VishwakarmaRoot)code-miscellaneous\BuildWolfSSL.ps1" />
+    <WolfSSLBuildInput Include="$(WolfSSLSourceDir)\CMakeLists.txt" />
+    <WolfSSLBuildInput Include="$(WolfSSLSourceDir)\wolfssl\**\*" />
+    <WolfSSLBuildInput Include="$(WolfSSLSourceDir)\wolfcrypt\**\*" />
+    <WolfSSLBuildInput Include="$(WolfSSLSourceDir)\src\**\*" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pocketpy\pocketpy.c">
@@ -196,7 +192,7 @@
   <!-- Pre-build: check out all git submodules on a fresh clone so the sources this
        project (and every other) compiles are present. Runs before any dependency is
        consumed; a fast no-op once submodules are initialized. -->
-  <Target Name="InitSubmodules" BeforeTargets="PrepareForBuild;BuildOpenSSL">
+  <Target Name="InitSubmodules" BeforeTargets="PrepareForBuild;BuildWolfSSL">
     <Message Importance="high" Text="Ensuring git submodules are initialized" />
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(VishwakarmaRoot)code-miscellaneous\InitSubmodules.ps1&quot; -RepoRoot &quot;$(VishwakarmaRoot).&quot;" />
   </Target>
@@ -208,9 +204,9 @@
     <Message Importance="high" Text="Seeding libpng-code\pnglibconf.h from prebuilt" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)libpng-code\scripts\pnglibconf.h.prebuilt" DestinationFiles="$(MSBuildThisFileDirectory)libpng-code\pnglibconf.h" />
   </Target>
-  <Target Name="BuildOpenSSL" BeforeTargets="ClCompile" Inputs="@(OpenSSLBuildInput)" Outputs="$(OpenSSLBuildDir)\libcrypto.lib;$(OpenSSLBuildDir)\libssl.lib">
-    <Message Importance="high" Text="Building static OpenSSL $(Configuration)|$(Platform) libraries into $(OpenSSLBuildDir)" />
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(VishwakarmaRoot)code-miscellaneous\BuildOpenSSL.ps1&quot; -SourceDir &quot;$(OpenSSLSourceDir)&quot; -BuildDir &quot;$(OpenSSLBuildDir)&quot; -Configuration &quot;$(Configuration)&quot; -VcVarsAll &quot;$(VCInstallDir)Auxiliary\Build\vcvarsall.bat&quot;" />
+  <Target Name="BuildWolfSSL" BeforeTargets="ClCompile" Inputs="@(WolfSSLBuildInput)" Outputs="$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;$(WolfSSLBuildDir)\wolfssl\options.h">
+    <Message Importance="high" Text="Building static wolfSSL $(Configuration)|$(Platform) library into $(WolfSSLBuildDir)" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(VishwakarmaRoot)code-miscellaneous\BuildWolfSSL.ps1&quot; -SourceDir &quot;$(WolfSSLSourceDir)&quot; -BuildDir &quot;$(WolfSSLBuildDir)&quot; -Configuration &quot;$(Configuration)&quot; -Platform &quot;$(Platform)&quot;" />
   </Target>
   <!-- Post-build: build protoc + static protobuf-lite for the current Configuration|Platform.
        Protobuf is a CMake build separate from this static lib, so it lives under
