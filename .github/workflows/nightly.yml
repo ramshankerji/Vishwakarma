@@ -30,10 +30,8 @@ jobs:
     - name: Checkout submodules (shallow, pinned)
       # External dependencies: only the pinned commit, depth 1, to keep checkout fast,
       # fetched in parallel with --jobs 8. We do NOT init recursively across the board:
-      # openssl carries a large tail of test/provider submodules (gost-engine,
-      # pkcs11-provider, tlsfuzzer, oqs-provider, ... which drag in boringssl-adjacent
-      # repos) and freetype carries "dlg", none of which our build compiles. Init the
-      # top level shallowly, then recurse only into msdf-atlas-gen (needs msdfgen +
+      # freetype carries "dlg", which our build does not compile. Init the top level
+      # shallowly, then recurse only into msdf-atlas-gen (needs msdfgen +
       # artery-font-format). This mirrors code-miscellaneous/InitSubmodules.ps1.
       run: |
         git submodule update --init --depth 1 --jobs 8
@@ -120,11 +118,11 @@ jobs:
       with:
         path: |
           build/Release/External
-          build/openssl-x64-release
+          build/wolfssl-x64-release
         key: >-
-          ${{ runner.os }}-vishwakarma-external-release-${{ hashFiles(
+          ${{ runner.os }}-vishwakarma-external-release-wolfssl-${{ hashFiles(
             'code-external/VishwakarmaExternal.vcxproj',
-            'code-miscellaneous/BuildOpenSSL.ps1',
+            'code-miscellaneous/BuildWolfSSL.ps1',
             'code-external/sqlite/sqlite3.c',
             'code-external/sqlite/sqlite3.h',
             'code-external/lunasvg/include/**',
@@ -137,29 +135,24 @@ jobs:
             'code-external/zlib/*.c',
             'code-external/zlib/*.h',
             'code-external/freetype/include/**',
-            'code-external/openssl/Configure',
-            'code-external/openssl/VERSION.dat',
-            'code-external/openssl/build.info',
-            'code-external/openssl/Configurations/**',
-            'code-external/openssl/include/**',
-            'code-external/openssl/crypto/**',
-            'code-external/openssl/ssl/**',
-            'code-external/openssl/providers/**',
+            'code-external/wolfssl/CMakeLists.txt',
+            'code-external/wolfssl/wolfssl/**',
+            'code-external/wolfssl/wolfcrypt/**',
+            'code-external/wolfssl/src/**',
             'code-external/fast_float/include/**',
             'code-external/fast_float_wrapper.h',
             'code-external/fast_float_wrapper.cpp'
           ) }}
         restore-keys: |
-          ${{ runner.os }}-vishwakarma-external-release-
+          ${{ runner.os }}-vishwakarma-external-release-wolfssl-
 
-    # OpenSSL's Windows Configure step needs Perl; windows-latest runners include Perl by default.
     - name: Build VishwakarmaExternal Static Library
       if: steps.cache-vishwakarma-external.outputs.cache-hit != 'true'
       run: msbuild code-external/VishwakarmaExternal.vcxproj /p:Configuration=Release /p:Platform=x64 /m
 
     # actions/cache restores files with their original (old) mtimes while the submodule
-    # checkout above is brand new, so MSBuild's Inputs/Outputs check on the BuildOpenSSL
-    # target would consider the cached libraries stale and rebuild OpenSSL anyway. Touch
+    # checkout above is brand new, so MSBuild's Inputs/Outputs check on the BuildWolfSSL
+    # target would consider the cached libraries stale and rebuild wolfSSL anyway. Touch
     # the restored outputs so they are newer than the sources. Only on an exact cache hit:
     # after a partial restore-keys restore the rebuild is intentional.
     - name: Refresh Cached VishwakarmaExternal Timestamps
@@ -167,7 +160,7 @@ jobs:
       shell: pwsh
       run: |
         $now = Get-Date
-        Get-ChildItem "build/openssl-x64-release", "build/Release/External" -Recurse -File |
+        Get-ChildItem "build/wolfssl-x64-release", "build/Release/External" -Recurse -File |
           ForEach-Object { $_.LastWriteTime = $now }
 
     - name: Install System Dependencies (CLOC)
@@ -186,13 +179,15 @@ jobs:
     - name: Install Pip Packages (MSDF atlas generation)
       run: pip install fonttools pillow
 
-    # Builds Vishwakarma.exe + VishwakarmaSetup.exe, signs both with MV-CodeSigner-01.pfx,
-    # and produces Vishwakarma_UserSetup_win10_win11_x64.exe + Vishwakarma_release_details.json
-    # + .sig (Ed25519). Without the RELEASE_SIGN_PASSWORD secret everything is built unsigned.
+    # Builds Vishwakarma.exe + VishwakarmaSetup.exe, Authenticode-signs them with
+    # MV-CodeSigner-02.pfx, and produces Vishwakarma_UserSetup_win10_win11_x64.exe +
+    # Vishwakarma_release_details.json + .sig (Ed448 via ManifestSignTool.exe).
     - name: Build, Sign and Package Release
       env:
         RELEASE_SIGN_PASSWORD: ${{ secrets.RELEASE_SIGN_PASSWORD }}
         RELEASE_SIGN_PFX_B64: ${{ secrets.RELEASE_SIGN_PFX_B64 }}
+        MANIFEST_SIGN_PASSWORD: ${{ secrets.MANIFEST_SIGN_PASSWORD }}
+        MANIFEST_SIGN_KEY_B64: ${{ secrets.MANIFEST_SIGN_KEY_B64 }}
       shell: pwsh
       run: powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous/GenerateRelease.ps1 -Mode Package -Configuration Release
 
@@ -282,7 +277,7 @@ jobs:
       run: |
         gh release delete nightly --cleanup-tag -y || echo "No existing nightly release to delete"
         # Create the new release and upload the setup exe (stable name, so the website Download
-        # button URL never changes), the signed manifest and its Ed25519 signature.
+        # button URL never changes), the signed manifest and its Ed448 signature.
         $assets = @(
           "build/Release/Vishwakarma_UserSetup_win10_win11_x64.exe",
           "build/Release/Vishwakarma_release_details.json"

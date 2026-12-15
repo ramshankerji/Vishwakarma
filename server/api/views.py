@@ -93,7 +93,7 @@ def _rate_limited(key: str) -> bool:
 def logs(request):
     """Telemetry ingestion endpoint used by Vishwakarma.exe (ImprovementData.cpp).
 
-    The request is authenticated by the Ed25519 chain: installation key signs the session
+    The request is authenticated by the Ed448 chain: installation key signs the session
     key, session key signs the body (X-MV-Signature header). Nothing in the payload is
     personally identifiable; the installation public key is the only identifier."""
     body = request.body
@@ -106,10 +106,10 @@ def logs(request):
     if not isinstance(payload, dict):
         return JsonResponse({"status": "error", "reason": "invalid json"}, status=400)
 
-    installation_key = str(payload.get("installationPublicKey", ""))[:64]
-    session_key = str(payload.get("sessionPublicKey", ""))[:64]
-    session_signature = str(payload.get("sessionKeySignature", ""))[:96]
-    body_signature = request.headers.get("X-MV-Signature", "")[:96]
+    installation_key = str(payload.get("installationPublicKey", ""))[:128]
+    session_key = str(payload.get("sessionPublicKey", ""))[:128]
+    session_signature = str(payload.get("sessionKeySignature", ""))[:160]
+    body_signature = request.headers.get("X-MV-Signature", "")[:160]
     if not verify_request(installation_key, session_key, session_signature,
                           body_signature, body):
         logger.warning("Rejected /api/logs request with invalid signature chain.")

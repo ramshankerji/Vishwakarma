@@ -15,6 +15,7 @@
 
 #include "SoftwareUpdate.h"
 
+#include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -34,9 +35,11 @@
 
 #ifndef VISHWAKARMA_INSTALLER
 #include <winhttp.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/bio.h>
+#include <wolfssl/options.h>
+#include <wolfssl/wolfcrypt/wc_port.h>
+#include <wolfssl/wolfcrypt/ed448.h>
+#include <wolfssl/wolfcrypt/sha256.h>
+#include <wolfssl/wolfcrypt/asn_public.h>
 #pragma comment(lib, "Winhttp.lib")
 #endif
 
@@ -54,10 +57,11 @@ static const wchar_t* kManifestUrl =
 static const wchar_t* kManifestSigUrl =
     L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Vishwakarma_release_details.json.sig";
 
-// Ed25519 public key matching code-miscellaneous/ManifestSigner-01.key (signingKeyId ManifestSigner-01).
+// Ed448 public key matching offline ManifestSigner-02.key (signingKeyId ManifestSigner-02).
 static const char* kManifestPublicKeyPem =
     "-----BEGIN PUBLIC KEY-----\n"
-    "MCowBQYDK2VwAyEAn6g084etWA+9uyagwgiI4sc757rwx2tDMI+RwMXWKzo=\n"
+    "MEMwBQYDK2VxAzoAmXzXhTor0q722aNXv+eFtiSDhFRzxwFKfVAwsLfulj+hbUUz\n"
+    "zjveCEJB9oXRSjxDWmNXDqBeexYA\n"
     "-----END PUBLIC KEY-----\n";
 
 // Resource IDs inside VishwakarmaSetup.exe. Must match VishwakarmaSetup.rc.
@@ -655,7 +659,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         UpdateState st = LoadUpdateState();
         st.lastInstalledVersion = newVersion;
         SaveUpdateState(st);
-        // Ed25519 installation identity key pair: created here at install time; the
+        // Ed448 installation identity key pair: created here at install time; the
         // application re-creates it on launch if it ever goes missing.
         AccountManager::EnsureInstallationKey();
 
@@ -696,45 +700,57 @@ void RequestImmediateSoftwareUpdateCheck() {
     g_immediateCheckRequested.store(true, std::memory_order_relaxed);
 }
 
-// ------------------------------------------------------------------ Crypto (OpenSSL, static)
+// ------------------------------------------------------------------ Crypto (wolfSSL, static)
 static std::string Sha256HexOfFile(const fs::path& p) {
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited) return "";
     std::ifstream f(p, std::ios::binary);
     if (!f) return "";
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (!ctx) return "";
+    wc_Sha256 sha{};
+    if (wc_InitSha256(&sha) != 0) return "";
     std::string result;
-    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1) {
-        char buf[65536];
-        while (f.read(buf, sizeof(buf)) || f.gcount() > 0)
-            EVP_DigestUpdate(ctx, buf, (size_t)f.gcount());
-        unsigned char digest[EVP_MAX_MD_SIZE];
-        unsigned int len = 0;
-        if (EVP_DigestFinal_ex(ctx, digest, &len) == 1) {
-            char hex[2 * EVP_MAX_MD_SIZE + 1];
-            for (unsigned int i = 0; i < len; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-            result.assign(hex, 2 * len);
+    bool ok = true;
+    char buf[65536];
+    while (f.read(buf, sizeof(buf)) || f.gcount() > 0) {
+        if (wc_Sha256Update(&sha, (const byte*)buf, (word32)f.gcount()) != 0) {
+            ok = false;
+            break;
         }
     }
-    EVP_MD_CTX_free(ctx);
+    byte digest[WC_SHA256_DIGEST_SIZE]{};
+    if (ok && wc_Sha256Final(&sha, digest) == 0) {
+        char hex[2 * WC_SHA256_DIGEST_SIZE + 1];
+        for (size_t i = 0; i < WC_SHA256_DIGEST_SIZE; i++)
+            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        result.assign(hex, 2 * WC_SHA256_DIGEST_SIZE);
+    }
+    wc_Sha256Free(&sha);
     return result;
 }
 
 static bool VerifyManifestSignature(const std::string& manifest, const std::string& signature) {
-    BIO* bio = BIO_new_mem_buf(kManifestPublicKeyPem, -1);
-    if (!bio) return false;
-    EVP_PKEY* key = PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
-    if (!key) return false;
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited) return false;
+    if (signature.size() != ED448_SIG_SIZE) return false;
+    byte der[256]{};
+    int derLen = wc_PubKeyPemToDer((const unsigned char*)kManifestPublicKeyPem,
+                                   (int)strlen(kManifestPublicKeyPem), der, (int)sizeof(der));
+    if (derLen <= 0) return false;
+
+    ed448_key key{};
+    if (wc_ed448_init(&key) != 0) return false;
     bool ok = false;
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (ctx) {
-        // Pure Ed25519: no separate digest, EVP_DigestVerify over the whole message.
-        if (EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, key) == 1)
-            ok = EVP_DigestVerify(ctx, (const unsigned char*)signature.data(), signature.size(),
-                                  (const unsigned char*)manifest.data(), manifest.size()) == 1;
-        EVP_MD_CTX_free(ctx);
+    word32 idx = 0;
+    if (wc_Ed448PublicKeyDecode(der, &idx, &key, (word32)derLen) == 0) {
+        int verified = 0;
+        // Pure RFC 8032 Ed448 (empty context): verify over the whole manifest bytes.
+        if (wc_ed448_verify_msg((const byte*)signature.data(), (word32)signature.size(),
+                                (const byte*)manifest.data(), (word32)manifest.size(),
+                                &verified, &key, nullptr, 0) == 0) {
+            ok = (verified == 1);
+        }
     }
-    EVP_PKEY_free(key);
+    wc_ed448_free(&key);
     return ok;
 }
 
@@ -904,6 +920,8 @@ static void RunUpdateCheckOnce(long long currentVersion) {
         long long validUntil = ParseIso8601Utc(JsonString(manifest, "validUntil"));
         if (validUntil == 0 || now > validUntil) break; // Expired or malformed manifest.
         if (JsonString(manifest, "appId") != "MissionVishwakarma") break;
+        if (JsonString(manifest, "signatureScheme") != "Ed448") break;
+        if (JsonString(manifest, "signingKeyId") != "ManifestSigner-02") break;
 
         UpdateState state = LoadUpdateState();
         std::string sequence = JsonString(manifest, "manifestSequence");

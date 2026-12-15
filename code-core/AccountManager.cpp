@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Installation + session Ed25519 identity keys. See AccountManager.h for the design.
+// Installation + session Ed448 identity keys. See AccountManager.h for the design.
 // Compiled into both Vishwakarma.exe and VishwakarmaSetup.exe (VISHWAKARMA_INSTALLER).
 
 #include "AccountManager.h"
 
+#include <winsock2.h>
 #include <windows.h>
 #include <shlobj.h>
 #include <knownfolders.h>
@@ -14,11 +15,14 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <vector>
 
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/bio.h>
+#include <wolfssl/options.h>
+#include <wolfssl/wolfcrypt/wc_port.h>
+#include <wolfssl/wolfcrypt/ed448.h>
+#include <wolfssl/wolfcrypt/asn_public.h>
+#include <wolfssl/wolfcrypt/coding.h>
+#include <wolfssl/wolfcrypt/random.h>
+#include <wolfssl/wolfcrypt/misc.h>
 
 namespace fs = std::filesystem;
 
@@ -36,102 +40,139 @@ fs::path CredentialsDir() {
 fs::path InstallationKeyPath() { return CredentialsDir() / L"InstallationKey.pem"; }
 fs::path InstallationPubPath() { return CredentialsDir() / L"InstallationKey.pub"; }
 
-std::string Base64Encode(const unsigned char* data, size_t size) {
-    std::string out(4 * ((size + 2) / 3) + 1, '\0');
-    int n = EVP_EncodeBlock((unsigned char*)out.data(), data, (int)size);
-    if (n <= 0) return "";
-    out.resize(n);
+std::string Base64Encode(const byte* data, word32 size) {
+    word32 outLen = 4 * ((size + 2) / 3) + 1;
+    std::string out(outLen, '\0');
+    if (Base64_Encode_NoNl(data, size, (byte*)out.data(), &outLen) != 0) return "";
+    out.resize(outLen);
     return out;
 }
 
 // In-memory state, initialized once per process by InitializeOnLaunch().
 std::mutex g_mutex;
-EVP_PKEY* g_installationKey = nullptr; // Loaded private key.
-EVP_PKEY* g_sessionKey = nullptr;      // Per-launch private key, never persisted.
+ed448_key g_installationKey{};
+bool g_hasInstallationKey = false;
+ed448_key g_sessionKey{}; // Per-launch private key, never persisted.
+bool g_hasSessionKey = false;
 std::string g_installationPublicB64;
 std::string g_sessionPublicB64;
 std::string g_sessionSignatureB64;
 
-EVP_PKEY* GenerateEd25519() {
-    EVP_PKEY* key = nullptr;
-    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
-    if (!ctx) return nullptr;
-    if (EVP_PKEY_keygen_init(ctx) != 1 || EVP_PKEY_keygen(ctx, &key) != 1) key = nullptr;
-    EVP_PKEY_CTX_free(ctx);
-    return key;
+bool GenerateEd448(ed448_key& key) {
+    WC_RNG rng{};
+    if (wc_InitRng(&rng) != 0) return false;
+    bool ok = wc_ed448_init(&key) == 0 &&
+              wc_ed448_make_key(&rng, ED448_KEY_SIZE, &key) == 0;
+    wc_FreeRng(&rng);
+    if (!ok) wc_ed448_free(&key);
+    return ok;
 }
 
-bool RawPublicKeyBase64(EVP_PKEY* key, std::string& out) {
-    unsigned char raw[32];
-    size_t rawLen = sizeof(raw);
-    if (EVP_PKEY_get_raw_public_key(key, raw, &rawLen) != 1) return false;
+bool RawPublicKeyBase64(const ed448_key& key, std::string& out) {
+    byte raw[ED448_PUB_KEY_SIZE]{};
+    word32 rawLen = sizeof(raw);
+    if (wc_ed448_export_public(&key, raw, &rawLen) != 0 || rawLen != ED448_PUB_KEY_SIZE)
+        return false;
     out = Base64Encode(raw, rawLen);
     return !out.empty();
 }
 
-// Pure Ed25519 signature over message, base64 encoded. Empty on failure.
-std::string SignBase64(EVP_PKEY* key, const unsigned char* msg, size_t msgLen) {
-    std::string result;
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (!ctx) return result;
-    unsigned char sig[64];
-    size_t sigLen = sizeof(sig);
-    if (EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, key) == 1 &&
-        EVP_DigestSign(ctx, sig, &sigLen, msg, msgLen) == 1)
-        result = Base64Encode(sig, sigLen);
-    EVP_MD_CTX_free(ctx);
-    return result;
+// Pure RFC 8032 Ed448 signature (empty context) over message, base64 encoded. Empty on failure.
+std::string SignBase64(ed448_key& key, const byte* msg, word32 msgLen) {
+    byte sig[ED448_SIG_SIZE]{};
+    word32 sigLen = sizeof(sig);
+    if (wc_ed448_sign_msg(msg, msgLen, sig, &sigLen, &key, nullptr, 0) != 0 ||
+        sigLen != ED448_SIG_SIZE)
+        return "";
+    return Base64Encode(sig, sigLen);
 }
 
-EVP_PKEY* LoadInstallationKeyFromDisk() {
+bool LoadInstallationKeyFromDisk(ed448_key& key) {
     std::ifstream f(InstallationKeyPath(), std::ios::binary);
-    if (!f) return nullptr;
+    if (!f) return false;
     std::string pem((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    BIO* bio = BIO_new_mem_buf(pem.data(), (int)pem.size());
-    if (!bio) return nullptr;
-    EVP_PKEY* key = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
-    if (key && EVP_PKEY_id(key) != EVP_PKEY_ED25519) { EVP_PKEY_free(key); key = nullptr; }
-    return key;
-}
+    if (pem.empty()) return false;
 
-bool WritePemToFile(const fs::path& path, bool isPrivate, EVP_PKEY* key) {
-    BIO* bio = BIO_new(BIO_s_mem());
-    if (!bio) return false;
-    bool ok = isPrivate
-        ? PEM_write_bio_PKCS8PrivateKey(bio, key, nullptr, nullptr, 0, nullptr, nullptr) == 1
-        : PEM_write_bio_PUBKEY(bio, key) == 1;
-    if (ok) {
-        char* data = nullptr;
-        long size = BIO_get_mem_data(bio, &data);
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        ok = f && size > 0;
-        if (ok) { f.write(data, size); ok = f.good(); }
+    byte der[512]{};
+    int derLen = wc_KeyPemToDer((const unsigned char*)pem.data(), (int)pem.size(),
+                                der, (int)sizeof(der), nullptr);
+    wc_ForceZero(pem.data(), (word32)pem.size());
+    if (derLen <= 0) {
+        wc_ForceZero(der, sizeof(der));
+        return false;
     }
-    BIO_free(bio);
+
+    bool ok = false;
+    if (wc_ed448_init(&key) == 0) {
+        word32 idx = 0;
+        if (wc_Ed448PrivateKeyDecode(der, &idx, &key, (word32)derLen) == 0) {
+            if (!key.pubKeySet) {
+                byte pub[ED448_PUB_KEY_SIZE]{};
+                ok = wc_ed448_make_public(&key, pub, sizeof(pub)) == 0;
+            } else {
+                ok = true;
+            }
+        }
+        if (!ok) wc_ed448_free(&key);
+    }
+    wc_ForceZero(der, sizeof(der));
     return ok;
 }
 
-// Loads the installation key, generating and persisting a new pair when missing/corrupt.
-// Caller must hold g_mutex. Returns the loaded key (owned by g_installationKey).
-EVP_PKEY* EnsureInstallationKeyLocked() {
-    if (g_installationKey) return g_installationKey;
-    g_installationKey = LoadInstallationKeyFromDisk();
-    if (!g_installationKey) {
-        EVP_PKEY* key = GenerateEd25519();
-        if (!key) return nullptr;
+bool WritePemToFile(const fs::path& path, bool isPrivate, const ed448_key& key) {
+    byte der[512]{};
+    int derLen = isPrivate
+        ? wc_Ed448PrivateKeyToDer(&key, der, (word32)sizeof(der))
+        : wc_Ed448PublicKeyToDer(&key, der, (word32)sizeof(der), 1);
+    if (derLen <= 0) {
+        wc_ForceZero(der, sizeof(der));
+        return false;
+    }
+
+    byte pem[1024]{};
+    int pemLen = wc_DerToPem(der, (word32)derLen, pem, (word32)sizeof(pem),
+                             isPrivate ? PKCS8_PRIVATEKEY_TYPE : PUBLICKEY_TYPE);
+    wc_ForceZero(der, sizeof(der));
+    if (pemLen <= 0) {
+        wc_ForceZero(pem, sizeof(pem));
+        return false;
+    }
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    bool ok = static_cast<bool>(f);
+    if (ok) {
+        f.write((const char*)pem, pemLen);
+        ok = f.good();
+    }
+    wc_ForceZero(pem, sizeof(pem));
+    return ok;
+}
+
+// Loads the installation key, generating and persisting a new pair when missing/corrupt
+// (or when upgrading from a legacy Ed25519 InstallationKey.pem).
+// Caller must hold g_mutex.
+bool EnsureInstallationKeyLocked() {
+    if (g_hasInstallationKey) return true;
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited) return false;
+    if (LoadInstallationKeyFromDisk(g_installationKey)) {
+        g_hasInstallationKey = true;
+    } else {
+        ed448_key key{};
+        if (!GenerateEd448(key)) return false;
         std::error_code ec;
         fs::create_directories(CredentialsDir(), ec);
         if (!WritePemToFile(InstallationKeyPath(), true, key)) {
-            EVP_PKEY_free(key);
-            return nullptr;
+            wc_ed448_free(&key);
+            return false;
         }
         WritePemToFile(InstallationPubPath(), false, key); // Convenience copy, best effort.
         g_installationKey = key;
+        g_hasInstallationKey = true;
     }
     if (g_installationPublicB64.empty())
         RawPublicKeyBase64(g_installationKey, g_installationPublicB64);
-    return g_installationKey;
+    return !g_installationPublicB64.empty();
 }
 
 } // namespace
@@ -140,30 +181,31 @@ namespace AccountManager {
 
 bool EnsureInstallationKey() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return EnsureInstallationKeyLocked() != nullptr;
+    return EnsureInstallationKeyLocked();
 }
 
 bool InitializeOnLaunch() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    EVP_PKEY* installation = EnsureInstallationKeyLocked();
-    if (!installation) return false;
-    if (g_sessionKey) return true; // Already initialized this launch.
+    if (!EnsureInstallationKeyLocked()) return false;
+    if (g_hasSessionKey) return true; // Already initialized this launch.
 
-    EVP_PKEY* session = GenerateEd25519();
-    if (!session) return false;
+    ed448_key session{};
+    if (!GenerateEd448(session)) return false;
 
-    unsigned char sessionRaw[32];
-    size_t sessionRawLen = sizeof(sessionRaw);
-    if (EVP_PKEY_get_raw_public_key(session, sessionRaw, &sessionRawLen) != 1) {
-        EVP_PKEY_free(session);
+    byte sessionRaw[ED448_PUB_KEY_SIZE]{};
+    word32 sessionRawLen = sizeof(sessionRaw);
+    if (wc_ed448_export_public(&session, sessionRaw, &sessionRawLen) != 0 ||
+        sessionRawLen != ED448_PUB_KEY_SIZE) {
+        wc_ed448_free(&session);
         return false;
     }
-    std::string signature = SignBase64(installation, sessionRaw, sessionRawLen);
+    std::string signature = SignBase64(g_installationKey, sessionRaw, sessionRawLen);
     if (signature.empty()) {
-        EVP_PKEY_free(session);
+        wc_ed448_free(&session);
         return false;
     }
     g_sessionKey = session;
+    g_hasSessionKey = true;
     g_sessionPublicB64 = Base64Encode(sessionRaw, sessionRawLen);
     g_sessionSignatureB64 = signature;
     return true;
@@ -186,8 +228,8 @@ std::string SessionKeySignatureBase64() {
 
 std::string SignWithSessionKey(const std::string& message) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_sessionKey) return "";
-    return SignBase64(g_sessionKey, (const unsigned char*)message.data(), message.size());
+    if (!g_hasSessionKey) return "";
+    return SignBase64(g_sessionKey, (const byte*)message.data(), (word32)message.size());
 }
 
 } // namespace AccountManager

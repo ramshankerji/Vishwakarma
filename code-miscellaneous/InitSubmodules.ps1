@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Ensures every git submodule this repository builds is checked out before the build
-# consumes its sources. All of our external dependencies (openssl, protobuf, freetype,
+# consumes its sources. All of our external dependencies (wolfssl, protobuf, freetype,
 # libpng, zlib, lunasvg, cpython, ...) live as submodules under code-external, so a
 # fresh clone has empty submodule directories until they are initialized.
 #
@@ -10,11 +10,9 @@
 # "git submodule update" step. This is wired as the earliest pre-build step of
 # VishwakarmaExternal (see VishwakarmaExternal.vcxproj), the first project in the .sln.
 #
-# We deliberately do NOT init recursively across the board: openssl carries a large tail
-# of test/provider submodules (gost-engine, pkcs11-provider, tlsfuzzer, oqs-provider,
-# ... which in turn drag in boringssl-adjacent repos) and freetype carries "dlg", none
-# of which our build compiles. Instead we init the top-level submodules shallowly and
-# recurse only into the ones whose own nested submodules are actually required.
+# We deliberately do NOT init recursively across the board: freetype carries "dlg",
+# which our build does not compile. Instead we init the top-level submodules shallowly
+# and recurse only into the ones whose own nested submodules are actually required.
 #
 # It is a fast no-op once the submodules are present: it only shells out to git when a
 # required submodule is still uninitialized. Assumes git is installed and on PATH.
