@@ -8,7 +8,7 @@ a Cloudflare tunnel as **https://mv-server.ramshanker.in**.
 
 | URL           | Method | Purpose |
 |---------------|--------|---------|
-| `/api/logs`   | POST   | Telemetry ingestion. Ed25519 signature chain required (see below). |
+| `/api/logs`   | POST   | Telemetry ingestion. Ed448 signature chain required (see below). |
 | `/api/login`  | POST   | Reserved for future AccountManager based login. CORS allowed **only** from `https://mv.ramshanker.in` (future website telemetry). Returns 501 for now. |
 | `/api/stats`  | GET    | Public dashboard of global, aggregated usage statistics (cached 10 minutes). |
 | `/api/health` | GET    | Plain `ok` for tunnel / uptime monitoring. |
@@ -18,7 +18,7 @@ a Cloudflare tunnel as **https://mv-server.ramshanker.in**.
 No accounts, no cookies, no PII. Each installation authenticates cryptographically
 (mirrors `code-core/AccountManager.cpp`):
 
-1. The installer creates a per-installation Ed25519 key pair; the public key is the
+1. The installer creates a per-installation Ed448 key pair; the public key is the
    installation's only identity.
 2. On every application launch, an ephemeral session key pair is created; its public key
    is signed by the installation key (`sessionKeySignature` in the body).

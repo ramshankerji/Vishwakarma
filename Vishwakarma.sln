@@ -21,6 +21,11 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VishwakarmaExtension", "cod
 		{15843AF6-EF3F-46D5-9321-BAB4770DB14C} = {15843AF6-EF3F-46D5-9321-BAB4770DB14C}
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ManifestSignTool", "code-core\ManifestSignTool.vcxproj", "{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}"
+	ProjectSection(ProjectDependencies) = postProject
+		{4AF7E5DE-34F4-4F63-B34B-02966188D3E1} = {4AF7E5DE-34F4-4F63-B34B-02966188D3E1}
+	EndProjectSection
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "code-miscellaneous", "code-miscellaneous", "{7E3F2B31-D7C2-49F7-8E40-8F8B7F8D56E6}"
 	ProjectSection(SolutionItems) = preProject
 		code-miscellaneous\GenerateDataStorageProtobuf.ps1 = code-miscellaneous\GenerateDataStorageProtobuf.ps1
@@ -48,6 +53,10 @@ Global
 		{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}.Debug|x64.Build.0 = Debug|x64
 		{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}.Release|x64.ActiveCfg = Release|x64
 		{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}.Release|x64.Build.0 = Release|x64
+		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Debug|x64.ActiveCfg = Debug|x64
+		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Debug|x64.Build.0 = Debug|x64
+		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Release|x64.ActiveCfg = Release|x64
+		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

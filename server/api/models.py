@@ -5,11 +5,11 @@ from django.db import models
 
 
 class Installation(models.Model):
-    """One installed copy of Vishwakarma, identified solely by its Ed25519 public key.
+    """One installed copy of Vishwakarma, identified solely by its Ed448 public key.
 
     The public key is generated locally by the installer and carries no personally
     identifiable information."""
-    public_key = models.CharField(max_length=64, unique=True)  # Base64 of 32 raw bytes.
+    public_key = models.CharField(max_length=128, unique=True)  # Base64 of 57 raw bytes (76 chars).
     first_seen = models.DateTimeField(auto_now_add=True)
     last_seen = models.DateTimeField(auto_now=True)
     app_version = models.BigIntegerField(default=0)

@@ -7,7 +7,7 @@ This chapter describes our software installer and self-update mechanism. Earlier
 ## Configurations
 Vishwakarma_UserSetup_win10_win11_x64.exe  (self-contained installer, Vishwakarma.exe and its release json embedded inside)  
 Vishwakarma_release_details.json  (the release manifest which installed clients poll for updates)  
-Vishwakarma_release_details.json.sig  (Ed25519 signature over the manifest bytes)  
+Vishwakarma_release_details.json.sig  (Ed448 signature over the manifest bytes)  
 
 The setup filename carries no version suffix: the release URL stays constant so the website Download button is a static link that never breaks. The version number lives only in the manifest `version` field and inside the executable's own version resource (see below).  
 
@@ -24,7 +24,7 @@ Content of Vishwakarma_release_details.json
   "manifestSequence": 20260702-210033-abcdefgh, // YYYMMDD-HHMMSS-8CharCommitHash
   "generatedAt": "2026-07-02T10:30:00Z",
   "validUntil": "2026-08-02T10:30:00Z", //30 days max.
-  "signatureScheme": "Ed25519",
+  "signatureScheme": "Ed448",
   "signingKeyId": "release-key-2026-01",
   "releases": [
     {
@@ -59,7 +59,7 @@ Every time an app launches, it will launch an update service thread. Update thre
 -Switch active version on restart
 -Abort if udpate fails
 
-Running app does: Download setup EXE, Verify SHA-256, Verify Authenticode (ED25519). On app restart, launch:
+Running app does: Download setup EXE, Verify SHA-256, Verify Ed448 manifest signature. On app restart, launch:
   Vishwakarma_UserSetup_win10_win11_x64.exe --update --no-launch
 Then launch new Vishwakarma.exe
 
@@ -124,7 +124,7 @@ Phase 1 is implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, co
 
 **Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the nightly GitHub release assets. Committing the freshly generated manifest to the repository root from CI would push to `main` and re-trigger the nightly workflow in an infinite loop. The copy at the repository root is a committed snapshot of the last locally packaged release, kept for transparency and as the spec-mandated record.
 
-**Client does not verify Authenticode; SHA-256 + Ed25519 are the security anchor.** Our code signing certificate (MV-CodeSigner-01) chains to our own self-signed root, which is not in the Microsoft trust store, so WinVerifyTrust would always fail on user machines. Binaries ARE Authenticode-signed (with RFC 3161 timestamp), but the updater trusts the Ed25519 signature over the manifest plus the SHA-256 hash of the downloaded setup. The manifest therefore carries `"authenticodeRequired": false`. This flips to true the day we purchase a certificate chaining to the Microsoft trust store.
+**Client does not verify Authenticode; SHA-256 + Ed448 are the security anchor.** Our code signing certificate (MV-CodeSigner-02) chains to our own self-signed root, which is not in the Microsoft trust store, so WinVerifyTrust would always fail on user machines. Binaries ARE Authenticode-signed (with RFC 3161 timestamp), but the updater trusts the Ed448 signature over the manifest plus the SHA-256 hash of the downloaded setup. The manifest therefore carries `"authenticodeRequired": false`. This flips to true the day we purchase a certificate chaining to the Microsoft trust store.
 
 **Update apply sequence.** The design said: launch `setup --update --no-launch`, then launch the new Vishwakarma.exe. An exiting application cannot launch the new exe after the install finishes (it would have to outlive the install). Instead the application launches the staged setup with `--update` only and exits; the installer swaps the binary and relaunches the new Vishwakarma.exe itself. The `VishwakarmaUpgrade` scheduled task is the one exception: it passes `--update --no-launch`, because there the update was never requested by the user and a window appearing on its own would be a surprise. `--no-launch` is also available for scripted installs.
 
@@ -138,7 +138,9 @@ Phase 1 is implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, co
 
 **Version resource in the executable.** `Vishwakarma.exe` and the setup exe both embed a `VS_VERSION_INFO` resource so that Right-click -> Properties -> Details shows the build metadata: the version number (`git rev-list --count HEAD`) in *File version* / *Product version*, and the 8-char commit hash plus the UTC build date in *Product version* and *Comments*. `code-miscellaneous/GenerateVersionHeader.ps1` writes `VersionGenerated.h` into the project `IntDir` during each project's pre-build event; both `.rc` files include it. The header is only rewritten when its contents change, so unchanged same-day builds don't force a resource recompile.
 
-**Signing keys.** Manifest signing uses Ed25519 key `ManifestSigner-01` (`code-miscellaneous/ManifestSigner-01.key`, password-encrypted; public key hardcoded in SoftwareUpdate.cpp). Authenticode uses `MV-CodeSigner-01.pfx`, which is NOT committed (`.gitignore` excludes `*.pfx`); CI receives it as base64 secret `RELEASE_SIGN_PFX_B64` and the shared password as secret `RELEASE_SIGN_PASSWORD`. Unsigned CI builds (secrets absent) produce no `.sig`, and clients correctly refuse to update from them.
+**Signing keys (two-set split).**
+1. **Binary Authenticode signing (RSA-4096):** Windows Authenticode (`signtool.exe` / WinVerifyTrust) does not support Ed448 certificates, so executable signing uses an offline RSA-4096 Root CA (`RootCA-MV-02`) signing an RSA-4096 code-signing certificate (`MV-CodeSigner-02.pfx`, SHA-256 + RFC 3161 timestamp). Never committed (`.gitignore` excludes `*.pfx` and `*.key`); CI receives it via `RELEASE_SIGN_PFX_B64` and `RELEASE_SIGN_PASSWORD`.
+2. **Release manifest & transport/identity signing (Ed448):** Manifest signing uses Ed448 key `ManifestSigner-02` via separate secrets `MANIFEST_SIGN_KEY_B64` and `MANIFEST_SIGN_PASSWORD`, signed with the native wolfSSL-linked `ManifestSignTool.exe` (zero Perl/OpenSSL CLI dependency); its public key is pinned in `code-core/SoftwareUpdate.cpp`. Server↔Client, Client↔Client, and local Installation/Session identities (`AccountManager.cpp` + backend) all use pure RFC 8032 Ed448. Unsigned CI builds (secrets absent) produce no `.sig`, and clients correctly refuse to update from them.
 
 Not yet implemented (later phases as planned): peer-to-peer discovery and the 2^14 port listener, chunked/resumable downloads, rollback after failed launch (`lastRejectedBadVersion` is persisted but nothing sets it yet), delta updates, and key rotation.
 
