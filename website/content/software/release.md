@@ -86,11 +86,11 @@ No chunking of Download binary. We are still very small. Content-Range shall be 
 
 Installation on windows happens by default (double click by user) on followling location. It  doesn't need any administrative privilege. Since admin access is blocked in most mature enterprise.
 
-"C:\Users\<UserID>\AppData\Local\Programs\Mission Vishwakarma\Vishwakarma.exe"  
+"C:\Users\<UserID>\AppData\Local\Programs\MissionVishwakarma\Vishwakarma.exe"  
 
 However if the installer is provided with a command line option --allUsers than the installation is tried in following folder. If no permission, than installation still happens at above location.
 
-"C:\Program Files\Mission Vishwakarma\Vishwakarma.exe"
+"C:\Program Files\MissionVishwakarma\Vishwakarma.exe"
 
 A shortcut is always created at the Desktop of the user, and upon completion of installation, application is always launched by default.
 
@@ -122,7 +122,7 @@ Update module keeps listening on socket connection on any vacant port between 2^
 
 Phase 1 is implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, compiled into both Vishwakarma.exe and VishwakarmaSetup.exe), packaged by `code-miscellaneous/GenerateRelease.ps1` and published by the nightly GitHub Actions workflow. The following deliberate deviations from the design above exist:
 
-**Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the nightly GitHub release assets. Committing the freshly generated manifest to the repository root from CI would push to `main` and re-trigger the nightly workflow in an infinite loop. The copy at the repository root is a committed snapshot of the last locally packaged release, kept for transparency and as the spec-mandated record.
+**Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the nightly GitHub release assets. Committing the freshly generated manifest to the repository root from CI would push to `main` and re-trigger the nightly workflow in an infinite loop, so `GenerateRelease.ps1` writes the manifest and `.sig` only under `build\<Configuration>\`.
 
 **Client does not verify Authenticode; SHA-256 + Ed448 are the security anchor.** Our code signing certificate (MV-CodeSigner-02) chains to our own self-signed root, which is not in the Microsoft trust store, so WinVerifyTrust would always fail on user machines. Binaries ARE Authenticode-signed (with RFC 3161 timestamp), but the updater trusts the Ed448 signature over the manifest plus the SHA-256 hash of the downloaded setup. The manifest therefore carries `"authenticodeRequired": false`. This flips to true the day we purchase a certificate chaining to the Microsoft trust store.
 
@@ -150,7 +150,7 @@ There are two independent update triggers, both of which ultimately run the same
 
 **1. In-app update thread (while the app is running).** Every launch of `Vishwakarma.exe` starts a background thread (`StartSoftwareUpdateThread`) that sleeps a random offset — spec says 10 minutes to 4 hours; the implementation picks a fresh random 10–240 minute delay (intentional jitter/spread) each cycle — then fetches the signed manifest, decides whether an update applies, and stages it. The Check Update ribbon button (last ribbon group) skips the remaining wait and runs the cycle immediately. This covers users who leave the application open for long sessions. The thread is disabled for developer / unpackaged builds (version 0). Once a cycle leaves a verified newer setup staged, the app shows a "Restart to Update" toast in the bottom-right corner of every window.
 
-**2. `VishwakarmaUpgrade` scheduled task (while the app is closed).** So that users who rarely leave the app open still receive updates, the installer registers a per-user Windows scheduled task that launches the app headless to perform one update check and exit. It is created (and idempotently repaired) on every per-user install/update — only for the default `%LocalAppData%\Programs\Mission Vishwakarma` location — by `CreateUpgradeScheduledTask`, and removed on uninstall by `DeleteUpgradeScheduledTask`.
+**2. `VishwakarmaUpgrade` scheduled task (while the app is closed).** So that users who rarely leave the app open still receive updates, the installer registers a per-user Windows scheduled task that launches the app headless to perform one update check and exit. It is created (and idempotently repaired) on every per-user install/update — only for the default `%LocalAppData%\Programs\MissionVishwakarma` location — by `CreateUpgradeScheduledTask`, and removed on uninstall by `DeleteUpgradeScheduledTask`.
 
 The task is registered with `schtasks.exe`:
 
@@ -176,8 +176,8 @@ Setup executable — `Vishwakarma_UserSetup_win10_win11_x64.exe` (handled in `co
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Interactive per-user install into `%LocalAppData%\Programs\Mission Vishwakarma`; shows the license prompt and launches the app on completion. |
-| `--allUsers` | Try to install into `C:\Program Files\Mission Vishwakarma`; silently falls back to the per-user location if permission is denied. |
+| *(none)* | Interactive per-user install into `%LocalAppData%\Programs\MissionVishwakarma`; shows the license prompt and launches the app on completion. |
+| `--allUsers` | Try to install into `C:\Program Files\MissionVishwakarma`; silently falls back to the per-user location if permission is denied. |
 | `--update` | Silent in-place update: skip the license prompt and the desktop shortcut, swap the running binary and relaunch the new `Vishwakarma.exe`. This is how a staged update is applied on restart. |
 | `--no-launch` | Do not launch the application after the install finishes. Combined with `--update` by the scheduled task so a background upgrade never opens a window; also intended for scripted installs. |
 
@@ -204,7 +204,7 @@ Distributing Vishwakarma through the Microsoft Store as an **MSIX** package prov
 
 * **Zero external runtime dependencies:** Both `code-core/Vishwakarma.vcxproj` and `code-core/VishwakarmaExtension.vcxproj` link the static `/MT` CRT (`MultiThreaded`) and static libraries (`VishwakarmaExternal.lib`, `python313.lib`, protobuf), so no VC++ Redistributable framework packages are needed.
 * **Read-only install folder safe for extensions:** `code-core/VishwakarmaExtension.cpp` already sets `config.write_bytecode = 0`, preventing CPython from writing `__pycache__` into the read-only `WindowsApps` install directory.
-* **Writable state outside the install folder:** `AccountManager.cpp`, `ImprovementData.cpp`, and `SoftwareUpdate.cpp` write under `%LOCALAPPDATA%\Mission Vishwakarma` (and importer logs go to `%TEMP%`), not beside `Vishwakarma.exe`. *(When testing the packaged build, verify how Desktop Bridge `%LOCALAPPDATA%` redirection affects sharing or isolating state with standalone installs.)*
+* **Writable state outside the install folder:** `AccountManager.cpp`, `ImprovementData.cpp`, and `SoftwareUpdate.cpp` write under `%LOCALAPPDATA%\MissionVishwakarma` (and Debug importer logs go to `%TEMP%`), not beside `Vishwakarma.exe`. *(When testing the packaged build, verify how Desktop Bridge `%LOCALAPPDATA%` redirection affects sharing or isolating state with standalone installs.)*
 
 #### Changes needed when implementing MSIX
 

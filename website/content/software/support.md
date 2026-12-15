@@ -191,7 +191,7 @@ Locked implementation decisions:
   every cycle; at shutdown the thread makes one final short-timeout sync attempt (the
   ImprovementData "final partial row" idea). A message typed and never delivered before a
   kill is lost — accepted for v1.
-* **Marker file** `%LOCALAPPDATA%\Mission Vishwakarma\SupportChat.txt` (next to
+* **Marker file** `%LOCALAPPDATA%\MissionVishwakarma\SupportChat.txt` (next to
   `ImprovementStatistics.db`), containing one number: the last-read server message id.
   Its existence means "this installation has a conversation". **No marker and nothing
   queued → the thread does nothing at all** — the 99 % of installations that never

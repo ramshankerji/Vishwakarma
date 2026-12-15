@@ -11,7 +11,7 @@ metadata:
 DESIGNED ONLY (2026-07-21): `website/content/software/theme.md`. Nothing implemented.
 
 Single setting in tab 0 Settings view: System(1)/Light(2)/Dark(3), plus two background
-overrides (scene3d/page2d, `#RRGGBB` in a new `%LOCALAPPDATA%\Mission Vishwakarma\Settings.txt`
+overrides (scene3d/page2d, `#RRGGBB` in a new `%LOCALAPPDATA%\MissionVishwakarma\Settings.txt`
 — the app's FIRST settings file, key=value, unknown keys preserved). Both palettes constexpr in
 colors.h (`kUIColorsLight/Dark`); `struct UIColors` moves there from UserInterface.h.
 
