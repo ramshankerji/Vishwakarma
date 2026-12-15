@@ -66,7 +66,7 @@ static fs::path DataDir() {
     fs::path result;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) result = p;
     if (p) CoTaskMemFree(p);
-    return result / L"Mission Vishwakarma";
+    return result / L"MissionVishwakarma";
 }
 
 static std::string WideToUtf8(const std::wstring& w) {
@@ -543,7 +543,7 @@ static void CollectHardwareStatistics(std::string& payloadJson, std::string& fin
 }
 
 // =================================================================================
-// LOCAL SQLITE STORAGE : %LOCALAPPDATA%\Mission Vishwakarma\ImprovementStatistics.db
+// LOCAL SQLITE STORAGE : %LOCALAPPDATA%\MissionVishwakarma\ImprovementStatistics.db
 // =================================================================================
 
 static bool ExecSql(sqlite3* db, const char* sql) {

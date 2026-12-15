@@ -155,7 +155,7 @@ In the unlikely event of a data breach involving your personal or system informa
 * Telemetry Settings: You can disable data collection through the application settings (Planned for future; not yet available in the current pre-alpha user interface)
 * Limited Collection Mode: Minimal data collection option for essential functionality only (Planned for future; not yet available in the current pre-alpha user interface)
 * Current Pre-Alpha Alternatives: Until in-app telemetry settings are implemented, users who do not wish to transmit telemetry from this official binary distribution may decline installation, block outbound network connections to the telemetry server (currently mv-server.ramshanker.in; URL may change in future), or inspect, modify, and rebuild the Software from source code under GNU AGPLv3
-* Uninstallation: Uninstalling the Software removes the application and deletes its local data folder (%LOCALAPPDATA%\Mission Vishwakarma), including the local statistics database (ImprovementStatistics.db) and installation keys (Credentials\InstallationKey.pem), which stops all future data collection. Previously uploaded server records remain governed by Section 4.2 unless erased under Section 5.2
+* Uninstallation: Uninstalling the Software removes the application and deletes its local data folder (%LOCALAPPDATA%\MissionVishwakarma), including the local statistics database (ImprovementStatistics.db) and installation keys (Credentials\InstallationKey.pem), which stops all future data collection. Previously uploaded server records remain governed by Section 4.2 unless erased under Section 5.2
 
 5.2 Data Subject Rights (GDPR and Similar Laws)
 
@@ -170,7 +170,7 @@ Where applicable by law, you have the right to:
 
 To exercise these rights, contact us at: mv@ramshanker.in
 
-Because telemetry records on our server are keyed solely by your locally generated Ed25519 installation public key (with no name, email, or account attached), requests to access, export, or erase telemetry data must include your installation public key (stored at %LOCALAPPDATA%\Mission Vishwakarma\Credentials\InstallationKey.pub) prior to uninstalling the Software.
+Because telemetry records on our server are keyed solely by your locally generated Ed448 installation public key (with no name, email, or account attached), requests to access, export, or erase telemetry data must include your installation public key (stored at %LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pub) prior to uninstalling the Software.
 
 5.3 Limitations on Rights
 

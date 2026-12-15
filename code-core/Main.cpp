@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include "resource.h"
 #include <shellscalingapi.h> // For PROCESS_PER_MONITOR_DPI_AWARE.
+#include <shellapi.h>        // For CommandLineToArgvW.
 #include <commdlg.h>
 
 // External Library we depend upon.
@@ -780,10 +781,17 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
     // Headless command-line modes: the every-6-days scheduled task launches us with --background-update
     // and "Apps & features" launches us with --uninstall. Both run without any window and exit
     // before graphics start up, so none of the copy / render / engineering threads are created.
-    if (lpCmdLine) {
-        if (wcsstr(lpCmdLine, L"--background-update")) return RunBackgroundUpdate();
-        if (wcsstr(lpCmdLine, L"--uninstall")) { RunUninstall(); return 0; }
+    bool backgroundUpdate = false;
+    bool uninstall = false;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; argv && i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--background-update") == 0) backgroundUpdate = true;
+        else if (_wcsicmp(argv[i], L"--uninstall") == 0) uninstall = true;
     }
+    if (argv) LocalFree(argv);
+    if (backgroundUpdate) return RunBackgroundUpdate();
+    if (uninstall) { RunUninstall(); return 0; }
 
     #ifdef _DEBUG
         AllocateConsoleWindow();// Only allocate console in debug builds

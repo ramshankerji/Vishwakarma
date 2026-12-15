@@ -62,7 +62,7 @@ per-theme palettes are defined in `code-core/colors.h`.
 - Data tree text colour already flips by content (`useDarkDataTreeText`, `UserInterface.cpp`
   ~line 975) — dark text over the light Page2D/Scene3D canvases, white otherwise. The condition
   is keyed on container type, which becomes wrong the moment canvases can be dark (§6).
-- Settings persistence: **none exists yet**. `%LOCALAPPDATA%\Mission Vishwakarma\` is the
+- Settings persistence: **none exists yet**. `%LOCALAPPDATA%\MissionVishwakarma\` is the
   established per-installation data folder (`AccountManager.cpp` ~line 26,
   `ImprovementData.cpp` ~line 449). This feature introduces the first settings file.
 - System theme detection: none exists. No `dwmapi` usage anywhere yet either, so OS title bars
@@ -120,7 +120,7 @@ per-theme palettes are defined in `code-core/colors.h`.
     0 (light) unconditionally and never applies the remap or dark background. Paper wins.
 11. **The splash screen is brand, not theme.** `kSplashBackgroundColor` / `kSplashTextColor`
     and the tricolour logo stay identical in both themes.
-12. **Settings live in a new plain-text file** `%LOCALAPPDATA%\Mission Vishwakarma\Settings.txt`
+12. **Settings live in a new plain-text file** `%LOCALAPPDATA%\MissionVishwakarma\Settings.txt`
     (§8) — the file that tabs.md's Launcher open question ("likely next to the AccountManager
     identity data") anticipated. Read once at startup on the UI thread **before render threads
     launch**; rewritten in full on every change. The UI thread is the only reader and writer.
@@ -299,7 +299,7 @@ remap; anything hardcoded joins the §5 inventory.
 
 ## 9. Settings persistence
 
-First settings file of the application: `%LOCALAPPDATA%\Mission Vishwakarma\Settings.txt`,
+First settings file of the application: `%LOCALAPPDATA%\MissionVishwakarma\Settings.txt`,
 UTF-8, one `key = value` per line, no comments, unknown keys preserved on rewrite (the file is
 read into an ordered key→value map, mutated, written back whole — future features like the
 Launcher's recent files add keys without a format change).

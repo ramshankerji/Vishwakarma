@@ -264,7 +264,7 @@ shipped `.exe`; the check runs in CI.
 ### P3a — Installation private key is stored in plaintext
 
 **Finding.** `AccountManager.cpp` writes the installation Ed25519 private key to
-`%LOCALAPPDATA%\Mission Vishwakarma\Credentials\InstallationKey.pem` via
+`%LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem` via
 `PEM_write_bio_PKCS8PrivateKey(..., nullptr /*cipher*/, ...)` — **unencrypted**. No DPAPI, no
 `CryptProtectData`.
 

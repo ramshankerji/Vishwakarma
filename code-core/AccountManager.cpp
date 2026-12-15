@@ -28,13 +28,13 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// %LOCALAPPDATA%\Mission Vishwakarma\Credentials : same base folder as SoftwareUpdate.cpp.
+// %LOCALAPPDATA%\MissionVishwakarma\Credentials : same base folder as SoftwareUpdate.cpp.
 fs::path CredentialsDir() {
     PWSTR p = nullptr;
     fs::path result;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) result = p;
     if (p) CoTaskMemFree(p);
-    return result / L"Mission Vishwakarma" / L"Credentials";
+    return result / L"MissionVishwakarma" / L"Credentials";
 }
 
 fs::path InstallationKeyPath() { return CredentialsDir() / L"InstallationKey.pem"; }

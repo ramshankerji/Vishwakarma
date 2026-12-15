@@ -97,7 +97,6 @@ $configureArgs = @(
 ) + $generatorArgs + @(
     "-A", $Platform,
     "-DBUILD_SHARED_LIBS=OFF",
-    "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
     "-DCMAKE_MSVC_RUNTIME_LIBRARY=$runtime",
     "-DWOLFSSL_ED448=yes",
     "-DWOLFSSL_SHA256=yes",

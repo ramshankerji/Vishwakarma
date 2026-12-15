@@ -5,7 +5,7 @@
 #include <cstdint>
 
 // Anonymous usage statistics + system metrics, stored locally in
-// %LOCALAPPDATA%\Mission Vishwakarma\ImprovementStatistics.db (SQLite) and uploaded to the
+// %LOCALAPPDATA%\MissionVishwakarma\ImprovementStatistics.db (SQLite) and uploaded to the
 // telemetry server. No personally identifiable information is collected: only off-the-shelf
 // hardware/OS details and aggregate interaction counts. The installation is identified by
 // its Ed448 public key (AccountManager).

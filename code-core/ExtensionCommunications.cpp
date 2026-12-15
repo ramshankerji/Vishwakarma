@@ -91,11 +91,13 @@ std::wstring ExecutableDirectory() {
     return std::filesystem::path(path).parent_path().wstring();
 }
 
+#ifdef _DEBUG
 std::wstring StdImportTempPath(const wchar_t* leaf) {
     wchar_t tempDir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDir);
     return std::wstring(tempDir) + leaf;
 }
+#endif
 
 // Per-importer constants: which bundled extension to launch and where its
 // diagnostics land. Every importer worker speaks the same wire protocol.
@@ -118,16 +120,24 @@ constexpr ImporterProfile kDxfImporter{
     L"vishwakarma_dxf_import_result.log",
     "[dxf-importer]" };
 
-// Writes a one-line outcome marker so an import can be verified independently
-// of the app's console (which is redirected to its own window via AllocConsole).
+// Writes a one-line outcome marker in Debug builds so an import can be verified
+// independently of the app's console (which is redirected to its own window via
+// AllocConsole). Disabled in Release to avoid fixed-name %TEMP% files and leaking
+// full user file paths.
 void WriteImportResultMarker(const ImporterProfile& profile, const std::string& line) {
+#ifdef _DEBUG
     std::ofstream marker(std::filesystem::path(StdImportTempPath(profile.resultMarkerLeaf)),
         std::ios::binary | std::ios::trunc);
     if (marker) marker << line << "\n";
+#else
+    (void)profile;
+    (void)line;
+#endif
 }
 
-std::string TailOfStderrLog(const std::wstring& logPath) {
-    std::ifstream log(std::filesystem::path(logPath), std::ios::binary);
+std::string TailOfStderrLog(const ImporterProfile& profile) {
+#ifdef _DEBUG
+    std::ifstream log(std::filesystem::path(StdImportTempPath(profile.stderrLogLeaf)), std::ios::binary);
     if (!log) return {};
     log.seekg(0, std::ios::end);
     const std::streamoff size = log.tellg();
@@ -136,6 +146,10 @@ std::string TailOfStderrLog(const std::wstring& logPath) {
     std::string text(static_cast<size_t>(tail), '\0');
     log.read(text.data(), tail);
     return text;
+#else
+    (void)profile;
+    return {};
+#endif
 }
 
 struct WorkerProcess {
@@ -186,9 +200,15 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
     SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
 
-    // Worker stderr goes to a log file so parse tracebacks are diagnosable.
+#ifdef _DEBUG
+    // Worker stderr goes to a log file in Debug builds so parse tracebacks are diagnosable.
     HANDLE stderrLog = CreateFileW(StdImportTempPath(profile.stderrLogLeaf).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
         &inheritable, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+#else
+    // In Release builds, sink worker stderr to NUL rather than writing fixed-name %TEMP% logs.
+    HANDLE stderrLog = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+#endif
 
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -584,7 +604,7 @@ ImportedStructuralModel* RunQueuedStdImport(uint64_t payloadId, std::string& err
     }
 
     if (!resultReceived) {
-        const std::string stderrTail = TailOfStderrLog(StdImportTempPath(kStdImporter.stderrLogLeaf));
+        const std::string stderrTail = TailOfStderrLog(kStdImporter);
         if (!stderrTail.empty()) error += "\n\nWorker stderr:\n" + stderrTail;
         WriteImportResultMarker(kStdImporter, "FAILED: " + error.substr(0, 500));
         return nullptr; // WorkerProcess destructor terminates the worker.
@@ -680,7 +700,7 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
     }
 
     if (!resultReceived) {
-        const std::string stderrTail = TailOfStderrLog(StdImportTempPath(kDxfImporter.stderrLogLeaf));
+        const std::string stderrTail = TailOfStderrLog(kDxfImporter);
         if (!stderrTail.empty()) error += "\n\nWorker stderr:\n" + stderrTail;
         WriteImportResultMarker(kDxfImporter, "FAILED: " + error.substr(0, 500));
         return nullptr; // WorkerProcess destructor terminates the worker.

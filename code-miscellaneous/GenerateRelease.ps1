@@ -12,7 +12,7 @@
 #                     3. generate EmbeddedReleaseDetails.json
 #                     4. msbuild VishwakarmaSetup.vcxproj
 #                     5. Authenticode-sign + rename the setup exe (stable name)
-#                     6. write Vishwakarma_release_details.json at repo root + Ed448 .sig
+#                     6. write Vishwakarma_release_details.json + Ed448 .sig into build\<Config>\
 #                        via native ManifestSignTool.exe (wolfSSL, zero Perl/OpenSSL CLI).
 #
 # Credentials (kept separate and NEVER committed to git):
@@ -30,7 +30,9 @@ param(
     [string]$PfxPassword = "",
 
     [string]$ManifestKeyPath = "",
-    [string]$ManifestPassword = ""
+    [string]$ManifestPassword = "",
+
+    [switch]$RequireSigned
 )
 
 $ErrorActionPreference = "Stop"
@@ -164,12 +166,22 @@ try {
 
     $signtool = $null
     if ($PfxPassword -and (-not $PfxPath -or -not (Test-Path $PfxPath))) {
+        if ($RequireSigned) { throw "MV-CodeSigner-02.pfx not found (-PfxPath or RELEASE_SIGN_PFX_B64)." }
         Write-Warning "MV-CodeSigner-02.pfx not found (-PfxPath or RELEASE_SIGN_PFX_B64); exes will be UNSIGNED."
     } elseif ($PfxPassword) {
         $signtool = Find-SignTool
-        if (-not $signtool) { Write-Warning "signtool.exe not found under Windows Kits; exes will be UNSIGNED." }
+        if (-not $signtool) {
+            if ($RequireSigned) { throw "signtool.exe not found under Windows Kits." }
+            Write-Warning "signtool.exe not found under Windows Kits; exes will be UNSIGNED."
+        }
     } else {
+        if ($RequireSigned) { throw "No Authenticode password (RELEASE_SIGN_PASSWORD / -PfxPassword)." }
         Write-Warning "No Authenticode password (RELEASE_SIGN_PASSWORD / -PfxPassword); exes will be UNSIGNED."
+    }
+
+    $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path $ManifestKeyPath))
+    if ($RequireSigned -and -not $canSignManifest) {
+        throw "No Ed448 manifest key/password (MANIFEST_SIGN_KEY_B64 + MANIFEST_SIGN_PASSWORD); required by -RequireSigned."
     }
 
     # 1. Build the application first, so the setup exe embeds the final (signed) binary.
@@ -244,13 +256,12 @@ try {
   "minimumAllowedVersion": 1
 }
 "@
-    $manifestPath = Join-Path $repoRoot "Vishwakarma_release_details.json"
+    $manifestPath = Join-Path $buildDir "Vishwakarma_release_details.json"
     [System.IO.File]::WriteAllText($manifestPath, $manifest, (New-Object System.Text.UTF8Encoding $false))
-    Copy-Item $manifestPath (Join-Path $buildDir "Vishwakarma_release_details.json") -Force
     Write-Host "Wrote $manifestPath"
 
     # 4. Ed448 signature over the manifest bytes (raw 114-byte .sig) via native ManifestSignTool.exe.
-    if ($ManifestPassword -and $ManifestKeyPath -and (Test-Path $ManifestKeyPath)) {
+    if ($canSignManifest) {
         msbuild (Join-Path $repoRoot "code-core\ManifestSignTool.vcxproj") /p:Configuration=$Configuration /p:Platform=x64 /m
         if ($LASTEXITCODE -ne 0) { throw "ManifestSignTool.vcxproj build failed." }
 
@@ -262,7 +273,9 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "ManifestSignTool Ed448 signing failed." }
         }
         finally { Remove-Item Env:VW_MANIFEST_PW -ErrorAction SilentlyContinue }
-        Copy-Item $sigPath (Join-Path $buildDir "Vishwakarma_release_details.json.sig") -Force
+        if (-not (Test-Path $sigPath) -or (Get-Item $sigPath).Length -ne 114) {
+            throw "Expected 114-byte Ed448 signature at $sigPath."
+        }
         Write-Host "Wrote $sigPath"
     } else {
         Write-Warning "No Ed448 manifest key/password (MANIFEST_SIGN_KEY_B64 + MANIFEST_SIGN_PASSWORD); .sig skipped."
