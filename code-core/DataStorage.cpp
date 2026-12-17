@@ -1426,6 +1426,10 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
                 SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
                 return false;
             }
+            if (objectType == ObjectType::Text2D &&
+                static_cast<const Cad2DTextRecordCPU*>(obj2D)->text.empty()) {
+                continue; // Skip empty Text2D rows cleanly on load (matching BuildRowsFromTab on save).
+            }
 
             obj2D->persistedId = objectId;
             obj2D->persistedParentId = parentId;

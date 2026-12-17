@@ -151,6 +151,8 @@ void GpuRenderThread(int monitorId, int refreshRate) {
         PublishVisibleCountReadback(threadRes.cullScratch);
 
         bool didRender = false;
+        uint16_t renderedWindowSlots[MV_MAX_WINDOWS] = {};
+        uint16_t renderedWindowCount = 0;
         // Picks recorded this frame; promoted to in-flight (with the frame's fence) after Signal.
         std::vector<PickPassContext*> pendingPickCtxs;
 
@@ -198,6 +200,13 @@ void GpuRenderThread(int monitorId, int refreshRate) {
             if (window.currentMonitorIndex != monitorId) continue; // Skip the windows not on this monitor.
             // The Safety Switch: If migrating, pretend this window doesn't exist for now.
             if (window.isMigrating) continue;
+            // Skip minimized windows so we don't stall Present(1, 0) on an occluded/iconic swapchain;
+            // if all windows on this monitor are minimized, the idle branch below keeps renderFence
+            // advancing so GpuCopyThread can keep pruning retired GPU resources.
+            if (window.isMinimized.load(std::memory_order_acquire) ||
+                (window.hWnd && IsIconic(window.hWnd))) {
+                continue;
+            }
 
             // Resize handling. Render thread might have signalled windows resize. Trigger it if required.
             if (window.resizeState.load(std::memory_order_acquire) == 1) {
@@ -390,6 +399,9 @@ void GpuRenderThread(int monitorId, int refreshRate) {
             threadRes.commandList->ResourceBarrier(1, &rttBackToSRV);
 
             didRender = true;
+            if (renderedWindowCount < MV_MAX_WINDOWS) {
+                renderedWindowSlots[renderedWindowCount++] = windowList[wi];
+            }
         } // End of loop over all windows on this monitor.
 
         // Close & Execute ONCE after recording all windows.
@@ -406,12 +418,13 @@ void GpuRenderThread(int monitorId, int refreshRate) {
             Without VSync, it was going 650fps(FullHD) on Laptop GPU with 25 Pyramid only geometry.
             */
 
-            for (uint16_t wi = 0; wi < windowCount; ++wi) {
-                SingleUIWindow& window = allWindows[windowList[wi]];
+            for (uint16_t ri = 0; ri < renderedWindowCount; ++ri) {
+                SingleUIWindow& window = allWindows[renderedWindowSlots[ri]];
 
                 if (window.currentMonitorIndex != monitorId) continue;
                 if (window.isResizing) continue;
                 if (window.isMigrating) continue;
+                if (!window.dx.swapChain) continue;
                 HRESULT hr = window.dx.swapChain->Present(1, 0);
                 if (FAILED(hr)) { std::cerr << "Present failed: " << hr << std::endl; }
                 // Do NOT Handle Fences here. It will be handled after all windows are presented.
