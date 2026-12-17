@@ -23,6 +23,11 @@
 #include "ExtensionCommunications.h"
 #include "ExtensionIPC.pb.h"
 #include "RenderPage2D.h" // Cad2DIsActivePage2D: DXF imports need an open Page2D.
+#include "SoftwareUpdate.h"
+
+#include <wolfssl/options.h>
+#include <wolfssl/wolfcrypt/wc_port.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #include <windows.h>
 #include <commdlg.h>
@@ -86,9 +91,36 @@ std::string Utf8FromWide(const std::wstring& wide) {
 }
 
 std::wstring ExecutableDirectory() {
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return std::filesystem::path(path).parent_path().wstring();
+    return CoreVersionDir();
+}
+
+// Computes lowercase SHA-256 of an already-opened handle (rewinding it first).
+std::string Sha256HexOfHandle(HANDLE fileHandle) {
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited || fileHandle == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(fileHandle, zero, nullptr, FILE_BEGIN)) return {};
+    wc_Sha256 sha{};
+    if (wc_InitSha256(&sha) != 0) return {};
+    bool ok = true;
+    byte buf[65536];
+    DWORD read = 0;
+    while (ReadFile(fileHandle, buf, sizeof(buf), &read, nullptr) && read > 0) {
+        if (wc_Sha256Update(&sha, buf, static_cast<word32>(read)) != 0) {
+            ok = false;
+            break;
+        }
+    }
+    byte digest[WC_SHA256_DIGEST_SIZE]{};
+    std::string result;
+    if (ok && wc_Sha256Final(&sha, digest) == 0) {
+        char hex[2 * WC_SHA256_DIGEST_SIZE + 1];
+        for (size_t i = 0; i < WC_SHA256_DIGEST_SIZE; ++i)
+            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        result.assign(hex, 2 * WC_SHA256_DIGEST_SIZE);
+    }
+    wc_Sha256Free(&sha);
+    return result;
 }
 
 #ifdef _DEBUG
@@ -185,6 +217,30 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
         return false;
     }
 
+    // In installed (non-dev) builds, verify VishwakarmaExtension.exe SHA-256 against the
+    // Ed448-signed manifest's workerExeSha256 while holding a FILE_SHARE_READ handle across
+    // CreateProcessW so the binary cannot be swapped between check and launch (TOCTOU).
+    HANDLE workerLockHandle = INVALID_HANDLE_VALUE;
+    if (!CoreIsDevMode()) {
+        const std::string expectedHash = CoreWorkerExeSha256();
+        if (expectedHash.size() != 64) {
+            error = "Extension worker hash missing from verified release manifest.";
+            return false;
+        }
+        workerLockHandle = CreateFileW(workerExe.c_str(), GENERIC_READ, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (workerLockHandle == INVALID_HANDLE_VALUE) {
+            error = "Could not open VishwakarmaExtension.exe for integrity verification.";
+            return false;
+        }
+        const std::string actualHash = Sha256HexOfHandle(workerLockHandle);
+        if (actualHash != expectedHash) {
+            CloseHandle(workerLockHandle);
+            error = "VishwakarmaExtension.exe failed SHA-256 integrity verification.";
+            return false;
+        }
+    }
+
     SECURITY_ATTRIBUTES inheritable{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
 
     HANDLE stdinRead = nullptr, stdinWrite = nullptr;
@@ -194,6 +250,7 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
         error = "CreatePipe failed";
         if (stdinRead) CloseHandle(stdinRead);
         if (stdinWrite) CloseHandle(stdinWrite);
+        if (workerLockHandle != INVALID_HANDLE_VALUE) CloseHandle(workerLockHandle);
         return false;
     }
     // Only the child-side ends may be inherited by the worker.
@@ -224,6 +281,8 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
     const BOOL created = CreateProcessW(workerExe.c_str(), commandLine.data(), nullptr, nullptr,
         TRUE /*inherit handles*/, CREATE_NO_WINDOW, nullptr, extensionDir.c_str(),
         &startup, &worker.process);
+
+    if (workerLockHandle != INVALID_HANDLE_VALUE) CloseHandle(workerLockHandle);
 
     // Child-side handles are duplicated into the worker; release the host copies.
     CloseHandle(stdinRead);

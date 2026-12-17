@@ -50,11 +50,13 @@
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\SetupIntermediate\</IntDir>
     <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-debug</WolfSSLBuildDir>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\SetupIntermediate\</IntDir>
     <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-release</WolfSSLBuildDir>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -63,11 +65,12 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>VISHWAKARMA_INSTALLER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS /utf-8 /external:templates- %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -76,11 +79,10 @@
     </Link>
     <ResourceCompile>
       <PreprocessorDefinitions>VW_DEBUG_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <PreBuildEvent>
-      <Command>powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateVersionHeader.ps1" -OutDir "$(IntDir)."
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateRelease.ps1" -Mode EmbeddedJson -Configuration $(Configuration)</Command>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateVersionHeader.ps1" -OutDir "$(IntDir)."</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -92,11 +94,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscel
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>VISHWAKARMA_INSTALLER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS /utf-8 /external:templates- %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -106,11 +109,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscel
       <AdditionalDependencies>User32.lib;Shell32.lib;Ole32.lib;Uuid.lib;Advapi32.lib;Ws2_32.lib;Crypt32.lib;$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
-      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <PreBuildEvent>
-      <Command>powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateVersionHeader.ps1" -OutDir "$(IntDir)."
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateRelease.ps1" -Mode EmbeddedJson -Configuration $(Configuration)</Command>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscellaneous\GenerateVersionHeader.ps1" -OutDir "$(IntDir)."</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -119,12 +121,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscel
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="AccountManager.h" />
-    <ClInclude Include="SoftwareUpdate.h" />
+    <ClInclude Include="LauncherHostApi.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="VishwakarmaSetup.rc" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="VishwakarmaLauncher.vcxproj">
+      <Project>{8c4f2a1e-6b3d-4e91-9a25-3f7c1d8e5b40}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
     <ProjectReference Include="Vishwakarma.vcxproj">
       <Project>{15843af6-ef3f-46d5-9321-bab4770db14c}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
@@ -136,6 +143,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\code-miscel
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
   </ItemGroup>
+  <!-- Stages OfflinePayload.zip when VishwakarmaSetup is built directly from Visual Studio.
+       GenerateRelease.ps1 passes /p:SkipOfflinePayloadGen=true after staging its signed zip. -->
+  <Target Name="StageOfflinePayloadZip" BeforeTargets="ResourceCompile" Condition="'$(SkipOfflinePayloadGen)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\code-miscellaneous\GenerateRelease.ps1&quot; -Mode OfflinePayload -Configuration $(Configuration)" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
