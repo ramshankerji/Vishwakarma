@@ -7,6 +7,7 @@
 
 #include "ImprovementData.h"
 #include "AccountManager.h"
+#include "SoftwareUpdate.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -122,11 +123,11 @@ static std::string Sha256Hex(const std::string& data) {
     return result;
 }
 
-// Version of this installation, read from the release json next to the exe (0 = dev build).
+// Version of this installation: provided by the launcher from the verified manifest (0 = dev build).
 static long long InstalledAppVersion() {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    fs::path jsonPath = fs::path(buf).parent_path() / L"Vishwakarma_release_details.json";
+    int64_t v = CoreInstalledVersion();
+    if (v > 0) return v;
+    fs::path jsonPath = fs::path(CoreVersionDir()) / L"Vishwakarma_release_details.json";
     std::ifstream f(jsonPath, std::ios::binary);
     if (!f) return 0;
     std::string json((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

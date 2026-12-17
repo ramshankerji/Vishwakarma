@@ -3104,10 +3104,9 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
     }
 
-    // "Restart to Update" toast: the update thread has downloaded, verified and staged a newer
-    // setup; it gets applied on the next launch (SoftwareUpdateOnAppLaunch). Bottom-right corner,
-    // purely informational. Symmetric grey/white colours are channel-order agnostic.
-    if (g_softwareUpdateStagedForRestart.load(std::memory_order_relaxed)) {
+    // "Restart to Update" toast: the launcher's update thread has installed a newer verified
+    // version folder ready for the next launch. Bottom-right corner, purely informational.
+    if (SoftwareUpdateIsStagedForRestart()) {
         const char32_t* toastText = LocalizedUIString(UITextID::RestartToUpdate);
         const float toastPaddingXPx = 3.0f * pixelsPerMMx;
         const float toastMarginPx = 3.0f * pixelsPerMMy;

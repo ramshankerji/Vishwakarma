@@ -3,7 +3,7 @@ title: "Installation / System Requirement"
 seotitle: "Download & Install — Windows 10/11 System Requirements | Mission Vishwakarma"
 weight: 11101
 ---
-If download didn't start automatically, click the link : [Download Vishwakarma Setup directly](https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Vishwakarma_UserSetup_win10_win11_x64.exe)  
+If download didn't start automatically, click the link : [Download Vishwakarma Setup directly](https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_UserSetup_win10_win11_x64.exe)  
 
 ## Installation on Windows
 Double click the downloaded `Vishwakarma_UserSetup_win10_win11_x64.exe`. No administrator privilege is needed. The setup installs the application to:

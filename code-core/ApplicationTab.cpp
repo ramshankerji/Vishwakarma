@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ApplicationTab.h"
+#include "SoftwareUpdate.h"
 #include "विश्वकर्मा.h"
 #include "UserInterface.h"
 #include "colors.h"
@@ -326,10 +327,11 @@ const std::vector<std::string>& LicenseLines() {
     static std::vector<std::string> lines;
     static std::once_flag once;
     std::call_once(once, []() {
-        HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_LICENSE_MD), RT_RCDATA);
-        HGLOBAL loaded = res ? LoadResource(nullptr, res) : nullptr;
+        HMODULE coreMod = CoreModuleHandle();
+        HRSRC res = FindResourceW(coreMod, MAKEINTRESOURCEW(IDR_LICENSE_MD), RT_RCDATA);
+        HGLOBAL loaded = res ? LoadResource(coreMod, res) : nullptr;
         const char* data = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
-        const DWORD size = res ? SizeofResource(nullptr, res) : 0;
+        const DWORD size = res ? SizeofResource(coreMod, res) : 0;
         if (!data || size == 0) {
             lines.emplace_back("License resource (LICENSE.md) could not be loaded.");
             return;

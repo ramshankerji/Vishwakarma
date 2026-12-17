@@ -181,29 +181,27 @@ jobs:
     - name: Install Pip Packages (MSDF atlas generation)
       run: pip install fonttools pillow
 
-    # Builds Vishwakarma.exe + VishwakarmaSetup.exe, Authenticode-signs them with
-    # MV-CodeSigner-02.pfx, and produces Vishwakarma_UserSetup_win10_win11_x64.exe +
-    # Vishwakarma_release_details.json + .sig (Ed448 via ManifestSignTool.exe).
-    - name: Build, Sign and Package Release
+    # Builds Release VishwakarmaCore.dll + VishwakarmaExtension.exe, packages the versioned
+    # BetaTest payload zip (YYYYMMDD.BetaTest.<hash8>), and writes Vishwakarma_release_details.json
+    # + 114-byte Ed448 .sig via ManifestSignTool.exe (no CA Authenticode on BetaTest).
+    - name: Build, Sign and Package BetaTest Payload
       env:
-        RELEASE_SIGN_PASSWORD: ${{ secrets.RELEASE_SIGN_PASSWORD }}
-        RELEASE_SIGN_PFX_B64: ${{ secrets.RELEASE_SIGN_PFX_B64 }}
         MANIFEST_SIGN_PASSWORD: ${{ secrets.MANIFEST_SIGN_PASSWORD }}
         MANIFEST_SIGN_KEY_B64: ${{ secrets.MANIFEST_SIGN_KEY_B64 }}
       shell: pwsh
-      run: powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous/GenerateRelease.ps1 -Mode Package -Configuration Release -RequireSigned
+      run: powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous/GenerateRelease.ps1 -Mode Package -Channel BetaTest -Configuration Release -RequireSigned
 
-    # Verify all required release artifacts (including the Ed448 signature) exist before publishing.
+    # Verify all required BetaTest release artifacts exist before publishing.
     - name: Verify Release Files Exist
       shell: pwsh
       run: |
-        $setup = Get-Item "build/Release/Vishwakarma_UserSetup_win10_win11_x64.exe" -ErrorAction SilentlyContinue
+        $payload = Get-ChildItem "build/Release/Vishwakarma_payload_*.BetaTest.*_win_x64.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
         $manifest = Get-Item "build/Release/Vishwakarma_release_details.json" -ErrorAction SilentlyContinue
         $sig = Get-Item "build/Release/Vishwakarma_release_details.json.sig" -ErrorAction SilentlyContinue
-        if ($setup -and $manifest -and $sig -and $sig.Length -eq 114) {
-            Write-Host "Release files found: $($setup.Name), $($manifest.Name), $($sig.Name) ($($sig.Length) bytes)"
+        if ($payload -and $manifest -and $sig -and $sig.Length -eq 114) {
+            Write-Host "BetaTest files found: $($payload.Name) ($($payload.Length) bytes), $($manifest.Name), $($sig.Name) ($($sig.Length) bytes)"
         } else {
-            Write-Error "Setup exe, release manifest, or 114-byte Ed448 .sig NOT found in build/Release/"
+            Write-Error "BetaTest payload zip, release manifest, or 114-byte Ed448 .sig NOT found in build/Release/"
             Get-ChildItem build/Release
             exit 1
         }
@@ -273,16 +271,17 @@ jobs:
         git commit -m "Update LOC badge"
         git push origin ci --force
         
-    # Update the nightly release in-place (no delete-before-create 404 window).
-    # Upload order: setup exe first, then .sig, then manifest json, so the manifest never
-    # points to an un-uploaded binary.
+    # Update the nightly (BetaTest) release in-place with versioned payload zips (no --clobber
+    # race on in-flight downloads). Upload order: payload zip first -> .sig -> manifest .json last,
+    # then prune old payload zips keeping the latest 3.
     - name: Publish Nightly Release
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       shell: pwsh
       run: |
+        $payload = Get-ChildItem "build/Release/Vishwakarma_payload_*.BetaTest.*_win_x64.zip" | Select-Object -First 1
         $assets = @(
-          "build/Release/Vishwakarma_UserSetup_win10_win11_x64.exe",
+          $payload.FullName,
           "build/Release/Vishwakarma_release_details.json.sig",
           "build/Release/Vishwakarma_release_details.json"
         )
@@ -293,17 +292,26 @@ jobs:
           gh release upload nightly @assets --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit nightly `
-            --title "Nightly Build" `
-            --notes "Latest development build, automatically generated." `
+            --title "Nightly BetaTest" `
+            --notes "Latest BetaTest build, automatically generated." `
             --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
           gh release create nightly `
             @assets `
             --target "${{ github.sha }}" `
-            --title "Nightly Build" `
-            --notes "Latest development build, automatically generated." `
+            --title "Nightly BetaTest" `
+            --notes "Latest BetaTest build, automatically generated." `
             --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        # Retain latest 3 versioned payload zips so in-flight client downloads never 404.
+        $oldZips = (gh release view nightly --json assets | ConvertFrom-Json).assets |
+          Where-Object { $_.name -like "Vishwakarma_payload_*.zip" } |
+          Sort-Object createdAt -Descending |
+          Select-Object -Skip 3
+        foreach ($old in $oldZips) {
+          Write-Host "Pruning old nightly asset $($old.name)"
+          gh release delete-asset nightly $old.name --yes
         }
 

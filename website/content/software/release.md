@@ -2,69 +2,231 @@
 title: "Update and Release Management"
 weight: 100208
 ---
-This chapter describes our software installer and self-update mechanism. Earlier we shipped a single raw binary named Vishwakarma.exe; since July 2026 every release instead produces the following 3 files:
+This chapter specifies Vishwakarma's installer, launcher, release channels, and self-update architecture.
 
-## Configurations
-Vishwakarma_UserSetup_win10_win11_x64.exe  (self-contained installer, Vishwakarma.exe and its release json embedded inside)  
-Vishwakarma_release_details.json  (the release manifest which installed clients poll for updates)  
-Vishwakarma_release_details.json.sig  (Ed448 signature over the manifest bytes)  
+> **Status:** The codebase currently ships **v1** (monolithic `Vishwakarma.exe` embedded inside a per-commit setup exe; see *Current Implementation Status (v1)* below). The sections immediately following specify the approved **v2 Chrome-style Launcher + Versioned Payload** architecture awaiting implementation.
 
-The setup filename carries no version suffix: the release URL stays constant so the website Download button is a static link that never breaks. The version number lives only in the manifest `version` field and inside the executable's own version resource (see below).  
+## v2 Architecture: Frozen Launcher + Flat Version Folders
 
-In future we will also have: But not now.  
-Vishwakarma_UserSetup_win10_win11_ARM64.exe  
-Vishwakarma_UserSetup_macXY_x64.exe  
-Vishwakarma_UserSetup_ubuntuXY_x64.exe  
-Vishwakarma_UserSetup_ubuntuXY_ARM64.exe  
+To let the website installer and main `Vishwakarma.exe` accumulate long-term Windows SmartScreen / publisher reputation while shipping weekly Tuesday updates safely (and per-commit builds for testers), v2 splits the binary into three layers:
 
-Content of Vishwakarma_release_details.json
+1. **Full-Fat Offline Installer (`Vishwakarma_UserSetup_win10_win11_x64.exe`) — refreshed quarterly:**
+   - Constant, version-free filename so the website Download link never breaks and its SHA-256 hash accumulates SmartScreen reputation across months.
+   - Completely **offline-capable**: embeds the CA-signed `Vishwakarma.exe` launcher, a snapshot `Stable` payload `.zip` (including its Ed448-signed manifest + `.sig`), and the EULA/Privacy texts.
+   - Offline users get a complete, verified installation with zero internet access; online users automatically fast-forward to the latest Tuesday build on their next update check.
+2. **Frozen Launcher & Updater (`Vishwakarma.exe`, ~500 KB) — updated rarely:**
+   - CA Authenticode-signed once and rebuilt only when the launcher, updater, Ed448 public key, or C host ABI changes.
+   - Owns `--background-update`, `--uninstall`, `--channel`, Ed448 manifest verification, DLL SHA-256 verification, version selection, crash rollback, and `LoadLibraryExW` of `VishwakarmaCore.dll`.
+   - Keeps a permanent single-process identity in Task Manager, Windows Firewall, GPU driver profiles, shortcuts, and taskbar pins.
+3. **Versioned App Payload (`Vishwakarma_payload_<FolderTag>_win_x64.zip`) — updated weekly (`Stable`) or per-commit (`BetaTest`):**
+   - Plain `.zip` extracted side-by-side into its own flat folder beside `Vishwakarma.exe`.
+   - Contains `VishwakarmaCore.dll` (the full CAD/DirectX 12 application), `VishwakarmaExtension.exe` (embedded CPython worker), `extensions\`, `OpenSourceLicenses\`, and the release's own server-signed `Vishwakarma_release_details.json` + `Vishwakarma_release_details.json.sig`.
+   - Using versioned payload filenames eliminates the `--clobber` upload race during GitHub Release updates and allows HTTP/LAN caches to cache payloads immutably by URL and SHA-256.
+
+In future (not now), additional platform builds will follow the same naming convention:
+- `Vishwakarma_UserSetup_win10_win11_ARM64.exe`
+- `Vishwakarma_UserSetup_macXY_x64.exe` / `ARM64`
+- `Vishwakarma_UserSetup_ubuntuXY_x64` / `ARM64`
+
+### Release Channels
+
+| Channel | Cadence | Folder Tag Format | Build Type | Signing | Target Audience |
+| --- | --- | --- | --- | --- | --- |
+| **`Stable`** *(default)* | Weekly (every Tuesday) | `YYYYMMDD.Stable.<8charHash>` | Release | CA Authenticode + Ed448 manifest | All users (installed by default) |
+| **`BetaTest`** *(opt-in)* | Per-commit on `main` (CI) | `YYYYMMDD.BetaTest.<8charHash>` | Release | Ed448 manifest only (no CA Authenticode) | Users/testers who opt in to nightly updates |
+| **Local Dev** | Local F5 | `build\Debug\` | Debug | Unsigned | Developers only (`#ifdef _DEBUG`) |
+
+- Because `BetaTest` binaries are built automatically on ephemeral GitHub Actions runners without a commercial CA hardware/cloud token, they are **Ed448-verified** (cryptographic supply-chain integrity) but **not CA Authenticode-signed**. On Windows 11 systems with Smart App Control in Enforcement mode, `Stable` is recommended.
+- Users may switch between `Stable` and `BetaTest` (default: `Stable`). The active channel is persisted in `%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json`.
+
+### Flat On-Disk Directory Layout
+
+Version folders sit directly beside `Vishwakarma.exe` (no intermediate `versions\` directory, matching Chrome's layout):
+
+```text
+%LocalAppData%\Programs\MissionVishwakarma\      (or C:\Program Files\MissionVishwakarma\ with --allUsers)
+  Vishwakarma.exe                                <-- frozen launcher + updater
+  20261215.Stable.a1b2c3d4\                      <-- previous healthy Stable build (rollback)
+    Vishwakarma_release_details.json             <-- Ed448-signed manifest for this build
+    Vishwakarma_release_details.json.sig         <-- 114-byte Ed448 signature
+    VishwakarmaCore.dll
+    VishwakarmaExtension.exe
+    extensions\
+    OpenSourceLicenses\
+  20261222.Stable.e5f60718\                      <-- active Stable build
+    ...
+  20261223.BetaTest.90ab12cd\                    <-- present only if user subscribes to BetaTest
+    ...
+```
+
+- **Disk retention:** Keep at most **2 verified version folders per channel** (the active build + 1 previous healthy rollback build). Once a newly activated build completes a healthy launch, older folders of that same channel are removed opportunistically. Cleanup only deletes folders matching `YYYYMMDD.(Stable|BetaTest).<8hex>` and never touches unrelated files.
+- **Staging & updater state:** Continues to live outside the install folder under `%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json` and `%LOCALAPPDATA%\MissionVishwakarma\Updates\`.
+
+### Launch-Time Verification, Host ABI & Crash Rollback
+
+There is no locally-trusted `active.json` pointer file. Every version folder carries its own server-signed manifest + `.sig`, and `Vishwakarma.exe` verifies both the manifest and the DLL on **every launch**:
+
+1. **Read preferences & state:** Load `%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json` to read `activeChannel` (`"Stable"` or `"BetaTest"`, defaulting to `"Stable"`) and that channel's tracking state.
+2. **Discover & verify candidates:** Enumerate sibling folders matching `YYYYMMDD.<activeChannel>.<8hex>`. For each candidate folder:
+   - Read `<folder>\Vishwakarma_release_details.json` and `<folder>\Vishwakarma_release_details.json.sig`.
+   - Verify the **Ed448 signature** using the public key pinned inside `Vishwakarma.exe`.
+   - Verify `appId == "MissionVishwakarma"`, `channel == activeChannel`, `folderTag == <folder name>`, and `minLauncherVersion <= kBuiltInLauncherVersion`.
+   - **Do NOT reject expired `validUntil` at local launch:** `validUntil` (30 days) is a network-freshness guard enforced only when accepting updates over HTTP/peers. Offline users must always be able to launch an already-installed build past 30 days.
+   - Skip versions present in that channel's `lastRejectedBadVersion` or `blockedVersions`.
+   - Enforce per-channel anti-downgrade: require `version >= channelState.lastSuccessfulLaunchVersion` unless actively rolling back from a crashed `lastRejectedBadVersion` (keeping the floor per-channel allows users to switch cleanly from `BetaTest` back to `Stable`).
+   - If the active channel has no verified folder on disk yet (e.g., immediately after opting into `BetaTest` before its first download completes), fall back to the highest verified `Stable` folder.
+3. **Rank candidates deterministically:** Sort valid candidates by their manifest's integer `version` (`git rev-list --count HEAD`) descending, tie-broken by `manifestSequence` descending. (This handles multiple same-day commits whose 8-char hashes do not sort chronologically.)
+4. **TOCTOU-safe DLL verification & load:**
+   - Open `<folder>\VishwakarmaCore.dll` with `CreateFileW(..., GENERIC_READ, FILE_SHARE_READ, ...)` (denying `FILE_SHARE_WRITE` so no other process can modify the file between hashing and loading).
+   - Compute SHA-256 through that handle and verify it matches `coreDllSha256` from the Ed448-signed manifest.
+   - Persist `pendingLaunchVersion = version` and increment `pendingLaunchAttempts` in `UpdateState.json` for this channel.
+   - Call `LoadLibraryExW(fullDllPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`, then close the read-lock handle.
+   - Resolve `VishwakarmaMain` and invoke it, passing a plain-C `VishwakarmaHostApi` struct (no C++ STL types across the `/MT` DLL boundary).
+   - Similarly, before spawning `<folder>\VishwakarmaExtension.exe`, verify its SHA-256 against `workerExeSha256` from the signed manifest.
+5. **Release vs. Debug invariant:**
+   - **`Release` builds:** **Never** fall back to loading an unsigned or unverified DLL. If no verified version folder exists, show an error dialog and exit.
+   - **`Debug` builds (`#ifdef _DEBUG`):** For developer F5 convenience, if no version folders exist in `build\Debug\`, `Vishwakarma.exe` loads sibling `build\Debug\VishwakarmaCore.dll` directly with the updater disabled (`installedVersion == 0`).
+6. **Crash rollback (both `Stable` and `BetaTest`):**
+   - Once `VishwakarmaCore.dll` initializes DirectX 12 and creates the main window cleanly, it invokes `hostApi->MarkLaunchHealthy()`, which clears `pendingLaunchVersion = 0`, `pendingLaunchAttempts = 0`, records `lastSuccessfulLaunchVersion = version`, and triggers cleanup of older version folders (retaining at most 2 per channel).
+   - If the app crashes before `MarkLaunchHealthy()`, `pendingLaunchVersion` remains set. After **2 consecutive failed launches** (`pendingLaunchAttempts >= 2`), `Vishwakarma.exe` records `lastRejectedBadVersion = pendingLaunchVersion`, clears the pending counter, and immediately boots the next-highest verified folder (the previous healthy version).
+7. **Clean restart-to-update:** When the user activates "Restart to Update", `VishwakarmaCore.dll` performs a normal clean shutdown and returns a dedicated exit code (`VW_EXIT_RESTART_FOR_UPDATE`). `Vishwakarma.exe` then spawns a fresh `Vishwakarma.exe` process and exits (avoiding fragile in-process DX12 / static-CRT DLL unloading).
+8. **Rare launcher self-update:** If a verified network manifest includes a `"launcher"` block with `launcherVersion > kBuiltInLauncherVersion`, the updater downloads the new CA-signed `Vishwakarma.exe`, verifies its SHA-256, and swaps it via the `.old` rename dance before applying payloads requiring `minLauncherVersion > kBuiltInLauncherVersion`.
+
+#### `VishwakarmaHostApi` (Plain-C Boundary)
+
+```c
+struct VishwakarmaHostApi {
+    uint32_t abiVersion;                  // Starts at 1
+    uint32_t launcherVersion;             // Built-in version of Vishwakarma.exe
+    int64_t  installedVersion;            // git rev-list --count HEAD (0 in Debug dev builds)
+    const char*    activeChannel;         // "Stable" or "BetaTest"
+    const wchar_t* versionDir;            // e.g. "...\MissionVishwakarma\20261222.Stable.e5f60718"
+    const wchar_t* launcherDir;           // e.g. "...\MissionVishwakarma"
+    const char*    workerExeSha256;       // Verified SHA-256 of VishwakarmaExtension.exe (or "")
+
+    void (*MarkLaunchHealthy)(void);
+    bool (*IsUpdateStagedForRestart)(void);
+    void (*RequestImmediateUpdateCheck)(void);
+    bool (*SetActiveChannel)(const char* channel); // "Stable" or "BetaTest"
+};
+// Exported by VishwakarmaCore.dll:
+// extern "C" __declspec(dllexport) int VishwakarmaMain(
+//     const VishwakarmaHostApi* host, HINSTANCE exeInstance, PWSTR cmdLine, int cmdShow);
+```
+
+### Manifest Schema (`schemaVersion: 2`)
+
+Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.json.sig` (114-byte raw RFC 8032 Ed448 signature) on the `stable` GitHub Release (for `Stable`) and the `nightly` GitHub Release (for `BetaTest`), and also bundled verbatim inside each payload `.zip`:
+
+```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "appId": "MissionVishwakarma",
-  "manifestSequence": 20260702-210033-abcdefgh, // YYYMMDD-HHMMSS-8CharCommitHash
-  "generatedAt": "2026-07-02T10:30:00Z",
-  "validUntil": "2026-08-02T10:30:00Z", //30 days max.
+  "manifestSequence": "20261222-143000-e5f60718",
+  "generatedAt": "2026-12-22T14:30:00Z",
+  "validUntil": "2027-01-21T14:30:00Z",
   "signatureScheme": "Ed448",
-  "signingKeyId": "release-key-2026-01",
+  "signingKeyId": "ManifestSigner-02",
   "releases": [
     {
       "name": "Vishwakarma",
-      "channel": "stable",
+      "channel": "Stable",
       "platform": "windows",
       "osMinVersion": "10.0",
       "osMaxVersion": null,
       "instructionSet": "x64",
-      "version": 142,
+      "version": 842,
+      "folderTag": "20261222.Stable.e5f60718",
+      "minLauncherVersion": 1,
       "minUpdateFromVersion": 1,
-      "packageKind": "full-user-setup-exe",
-      "fileName": "Vishwakarma_UserSetup_win10_win11_x64.exe",
-      "url": "https://updates.example.com/stable/windows/x64/Vishwakarma_UserSetup_win10_win11_x64.exe",
+      "packageKind": "version-payload-zip",
+      "fileName": "Vishwakarma_payload_20261222.Stable.e5f60718_win_x64.zip",
+      "url": "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_payload_20261222.Stable.e5f60718_win_x64.zip",
       "size": 18423822,
-      "sha256": "abcdefghijklmnopqrstuvwxyz",
-      "authenticodeRequired": true
+      "sha256": "<sha256-of-payload-zip>",
+      "coreDll": "VishwakarmaCore.dll",
+      "coreDllSha256": "<sha256-of-VishwakarmaCore.dll>",
+      "workerExe": "VishwakarmaExtension.exe",
+      "workerExeSha256": "<sha256-of-VishwakarmaExtension.exe>",
+      "authenticodeRequired": false
     }
   ],
+  "launcher": {
+    "version": 1,
+    "fileName": "Vishwakarma_launcher_v1_win_x64.exe",
+    "url": "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_launcher_v1_win_x64.exe",
+    "size": 524288,
+    "sha256": "<sha256-of-Vishwakarma.exe>"
+  },
   "blockedVersions": [],
   "minimumAllowedVersion": 1
 }
+```
+
+*(Note: `"authenticodeRequired"` stays `false` for `BetaTest` always, and flips to `true` for `Stable` once a commercial Microsoft-trusted CA certificate replaces the self-signed `MV-CodeSigner-02` certificate.)*
+
+#### Persisted Client State (`%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json`)
+
+```json
+{
+  "activeChannel": "Stable",
+  "channels": {
+    "Stable": {
+      "lastAcceptedManifestSequence": "20261222-143000-e5f60718",
+      "lastInstalledVersion": 842,
+      "lastSuccessfulLaunchVersion": 842,
+      "lastRejectedBadVersion": 0,
+      "pendingLaunchVersion": 0,
+      "pendingLaunchAttempts": 0
+    },
+    "BetaTest": {
+      "lastAcceptedManifestSequence": "",
+      "lastInstalledVersion": 0,
+      "lastSuccessfulLaunchVersion": 0,
+      "lastRejectedBadVersion": 0,
+      "pendingLaunchVersion": 0,
+      "pendingLaunchAttempts": 0
+    }
+  }
+}
+```
+
+### Build, Signing & Release Workflows (Split `BetaTest` CI vs. Tuesday `Stable`)
+
+1. **Automated Per-Commit `BetaTest` Channel (`.github/workflows/nightly.yml`):**
+   - Triggers on `push` to `main` (with `cancel-in-progress: true`).
+   - Builds `Release` `VishwakarmaCore.dll` and `VishwakarmaExtension.exe`, runs validation checks, updates the LOC badge on the `ci` branch.
+   - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing the DLL, worker, `extensions\`, `OpenSourceLicenses\`, and the manifest + `.sig`).
+   - Signs `Vishwakarma_release_details.json` with Ed448 via `ManifestSignTool.exe` (`MANIFEST_SIGN_KEY_B64`). **No CA Authenticode signing** in CI.
+   - Publishes to the `nightly` GitHub Release (retaining the latest 2–3 versioned zips so in-flight client downloads never hit 404). Never touches `Stable` users.
+2. **Weekly Tuesday `Stable` Release (Local PowerShell Command — Flow 1):**
+   - Run locally on the developer workstation (where the physical YubiKey / SimplySign token is attached):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous/GenerateRelease.ps1 -Channel Stable -Publish
+     ```
+   - Builds `Release` `VishwakarmaCore.dll` (+ `VishwakarmaExtension.exe`), CA Authenticode-signs them with RFC 3161 timestamp, builds `Vishwakarma_payload_<YYYYMMDD.Stable.hash8>_win_x64.zip`, Ed448-signs `Vishwakarma_release_details.json` (which is also placed inside the zip), and uploads the versioned zip + `.sig` + `.json` to the `stable` GitHub Release.
+3. **Quarterly Offline Installer Refresh (and Rare Launcher Update):**
+   - Run the same local script with `-BuildOfflineInstaller` (and `-BuildLauncher` when `Vishwakarma.exe` itself changed):
+     - Builds & CA-signs `Vishwakarma.exe` (launcher) and embeds it + the freshly signed `Stable` payload `.zip` into `Vishwakarma_UserSetup_win10_win11_x64.exe`, CA-signs the setup exe, and uploads it to the `stable` GitHub Release.
+   - Because this runs only quarterly (or on launcher/EULA updates), the website Download button keeps a constant URL and a long-lived SHA-256 hash.
+4. **Future Goal — Reproducible Builds (Local `Stable` ↔ CI `BetaTest` Hash Match):**
+   - Goal: verify that Tuesday's locally-built `Stable` binary matches the exact binary built by GitHub Actions CI for the same commit before signing.
+   - Planned MSVC/MSBuild switches when enabling reproducibility: `/Brepro` (linker) + `/experimental:deterministic` (compiler), `/PDBALTPATH:%_PDB%`, normalized `__FILE__` / path maps, and pinning identical Visual Studio toolset & Windows SDK versions between local and CI.
+   - Because Authenticode embeds a signature inside the PE certificate table, reproducibility comparison compares the **pre-signing binary SHA-256** (or the PE Authenticode image digest) between the local `Stable` build and the `BetaTest` CI artifact of that commit.
 
 ## Philosophy
 
 Every time an app launches, it will launch an update service thread. Update thread will calculate and update offset delta time between 10 minutes and 4 hours, when that much time passes,  it will:
--Fetch signed manifest
+-Fetch signed manifest for the active channel (`Stable` or `BetaTest`)
 -Decide whether update applies
--Download package from server or peers
--Verify hash + signature
--Install into staging folder
--Switch active version on restart
--Abort if udpate fails
+-Download versioned payload zip from server or peers
+-Verify Ed448 manifest signature + payload SHA-256 (and Authenticode when required)
+-Extract into flat `<YYYYMMDD>.<Channel>.<8charHash>\` folder alongside `Vishwakarma.exe` (zero file locks)
+-Verify `VishwakarmaCore.dll` + `VishwakarmaExtension.exe` hashes against the signed manifest
+-Switch active version on restart (and roll back automatically after 2 consecutive startup failures)
+-Abort if update fails
 
-Running app does: Download setup EXE, Verify SHA-256, Verify Ed448 manifest signature. On app restart, launch:
-  Vishwakarma_UserSetup_win10_win11_x64.exe --update --no-launch
-Then launch new Vishwakarma.exe
-
-version shall be a simple positive integer, carried in the manifest and the executable version resource (not the filename).
-Vishwakarma_release_details.json shall be a simple json file kept at root of the repository.
+version shall be a simple positive integer (`git rev-list --count HEAD`), carried in the manifest and the executable/DLL version resource (not the setup filename). Human-readable build folders use `YYYYMMDD.<Channel>.<8charHash>`.
 
 Peer may announce:  appId, channel, platform, instructionSet, version, sha256, size
 
@@ -84,111 +246,109 @@ Type 2: LAN peer discovery. Use mDNS/UDP broadcast to announce cached artifacts.
 
 No chunking of Download binary. We are still very small. Content-Range shall be supported by server anyway. We will Build this in phases:
 
-Installation on windows happens by default (double click by user) on followling location. It  doesn't need any administrative privilege. Since admin access is blocked in most mature enterprise.
+Installation on windows happens by default (double click by user) on following location. It doesn't need any administrative privilege. Since admin access is blocked in most mature enterprise.
 
 "C:\Users\<UserID>\AppData\Local\Programs\MissionVishwakarma\Vishwakarma.exe"  
 
-However if the installer is provided with a command line option --allUsers than the installation is tried in following folder. If no permission, than installation still happens at above location.
+However if the installer is provided with a command line option --allUsers then the installation is tried in following folder. If no permission, then installation still happens at above location.
 
 "C:\Program Files\MissionVishwakarma\Vishwakarma.exe"
 
-A shortcut is always created at the Desktop of the user, and upon completion of installation, application is always launched by default.
+A shortcut is always created at the Desktop of the user at first install, and upon completion of installation, application is always launched by default.
 
-Setup has .json file embedded as well, and it overwrites the current installation if current one is older.
+Setup embeds the full offline payload zip (including its Ed448-signed manifest + `.sig`), and installs it if no newer version is already present.
 
 We do not support 32bit. All setups or application binaries are 64 bit only.
 
-There is no MSIX installation. It is simply, fully self-contained statically build .exe file. However in future, there will be some CJK fonts, and some .db sqlite database files as well. But not now.
+There is no MSIX requirement for direct website distribution (MSIX is an optional parallel Microsoft Store channel; see below). Standalone distribution is a self-contained statically built installer + flat version folders. In future, additional CJK fonts and SQLite `.db` catalogs will also sit inside the versioned payload zip.
 
-Embedded installer manifest validUntil: 1 year acceptable. root key metadata validUntil: 1 to 3 years acceptable.
+Root key metadata validUntil: 1 to 3 years acceptable. Network release manifest validUntil: 30 days max (not enforced against already-installed local folders so offline users are never locked out).
 
-The client should persist: lastAcceptedManifestSequence, lastInstalledVersion, lastSuccessfulLaunchVersion, lastRejectedBadVersion
+The client should persist `activeChannel` and per-channel `lastAcceptedManifestSequence`, `lastInstalledVersion`, `lastSuccessfulLaunchVersion`, `lastRejectedBadVersion`, `pendingLaunchVersion`, `pendingLaunchAttempts`.
 
-Use named mutexes: Global\MissionVishwakarmaInstallerLock OR Local\MissionVishwakarmaUpdaterLock OR Local\MissionVishwakarmaAppLaunchLock
+Use named mutexes: `Global\MissionVishwakarmaInstallerLock` OR `Local\MissionVishwakarmaUpdaterLock` OR `Local\MissionVishwakarmaAppLaunchLock`
 
 Rules: Only one installer runs at a time. Only one updater downloads at a time per user. Do not update while another install is in progress. Do not allow two apply-update operations concurrently.
 
-For per-user install, Local\... is enough. For all-users install, use Global\... if permissions allow.
+For per-user install, `Local\...` is enough. For all-users install, use `Global\...` if permissions allow.
 
-Update module keeps listening on socket connection on any vacant port between 2^14 to 2^14+16. I expect at least 1 port in this range will be free for peer communication & discovery. Event clients will share 8 nearest IPv4 and IPv6 address with each other to facilitate peer discovery.
+Update module keeps listening on socket connection on any vacant port between 2^14 to 2^14+16. I expect at least 1 port in this range will be free for peer communication & discovery. Even clients will share 8 nearest IPv4 and IPv6 address with each other to facilitate peer discovery.
 
 ## Phased Implementation
-* Phase 1: Simple secure updater, Signed latest.json, Full ZIP/MSIX installer package, SHA-256 verification , Code-signed binaries, A/B install folder, Manual + automatic check
-* Phase 2: Better reliability, Chunked downloads, Resume support, Staged rollout, Rollback after failed launch, Update health telemetry or local logs
-* Phase 3: Server-load reduction, LAN cache, Then LAN peer-to-peer, Peers serve chunks by hash only, HTTP fallback ,always available
-* Phase 4: Optimization, Delta updates, Component updates, Per-module packages, More TUF-like key rotation
+* Phase 1 (Shipped — v1): Simple secure updater, Ed448-signed manifest, full self-contained setup exe, SHA-256 verification, self-signed Authenticode, manual + automatic check, 6-day scheduled task
+* Phase 2 (Spec Ready — v2): Chrome-style frozen `Vishwakarma.exe` launcher + flat `YYYYMMDD.<Channel>.<hash8>\VishwakarmaCore.dll` folders, launch-time Ed448 + DLL SHA-256 verification, 2-failure auto-rollback, 2-version-per-channel retention, `Stable` (Tuesday) vs `BetaTest` (per-commit) channel split, quarterly offline installer, launcher self-update
+* Phase 3: Better reliability & supply chain — commercial CA certificate, reproducible builds (local `Stable` ↔ CI `BetaTest`), chunked/resumable downloads, staged rollout, update health logs
+* Phase 4: Server-load reduction — LAN cache, then LAN peer-to-peer (peers serve artifacts/chunks by hash only, HTTP fallback always available)
+* Phase 5: Optimization — delta updates, component updates, per-module packages, TUF-like key rotation
 
-## Implementation Status and Deviations (July 2026)
+## Current Implementation Status (v1 — July 2026)
 
-Phase 1 is implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, compiled into both Vishwakarma.exe and VishwakarmaSetup.exe), packaged by `code-miscellaneous/GenerateRelease.ps1` and published by the nightly GitHub Actions workflow. The following deliberate deviations from the design above exist:
+Phase 1 (v1) is currently implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, compiled into both `Vishwakarma.exe` and `VishwakarmaSetup.exe`), packaged by `code-miscellaneous/GenerateRelease.ps1` and published by `.github/workflows/nightly.yml`. These notes document the current v1 codebase before the v2 migration:
 
-**Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the nightly GitHub release assets. Committing the freshly generated manifest to the repository root from CI would push to `main` and re-trigger the nightly workflow in an infinite loop, so `GenerateRelease.ps1` writes the manifest and `.sig` only under `build\<Configuration>\`.
+**Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the GitHub release assets. Committing freshly generated manifests to `main` from CI would trigger an infinite workflow loop, so `GenerateRelease.ps1` writes release files only under `build\<Configuration>\`.
 
-**Client does not verify Authenticode; SHA-256 + Ed448 are the security anchor.** Our code signing certificate (MV-CodeSigner-02) chains to our own self-signed root, which is not in the Microsoft trust store, so WinVerifyTrust would always fail on user machines. Binaries ARE Authenticode-signed (with RFC 3161 timestamp), but the updater trusts the Ed448 signature over the manifest plus the SHA-256 hash of the downloaded setup. The manifest therefore carries `"authenticodeRequired": false`. This flips to true the day we purchase a certificate chaining to the Microsoft trust store.
+**Client does not verify Authenticode yet; SHA-256 + Ed448 are the security anchor.** Our current code signing certificate (`MV-CodeSigner-02`) chains to our own self-signed root, which is not in the Microsoft trust store, so `WinVerifyTrust` would fail on user machines. Binaries are Authenticode-signed (with RFC 3161 timestamp), while the updater trusts the Ed448 signature over the manifest plus SHA-256 hashes. `authenticodeRequired` is therefore `false` until a commercial Microsoft-trusted CA certificate is purchased (for `Stable`).
 
-**Update apply sequence.** The design said: launch `setup --update --no-launch`, then launch the new Vishwakarma.exe. An exiting application cannot launch the new exe after the install finishes (it would have to outlive the install). Instead the application launches the staged setup with `--update` only and exits; the installer swaps the binary and relaunches the new Vishwakarma.exe itself. The `VishwakarmaUpgrade` scheduled task is the one exception: it passes `--update --no-launch`, because there the update was never requested by the user and a window appearing on its own would be a surprise. `--no-launch` is also available for scripted installs.
+**v1 update apply sequence (replaced in v2 by side-by-side folders).** In v1, the app stages a full setup exe and launches it with `--update` on restart, parking the running exe as `Vishwakarma.exe.old`. In v2, updates extract a plain `.zip` into `<YYYYMMDD>.<Channel>.<hash8>\` while the app runs; `--update` is no longer needed for normal updates, and `.old` swap is kept only for rare `Vishwakarma.exe` launcher self-updates.
 
-**Desktop shortcut is created at install time only.** The philosophy section above says a shortcut is always created. `--update` runs skip it: the shortcut already exists from the first install, and re-creating it on every update would silently resurrect one the user deliberately deleted.
+**Desktop shortcut is created at install time only.** Updates never recreate a shortcut the user deliberately deleted.
 
-**No A/B install folder.** A running exe on Windows cannot be overwritten but can be renamed. The installer parks the old binary as `Vishwakarma.exe.old`, writes the new one, and removes the leftover opportunistically. This gives the same safety as A/B folders (the old file is restored if activation fails) with half the disk footprint and no folder-switching logic.
+**`version` = git commit count.** `git rev-list --count HEAD` gives the monotonically increasing positive integer for ordering, `VS_VERSION_INFO`, and MSIX version mapping.
 
-**versionNo = git commit count.** `git rev-list --count HEAD` gives the simple, monotonically increasing positive integer the spec asks for, with zero bookkeeping. Version 0 (json missing next to the exe) marks a developer build and disables the updater entirely.
+**Version-free setup filename.** The website setup exe always ships as `Vishwakarma_UserSetup_win10_win11_x64.exe` with no version suffix.
 
-**Version-free setup filename.** The setup exe ships as `Vishwakarma_UserSetup_win10_win11_x64.exe` with no version suffix, so the nightly release URL (and the website Download button that links to it) never changes. The manifest's `version` field and the executable's own version resource carry the build number; the filename does not. Earlier we uploaded both a `_v<N>` file and this stable alias — the versioned copy has been dropped.
-
-**Version resource in the executable.** `Vishwakarma.exe` and the setup exe both embed a `VS_VERSION_INFO` resource so that Right-click -> Properties -> Details shows the build metadata: the version number (`git rev-list --count HEAD`) in *File version* / *Product version*, and the 8-char commit hash plus the UTC build date in *Product version* and *Comments*. `code-miscellaneous/GenerateVersionHeader.ps1` writes `VersionGenerated.h` into the project `IntDir` during each project's pre-build event; both `.rc` files include it. The header is only rewritten when its contents change, so unchanged same-day builds don't force a resource recompile.
+**Version resource in executables / DLL.** `Vishwakarma.exe`, `VishwakarmaCore.dll` (v2), and `VishwakarmaSetup.exe` embed a `VS_VERSION_INFO` resource generated by `code-miscellaneous/GenerateVersionHeader.ps1` (`VersionGenerated.h` in `IntDir`) exposing commit count, 8-char hash, and UTC build date.
 
 **Signing keys (two-set split).**
-1. **Binary Authenticode signing (RSA-4096):** Windows Authenticode (`signtool.exe` / WinVerifyTrust) does not support Ed448 certificates, so executable signing uses an offline RSA-4096 Root CA (`RootCA-MV-02`) signing an RSA-4096 code-signing certificate (`MV-CodeSigner-02.pfx`, SHA-256 + RFC 3161 timestamp). Never committed (`.gitignore` excludes `*.pfx` and `*.key`); CI receives it via `RELEASE_SIGN_PFX_B64` and `RELEASE_SIGN_PASSWORD`.
-2. **Release manifest & transport/identity signing (Ed448):** Manifest signing uses Ed448 key `ManifestSigner-02` via separate secrets `MANIFEST_SIGN_KEY_B64` and `MANIFEST_SIGN_PASSWORD`, signed with the native wolfSSL-linked `ManifestSignTool.exe` (zero Perl/OpenSSL CLI dependency); its public key is pinned in `code-core/SoftwareUpdate.cpp`. Server↔Client, Client↔Client, and local Installation/Session identities (`AccountManager.cpp` + backend) all use pure RFC 8032 Ed448. Unsigned CI builds (secrets absent) produce no `.sig`, and clients correctly refuse to update from them.
+1. **Binary Authenticode signing (RSA-4096):** Windows Authenticode (`signtool.exe` / `WinVerifyTrust`) does not support Ed448 certificates, so executable signing currently uses offline RSA-4096 `MV-CodeSigner-02.pfx` (SHA-256 + RFC 3161 timestamp), moving to a commercial CA token (Certum SimplySign / SSL.com + YubiKey 5 FIPS) for Tuesday `Stable` builds. Never committed (`.gitignore` excludes `*.pfx` and `*.key`).
+2. **Release manifest & transport/identity signing (Ed448):** Manifest signing uses Ed448 key `ManifestSigner-02` (`MANIFEST_SIGN_KEY_B64` + `MANIFEST_SIGN_PASSWORD`), signed with native wolfSSL-linked `ManifestSignTool.exe` (zero Perl/OpenSSL CLI dependency); its public key is pinned in `code-core/SoftwareUpdate.cpp`. Server↔Client, Client↔Client, and local Installation/Session identities (`AccountManager.cpp` + backend) all use pure RFC 8032 Ed448. Unsigned CI builds (secrets absent) produce no `.sig`, and clients refuse to update from them.
 
-Not yet implemented (later phases as planned): peer-to-peer discovery and the 2^14 port listener, chunked/resumable downloads, rollback after failed launch (`lastRejectedBadVersion` is persisted but nothing sets it yet), delta updates, and key rotation.
+Not yet implemented: v2 launcher + `VishwakarmaCore.dll` split, channel split (`Stable` vs `BetaTest`), 2-failure rollback, reproducible builds, P2P discovery / 2^14 port listener, chunked/resumable downloads, delta updates, and key rotation.
 
 ## Update Triggers, Scheduled Task and Command-Line Flags
 
-There are two independent update triggers, both of which ultimately run the same download / verify / stage logic in `code-core/SoftwareUpdate.cpp`:
+There are two independent update triggers, both running the same download / verify / extract logic in `code-core/SoftwareUpdate.cpp` (compiled into the frozen `Vishwakarma.exe` launcher in v2):
 
-**1. In-app update thread (while the app is running).** Every launch of `Vishwakarma.exe` starts a background thread (`StartSoftwareUpdateThread`) that sleeps a random offset — spec says 10 minutes to 4 hours; the implementation picks a fresh random 10–240 minute delay (intentional jitter/spread) each cycle — then fetches the signed manifest, decides whether an update applies, and stages it. The Check Update ribbon button (last ribbon group) skips the remaining wait and runs the cycle immediately. This covers users who leave the application open for long sessions. The thread is disabled for developer / unpackaged builds (version 0). Once a cycle leaves a verified newer setup staged, the app shows a "Restart to Update" toast in the bottom-right corner of every window.
+**1. In-app update thread (while the app is running).** Every launch of `Vishwakarma.exe` starts a background thread (`StartSoftwareUpdateThread`) that sleeps a random 10–240 minute offset each cycle, then fetches the signed manifest for the active channel and stages any newer version. The Check Update ribbon button skips the remaining wait and runs immediately. Disabled for Debug developer builds (`version == 0`). Once a verified newer build is ready, the app shows a "Restart to Update" toast in the bottom-right corner of every window.
 
-**2. `VishwakarmaUpgrade` scheduled task (while the app is closed).** So that users who rarely leave the app open still receive updates, the installer registers a per-user Windows scheduled task that launches the app headless to perform one update check and exit. It is created (and idempotently repaired) on every per-user install/update — only for the default `%LocalAppData%\Programs\MissionVishwakarma` location — by `CreateUpgradeScheduledTask`, and removed on uninstall by `DeleteUpgradeScheduledTask`.
-
-The task is registered with `schtasks.exe`:
+**2. `VishwakarmaUpgrade` scheduled task (while the app is closed).** Registered per-user by the installer (`CreateUpgradeScheduledTask`) and removed on uninstall (`DeleteUpgradeScheduledTask`):
 
 ```
 schtasks /Create /F /TN VishwakarmaUpgrade /SC DAILY /MO 6 /IT /RL LIMITED /TR "\"...\Vishwakarma.exe\" --background-update"
 ```
 
-- `/SC DAILY /MO 6` — fires **every 6 days**, not weekly. A 7-day cadence would always land on the same weekday; 6 days makes the weekday rotate through the week, spreading the fleet's update checks (and the resulting server load) across all seven days.
-- `/F` — overwrite an existing task in place, so re-running on each update self-heals rather than duplicating.
-- `/IT` — run only while the user is logged on (interactive).
-- `/RL LIMITED` — run with the user's own non-elevated token; no admin rights required.
+- `/SC DAILY /MO 6` — fires **every 6 days** so the weekday rotates across the fleet.
+- `/F` — idempotently repairs the task on reinstall.
+- `/IT` — runs only while the user is logged on.
+- `/RL LIMITED` — non-elevated user token; no admin rights required.
 
 ### Command-line flags
 
-Application executable — `Vishwakarma.exe` (handled in `code-core/Main.cpp` `wWinMain`, before any window or graphics thread starts):
+Launcher / Application executable — `Vishwakarma.exe`:
 
 | Flag | Launched by | Effect |
 | --- | --- | --- |
-| `--background-update` | the `VishwakarmaUpgrade` scheduled task | Headless: run one update check (`RunBackgroundUpdate`) and exit. Stays headless end to end — if it applies a staged update it invokes the setup with `--no-launch`, so no window ever opens. |
-| `--uninstall` | the Windows "Apps & features" uninstall entry | Headless: remove the install, desktop shortcut, scheduled task and registry entry (`RunUninstall`) and exit. |
+| `--background-update` | `VishwakarmaUpgrade` scheduled task | Headless: run one update check for the active channel, extract any verified newer payload folder (never opening a window), and exit. |
+| `--channel Stable` / `--channel BetaTest` | User / shortcut / script *(v2)* | Persist `activeChannel` in `UpdateState.json` before launching (or checking updates). |
+| `--uninstall` | Windows "Apps & features" entry | Headless: remove the install folder (including all version folders), desktop shortcut, scheduled task, and registry entry, then exit. |
 
-Setup executable — `Vishwakarma_UserSetup_win10_win11_x64.exe` (handled in `code-core/SoftwareUpdate.cpp` `wWinMain`):
+Setup executable — `Vishwakarma_UserSetup_win10_win11_x64.exe`:
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Interactive per-user install into `%LocalAppData%\Programs\MissionVishwakarma`; shows the license prompt and launches the app on completion. |
-| `--allUsers` | Try to install into `C:\Program Files\MissionVishwakarma`; silently falls back to the per-user location if permission is denied. |
-| `--update` | Silent in-place update: skip the license prompt and the desktop shortcut, swap the running binary and relaunch the new `Vishwakarma.exe`. This is how a staged update is applied on restart. |
-| `--no-launch` | Do not launch the application after the install finishes. Combined with `--update` by the scheduled task so a background upgrade never opens a window; also intended for scripted installs. |
+| *(none)* | Interactive per-user offline install into `%LocalAppData%\Programs\MissionVishwakarma`; shows the license prompt, drops `Vishwakarma.exe` + embedded `Stable` version folder, creates desktop shortcut & scheduled task, and launches the app. |
+| `--allUsers` | Try to install into `C:\Program Files\MissionVishwakarma`; silently falls back to per-user if permission is denied. |
+| `--update` | Silent in-place refresh (used in v1; in v2 only needed if invoking the offline installer to repair/upgrade an installation silently without prompts or recreating shortcuts). |
+| `--no-launch` | Do not launch the application after install finishes (for scripted/enterprise installs). |
 
-Only one installer runs at a time (named mutex `Global\MissionVishwakarmaInstallerLock`, falling back to the `Local\` namespace).
+Only one installer runs at a time (named mutex `Global\MissionVishwakarmaInstallerLock`, falling back to `Local\`).
 
 ## Microsoft Store (MSIX) Distribution Plan
 
 Distributing Vishwakarma through the Microsoft Store as an **MSIX** package provides a zero-cost way to eliminate Windows SmartScreen warnings before purchasing a commercial code-signing certificate:
 
 * **MSIX vs. Win32 `.exe` on the Store:** Submitting a raw Win32 `.exe` installer to the Microsoft Store still requires your own commercial CA-signed Authenticode certificate (Microsoft does not re-sign it). For an **MSIX** submission, Microsoft strips any local test signature and **re-signs the package with Microsoft's own trusted Store certificate for free**, removing SmartScreen prompts from day one.
-* **Dual-track release:** The existing `Vishwakarma_UserSetup_win10_win11_x64.exe` + Ed25519 self-updater track stays unchanged for direct GitHub / website downloads; MSIX adds a parallel Store channel.
+* **Dual-track release:** The standalone `Vishwakarma_UserSetup_win10_win11_x64.exe` + Ed448 self-updater track stays unchanged for direct GitHub / website downloads; MSIX adds a parallel Store channel (packaging `Vishwakarma.exe` + the signed `<YYYYMMDD.Stable.hash8>\` folder inside the MSIX with network self-updates gated off via `GetCurrentPackageFullName`).
 
 ### 1. Signup and Store Onboarding (Manual Steps)
 
