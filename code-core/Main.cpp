@@ -210,8 +210,15 @@ std::wstring ShowOpenYyyDialog() {
     return fileName;
 }
 
+#ifdef _DEBUG
+constexpr bool kDefaultAutoGenerateRandomGeometry = true;
+#else
+constexpr bool kDefaultAutoGenerateRandomGeometry = false;
+#endif
+
 DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
-    const std::wstring& storageFilePath = L"", bool autoGenerateRandomGeometry = true,
+    const std::wstring& storageFilePath = L"",
+    bool autoGenerateRandomGeometry = kDefaultAutoGenerateRandomGeometry,
     uint16_t hostWindowSlot = 0) {
     uint16_t tabCount = publishedTabCount.load(std::memory_order_acquire);
     if (tabCount >= MV_MAX_TABS || nextTabSlot >= MV_MAX_TABS) return nullptr;
@@ -471,7 +478,7 @@ void ProcessPendingUIActions() {
     for (const UIActionEntry& action : actions) {
         if (action.id == ACTION_ENGINEERING_CREATE) {
             // p1 = window slot whose '+' button was clicked; the new tab is hosted there.
-            CreateEngineeringTab(L"", L"", true,
+            CreateEngineeringTab(L"", L"", kDefaultAutoGenerateRandomGeometry,
                 action.p1 < MV_MAX_WINDOWS ? static_cast<uint16_t>(action.p1) : 0);
         } else if (action.id == ACTION_ENGINEERING_CLOSE) {
             RequestCloseEngineeringTab(static_cast<uint16_t>(action.p1));
@@ -679,23 +686,27 @@ std::wstring GetExecutablePath() {
 }
 
 // Defined in ImageHandling.cpp
-void LoadPngImage(const char* filename, unsigned char** image_data, int* width, int* height);
-void LoadPngImageFromMemory(const void* data, size_t size, unsigned char** image_data, int* width, int* height);
+bool LoadPngImage(const char* filename, unsigned char** image_data, int* width, int* height);
+bool LoadPngImageFromMemory(const void* data, size_t size, unsigned char** image_data, int* width, int* height);
 // Load directly from Windows Resource
-void LoadPngFromResource(int resourceID, unsigned char** image_data, int* width, int* height) {
+bool LoadPngFromResource(int resourceID, unsigned char** image_data, int* width, int* height) {
+    if (image_data) *image_data = nullptr;
+    if (width) *width = 0;
+    if (height) *height = 0;
+
     HRSRC hRes = FindResource(NULL, MAKEINTRESOURCE(resourceID), RT_RCDATA);
     if (!hRes) {
         std::cerr << "Error: Could not find resource ID " << resourceID << std::endl;
-        return;
+        return false;
     }
 
     HGLOBAL hMem = LoadResource(NULL, hRes);
-    if (!hMem) return;
+    if (!hMem) return false;
 
     void* data = LockResource(hMem);
     DWORD size = SizeofResource(NULL, hRes);
 
-    LoadPngImageFromMemory(data, size, image_data, width, height);
+    return LoadPngImageFromMemory(data, size, image_data, width, height);
 
     // Note: Resources are freed automatically when the module unloads, 
     // strictly speaking FreeResource is a no-op on 32-bit/64-bit Windows.
@@ -765,7 +776,7 @@ void AllocateConsoleWindow() {
     SetConsoleTitleA("Vishwakarma Debug Console");
 }
 
-static const wchar_t* szTitle = L"विश्वकर्मा 0 :-)"; // The string that appears in the application's title bar.
+static const wchar_t* szTitle = L"विश्वकर्मा (Beta Version)"; // The string that appears in the application's title bar.
 std::wstring exePath;
 unsigned char* imgData = nullptr;
 
@@ -1765,14 +1776,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_SIZE:
     {   
-        // Handle resizing of the window. This can be triggered by user resizing or maximize/unmaxmime. 
+        // Handle resizing of the window. This can be triggered by user resizing or maximize/unmaximize.
         // We need to resize the swap chain buffers accordingly.
-        // TODO: optimize for minimized state by pausing rendering and skipping buffer presentation.
-		if (wParam == SIZE_MINIMIZED) return 0; // For now we just skip resizing logic.
+        if (wParam == SIZE_MINIMIZED) {
+            if (currentWindow) {
+                currentWindow->isMinimized.store(true, std::memory_order_release);
+            }
+            return 0;
+        }
         UINT newWidth = LOWORD(lParam);
         UINT newHeight = HIWORD(lParam);
 
         if (currentWindow) { // Simply keep storing latest value. Render thread will pick it up when it has time.
+            currentWindow->isMinimized.store(false, std::memory_order_release);
             // Publish maximised state so the band picks the maximise vs restore glyph (tabs.md).
             currentWindow->isMaximized.store(wParam == SIZE_MAXIMIZED, std::memory_order_release);
             currentWindow->nextRequestedWidth.store(newWidth, std::memory_order_relaxed);

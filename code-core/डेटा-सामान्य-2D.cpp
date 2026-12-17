@@ -313,7 +313,7 @@ bool Cad2DTextRecordCPU::decode(const std::vector<uint8_t>& payload) {
     xOffsetCU = message.x_offset_cu();
     yOffsetCU = message.y_offset_cu();
     setText(message.text());
-    return !text.empty();
+    return true;
 }
 
 bool Cad2DAssetDefinitionRecordCPU::decode(const std::vector<uint8_t>& payload) {

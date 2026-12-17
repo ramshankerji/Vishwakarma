@@ -21,15 +21,38 @@ std::atomic<uint64_t> atlasFence = 0;
 bool SubmitTextureUpload(const TextureUploadDesc& desc,
     ComPtr<ID3D12Resource>* outTex,  std::atomic<uint64_t>* fenceOut) {
 
-    uint32_t index = gUploadQueue.writeIndex.fetch_add(1, std::memory_order_relaxed);
-    UploadRequest& req = gUploadQueue.requests[index % MAX_UPLOAD_REQUESTS];
+    std::lock_guard<std::mutex> lock(toCopyThreadMutex);
+    const uint32_t write = gUploadQueue.writeIndex.load(std::memory_order_relaxed);
+    const uint32_t read = gUploadQueue.readIndex.load(std::memory_order_acquire);
+    if (write - read >= MAX_UPLOAD_REQUESTS) {
+        return false;
+    }
 
+    UploadRequest& req = gUploadQueue.requests[write % MAX_UPLOAD_REQUESTS];
     req.type = UploadType::Texture2D;
     req.texture = desc;
     req.outResource = outTex;
     req.completionFence = fenceOut;
 
+    gUploadQueue.writeIndex.store(write + 1, std::memory_order_release);
     return true;
+}
+
+static void WaitForCopyFenceOnUIThread(uint64_t targetFence) {
+    if (gpu.copyFence->GetCompletedValue() >= targetFence) return;
+    // Do NOT share gpu.copyFenceEvent (an auto-reset event owned by GpuCopyThread): if both
+    // ProcessTextureUpload and this thread wait on the same auto-reset handle, one waiter
+    // consumes the signal and the other hangs forever.
+    HANDLE waitEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if (!waitEvent) {
+        ThrowIfFailed(HRESULT_FROM_WIN32(GetLastError()));
+    }
+    const HRESULT hr = gpu.copyFence->SetEventOnCompletion(targetFence, waitEvent);
+    if (SUCCEEDED(hr)) {
+        WaitForSingleObject(waitEvent, INFINITE);
+    }
+    CloseHandle(waitEvent);
+    ThrowIfFailed(hr);
 }
 
 // Both UI/text root signatures declare their SRV range as all UI_MAX_ATLAS_TEXTURES descriptors with
@@ -68,16 +91,14 @@ bool UploadUIAtlasTexture(DX12ResourcesUI& uiRes, ID3D12Device* device, uint32_t
     desc.rowPitch = atlas.width * atlas.bytesPerPixel;
 
     std::atomic<uint64_t> uploadFence = 0;
-    SubmitTextureUpload(desc, &uiRes.uiAtlasTextures[atlasSlot], &uploadFence);
-
     uint64_t atlasReadyFence = gpu.copyFenceValue.fetch_add(1, std::memory_order_relaxed);
     uploadFence.store(atlasReadyFence, std::memory_order_release);
+    if (!SubmitTextureUpload(desc, &uiRes.uiAtlasTextures[atlasSlot], &uploadFence)) {
+        return false;
+    }
     toCopyThreadCV.notify_one();
 
-    if (gpu.copyFence->GetCompletedValue() < atlasReadyFence) {
-        ThrowIfFailed(gpu.copyFence->SetEventOnCompletion(atlasReadyFence, gpu.copyFenceEvent));
-        WaitForSingleObject(gpu.copyFenceEvent, INFINITE);
-    }
+    WaitForCopyFenceOnUIThread(atlasReadyFence);
 
     D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
     srvDesc.Format = desc.format;
@@ -115,14 +136,13 @@ void BuildMonitorIconAtlas(DX12ResourcesUI& uiRes, ID3D12Device* device, int mon
     desc.rowPitch = iconAtlas.width * iconAtlas.bytesPerPixel;
 
     std::atomic<uint64_t> uploadFence = 0;
-    SubmitTextureUpload(desc, &screen.uiIconAtlasTexture, &uploadFence);
     uint64_t atlasReadyFence = gpu.copyFenceValue.fetch_add(1, std::memory_order_relaxed);
     uploadFence.store(atlasReadyFence, std::memory_order_release);
-    toCopyThreadCV.notify_one();
-    if (gpu.copyFence->GetCompletedValue() < atlasReadyFence) {
-        ThrowIfFailed(gpu.copyFence->SetEventOnCompletion(atlasReadyFence, gpu.copyFenceEvent));
-        WaitForSingleObject(gpu.copyFenceEvent, INFINITE);
+    if (!SubmitTextureUpload(desc, &screen.uiIconAtlasTexture, &uploadFence)) {
+        return;
     }
+    toCopyThreadCV.notify_one();
+    WaitForCopyFenceOnUIThread(atlasReadyFence);
 
     // (Re)create this monitor's shader-visible SRV heap: English @ slot 0 (shared texture uploaded by
     // InitUIResources) + icon @ slot 1 (this monitor's texture). Sized for future dynamic script atlases.
@@ -150,9 +170,11 @@ void BuildMonitorIconAtlas(DX12ResourcesUI& uiRes, ID3D12Device* device, int mon
     FillSpareAtlasSlots(screen.uiSrvHeap.Get(), uiRes.uiAtlasTextures[UI_ENGLISH_ATLAS_SLOT].Get(),
         device, UI_FIRST_DYNAMIC_SCRIPT_ATLAS_SLOT);
 
+#ifdef _DEBUG
     char debugName[64];
     std::snprintf(debugName, sizeof(debugName), "icon_atlas_debug_%d.bmp", monitorId);
     SaveToBmp(debugName, iconAtlas.pixels.data(), iconAtlas.width, iconAtlas.height, iconAtlas.bytesPerPixel);
+#endif
 
     std::wcout << L"Icon atlas built for monitor " << monitorId << L" (cell " << cellSize << L" px)\n";
 }
@@ -278,18 +300,17 @@ void InitUIResources( DX12ResourcesUI& uiRes, ID3D12Device* device) {
     desc.pixels = englishAtlas.pixels.data();
     desc.rowPitch = englishAtlas.width * englishAtlas.bytesPerPixel;
 
-    SubmitTextureUpload(desc, &uiRes.uiAtlasTextures[UI_ENGLISH_ATLAS_SLOT], &atlasFence);// Enqueue the upload through upload queue
     // RESERVED FENCE VALUE FOR THIS UPLOAD (this is the key change)
     // The copy thread MUST eventually signal exactly this value.
     uint64_t atlasReadyFence = gpu.copyFenceValue.fetch_add(1, std::memory_order_relaxed);
     // Tell everyone (including the render thread) what fence value to wait for
     atlasFence.store(atlasReadyFence, std::memory_order_release);
+    if (!SubmitTextureUpload(desc, &uiRes.uiAtlasTextures[UI_ENGLISH_ATLAS_SLOT], &atlasFence)) {// Enqueue the upload through upload queue
+        return;
+    }
 	toCopyThreadCV.notify_one(); // Wakeup CPU thread to process the newly uploaded texture.
     // CPU-blocking wait until Copy Queue has processed this upload
-    if (gpu.copyFence->GetCompletedValue() < atlasReadyFence) {
-        ThrowIfFailed(gpu.copyFence->SetEventOnCompletion(atlasReadyFence, gpu.copyFenceEvent));
-        WaitForSingleObject(gpu.copyFenceEvent, INFINITE);   // CPU blocks here
-    }
+    WaitForCopyFenceOnUIThread(atlasReadyFence);
 
     // Now the texture is in DEFAULT heap → safe to create SRV
     D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};

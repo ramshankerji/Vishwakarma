@@ -662,13 +662,16 @@ void ProcessTextureUpload(UploadRequest& req){
         // Fallback for any future non-UI uploads
         fenceValueToSignal = gpu.copyFenceValue.fetch_add(1, std::memory_order_relaxed);
     }
+    // Publish the final texture BEFORE signaling the fence so any waiter waking on the fence
+    // immediately observes the valid ComPtr.
+    *req.outResource = texture;   // Give caller the final texture
+
     // Signal the exact fence value that the UI thread is waiting for
     gpu.copyCommandQueue->Signal(gpu.copyFence.Get(), fenceValueToSignal);
     if (req.completionFence) { // Write back the final value (render thread reads it)
         req.completionFence->store(fenceValueToSignal, std::memory_order_release);
     }
-    
-    *req.outResource = texture;   // Give caller the final texture
+
     // uploadBuffer is kept alive until this function returns (safe)
 
     // Force the CPU to wait here until the GPU has finished executing the commands.
@@ -886,7 +889,7 @@ void GpuCopyThread() {
             toCopyThreadCV.wait(lock, [&] {
                 bool hasGeometry = !commandToCopyThreadQueue.empty();
                 bool hasTextures = gUploadQueue.readIndex.load(std::memory_order_relaxed)
-                    < gUploadQueue.writeIndex.load(std::memory_order_relaxed);
+                    < gUploadQueue.writeIndex.load(std::memory_order_acquire);
                 bool hasCad2D = HasPendingCad2DCopyCommands();
                 bool hasTabRelease = gPendingTabGpuReleases.load(std::memory_order_relaxed) > 0;
                 return hasGeometry || hasTextures || hasCad2D || hasTabRelease || shutdownSignal;
