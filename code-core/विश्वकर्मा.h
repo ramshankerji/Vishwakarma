@@ -299,8 +299,13 @@ struct DATASETTAB {
     
     CameraState camera; //Currently it is per tab. Latter we may move it to per view.
     SelectionState selection; // 3D click-selection state (Selection3D module).
+#ifdef _DEBUG
     bool autoCameraRotation = true;
     bool autoGenerateRandomGeometry = true;
+#else
+    bool autoCameraRotation = false;
+    bool autoGenerateRandomGeometry = false;
+#endif
     DataTreeView::State dataTreeView;
     // T2 double-buffered Properties Pane snapshot + UI->Engineering command queue.
     // Render thread reads snapshots here without ever touching storageObjectsMutex.
@@ -438,6 +443,7 @@ struct SingleUIWindow {
     std::atomic<int32_t> frameControlsLeftPx{ 0 };    // Left edge of the min/max/close block; it spans to the client right.
     std::atomic<int32_t> frameCaptionDragLeftPx{ 0 }; // Left edge of the empty drag zone (right of the '+' button).
     std::atomic<bool> isMaximized{ false };           // Set in WM_SIZE; selects the maximize vs restore glyph.
+    std::atomic<bool> isMinimized{ false };           // Set in WM_SIZE; pauses rendering/Present while minimized.
 
     PlatformWindowGpu dx;
 
@@ -465,6 +471,7 @@ struct SingleUIWindow {
         frameControlsLeftPx.store(other.frameControlsLeftPx.load());
         frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
         isMaximized.store(other.isMaximized.load());
+        isMinimized.store(other.isMinimized.load());
     }
 
     // Move Constructor (Critical for std::vector performance)
@@ -490,6 +497,7 @@ struct SingleUIWindow {
         frameControlsLeftPx.store(other.frameControlsLeftPx.load());
         frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
         isMaximized.store(other.isMaximized.load());
+        isMinimized.store(other.isMinimized.load());
     }
 
     // Assignment Operator
@@ -515,6 +523,7 @@ struct SingleUIWindow {
             frameControlsLeftPx.store(other.frameControlsLeftPx.load());
             frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
             isMaximized.store(other.isMaximized.load());
+            isMinimized.store(other.isMinimized.load());
         }
         return *this;
     }

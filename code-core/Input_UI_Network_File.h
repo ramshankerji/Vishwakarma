@@ -16,6 +16,7 @@
 extern std::atomic<bool> shutdownSignal; // Global flag to signal all threads to shut down.
 // Global queue for inputs to send commands to the Main Logic Thread.
 
+#ifdef _DEBUG
 // "First tab" for the bulk load and the dev/testing hooks below means the first ENGINEERING tab:
 // the published list starts with the Application Tab, whose todoCPUQueue has no consumer and must
 // never be pushed to (tabs.md Decision 3).
@@ -27,6 +28,7 @@ static DATASETTAB* FirstEngineeringTab() {
     }
     return nullptr;
 }
+#endif
 
 // TODO: Implement windows socket API for listening to other clients.
 void NetworkInputThread() {
@@ -49,7 +51,8 @@ void FileInputThread() {
     // This thread could run once at the start to load a large scene file
     // and then terminate, or it could continuously monitor for file changes.
     // For this example, it loads 10 objects and then sleeps.
-    // Push 10 create commands to first active tab (if any)
+#ifdef _DEBUG
+    // Push 10 create commands to first active tab (if any) in Debug builds.
     if (DATASETTAB* tab = FirstEngineeringTab())
     {
         for (int i = 0; i < 10; ++i){
@@ -59,8 +62,6 @@ void FileInputThread() {
         }
 
     }
-
-#ifdef _DEBUG
     // Dev/testing hook (Debug only): auto-import a STAAD file at startup when requested.
     // Polls for a published tab first, since tabs may not exist yet when this
     // thread starts.
