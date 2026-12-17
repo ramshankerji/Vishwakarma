@@ -7,6 +7,7 @@
 #include "ft2build.h"
 #include FT_FREETYPE_H
 #include "FontManager.h"
+#include "SoftwareUpdate.h"
 #include "resource.h"
 
 FT_Library ft = nullptr;
@@ -16,14 +17,15 @@ bool       fontInitialized = false;
 #pragma comment(lib, "freetype.lib")
 
 static bool LoadFontFaceFromResource(int resourceId, FT_Face& outFace) {
-    HRSRC fontResource = FindResource(nullptr, MAKEINTRESOURCE(resourceId), RT_RCDATA);
+    HMODULE coreMod = CoreModuleHandle();
+    HRSRC fontResource = FindResourceW(coreMod, MAKEINTRESOURCEW(resourceId), RT_RCDATA);
     if (!fontResource) return false;
 
-    HGLOBAL fontData = LoadResource(nullptr, fontResource);
+    HGLOBAL fontData = LoadResource(coreMod, fontResource);
     if (!fontData) return false;
 
     const auto* fontBytes = static_cast<const FT_Byte*>(LockResource(fontData));
-    DWORD fontSize = SizeofResource(nullptr, fontResource);
+    DWORD fontSize = SizeofResource(coreMod, fontResource);
     if (!fontBytes || fontSize == 0) return false;
 
     return FT_New_Memory_Face(ft, fontBytes, static_cast<FT_Long>(fontSize), 0, &outFace) == 0;

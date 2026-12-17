@@ -1,19 +1,18 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Release / install / update machinery of Vishwakarma. Design: website/content/software/release.md
-// This single file is compiled into two different binaries:
-// 1. Vishwakarma.exe (the application). Provides SoftwareUpdateOnAppLaunch() which applies a
-//    previously staged update, and StartSoftwareUpdateThread() which periodically downloads a
-//    newer signed setup into a staging folder.
-// 2. VishwakarmaSetup.exe (the installer, VISHWAKARMA_INSTALLER defined). Has Vishwakarma.exe
-//    and the release json embedded as RCDATA resources (IDs 201 / 202 in VishwakarmaSetup.rc)
-//    and provides its own wWinMain. No admin privilege needed for the default per-user install.
+// Release / install / launcher / update machinery of Vishwakarma (v2 Chrome-style architecture).
+// Design: website/content/software/release.md
 //
-// Phase 1 scope only: signed manifest, SHA-256 verification, full setup exe, manual/automatic
-// check. No chunking, no peer-to-peer, no delta updates yet.
+// This single file is compiled into two lightweight binaries (both link only Win32 + wolfSSL):
+// 1. Vishwakarma.exe (VishwakarmaLauncher.vcxproj, default): frozen launcher + updater.
+//    Verifies Ed448 manifest + SHA-256 of VishwakarmaCore.dll on every launch, manages
+//    Stable / BetaTest channels, 2-failure automatic rollback, 2-folder-per-channel retention,
+//    rare launcher self-updates, --background-update, and --uninstall.
+// 2. VishwakarmaSetup.exe (VishwakarmaSetup.vcxproj, VISHWAKARMA_INSTALLER defined):
+//    quarterly full-fat offline installer embedding Vishwakarma.exe + one signed Stable payload zip.
 
-#include "SoftwareUpdate.h"
+#include "LauncherHostApi.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -23,38 +22,57 @@
 #include <knownfolders.h>
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
 #include <vector>
 
-#ifndef VISHWAKARMA_INSTALLER
-#include <winhttp.h>
 #include <wolfssl/options.h>
 #include <wolfssl/wolfcrypt/wc_port.h>
 #include <wolfssl/wolfcrypt/ed448.h>
 #include <wolfssl/wolfcrypt/sha256.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
+
+#ifndef VISHWAKARMA_INSTALLER
+#include <winhttp.h>
 #pragma comment(lib, "Winhttp.lib")
 #endif
 
-namespace fs = std::filesystem;
+#pragma comment(lib, "Advapi32.lib")
 
-#pragma comment(lib, "Advapi32.lib") // Registry + scheduled-task-adjacent Win32 calls.
+namespace fs = std::filesystem;
 
 // ------------------------------------------------------------------ Constants
 static const wchar_t* kCompanyFolder = L"MissionVishwakarma";
 static const wchar_t* kAppExeName = L"Vishwakarma.exe";
+static const wchar_t* kCoreDllName = L"VishwakarmaCore.dll";
+static const wchar_t* kWorkerExeName = L"VishwakarmaExtension.exe";
 static const wchar_t* kReleaseJsonName = L"Vishwakarma_release_details.json";
+static const wchar_t* kReleaseSigName = L"Vishwakarma_release_details.json.sig";
 static const wchar_t* kScheduledTaskName = L"VishwakarmaUpgrade"; // Every-6-days background updater.
-static const wchar_t* kManifestUrl =
+
+static const char* kChannelStable = "Stable";
+static const char* kChannelBetaTest = "BetaTest";
+static constexpr size_t kMaxRetainedFoldersPerChannel = 2;
+static constexpr int kMaxConsecutiveFailedLaunches = 2;
+
+static const wchar_t* kStableManifestUrl =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_release_details.json";
+static const wchar_t* kStableManifestSigUrl =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_release_details.json.sig";
+static const wchar_t* kBetaManifestUrl =
     L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Vishwakarma_release_details.json";
-static const wchar_t* kManifestSigUrl =
+static const wchar_t* kBetaManifestSigUrl =
     L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Vishwakarma_release_details.json.sig";
 
 // Ed448 public key matching offline ManifestSigner-02.key (signingKeyId ManifestSigner-02).
@@ -65,14 +83,10 @@ static const char* kManifestPublicKeyPem =
     "-----END PUBLIC KEY-----\n";
 
 // Resource IDs inside VishwakarmaSetup.exe. Must match VishwakarmaSetup.rc.
-#define IDR_VW_PAYLOAD_EXE 201
-#define IDR_VW_RELEASE_JSON 202
-#define IDR_VW_EULA_MD 203
-#define IDR_VW_PRIVACY_MD 204
-#define IDR_VW_EXT_STD_ZIP 205
-#define IDR_VW_EXT_DXF_ZIP 206
-#define IDR_VW_EXT_WORKER_EXE 207
-#define IDR_VW_LICENSES_ZIP 208
+#define IDR_VW_LAUNCHER_EXE 201
+#define IDR_VW_PAYLOAD_ZIP  202
+#define IDR_VW_EULA_MD      203
+#define IDR_VW_PRIVACY_MD   204
 
 // ------------------------------------------------------------------ Small helpers
 static std::wstring Utf8ToWide(const std::string& s) {
@@ -81,6 +95,14 @@ static std::wstring Utf8ToWide(const std::string& s) {
     std::wstring w(n, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
     return w;
+}
+
+static std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
 }
 
 static fs::path KnownFolder(REFKNOWNFOLDERID id) {
@@ -94,7 +116,6 @@ static fs::path KnownFolder(REFKNOWNFOLDERID id) {
 // %LOCALAPPDATA%\MissionVishwakarma : updater state + staging area (not the install folder).
 static fs::path DataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder; }
 static fs::path StagingDir() { return DataDir() / L"Updates"; }
-static fs::path StagedMarkerPath() { return StagingDir() / L"staged.json"; }
 static fs::path UpdateStatePath() { return DataDir() / L"UpdateState.json"; }
 static fs::path PerUserInstallDir() { return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder; }
 static fs::path AllUsersInstallDir() { return KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder; }
@@ -110,10 +131,14 @@ static bool SameDirectory(const fs::path& a, const fs::path& b) {
     return !sa.empty() && _wcsicmp(sa.c_str(), sb.c_str()) == 0;
 }
 
-static fs::path CurrentExeDir() {
-    wchar_t buf[MAX_PATH];
+static fs::path CurrentExePath() {
+    wchar_t buf[MAX_PATH]{};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return fs::path(buf).parent_path();
+    return fs::path(buf);
+}
+
+static fs::path CurrentExeDir() {
+    return CurrentExePath().parent_path();
 }
 
 static bool ReadFileBytes(const fs::path& p, std::string& out) {
@@ -130,78 +155,26 @@ static bool WriteFileBytes(const fs::path& p, const void* data, size_t size) {
     return f.good();
 }
 
-// ------------------------------------------------------------------ Minimal JSON reading
-// The release json is machine generated with a fixed schema, so simple key scanning suffices.
-static std::string JsonString(const std::string& json, const std::string& key) {
-    std::string pattern = "\"" + key + "\"";
-    size_t k = json.find(pattern);
-    if (k == std::string::npos) return "";
-    size_t colon = json.find(':', k + pattern.size());
-    if (colon == std::string::npos) return "";
-    size_t q1 = json.find('"', colon + 1);
-    if (q1 == std::string::npos) return "";
-    size_t q2 = json.find('"', q1 + 1);
-    if (q2 == std::string::npos) return "";
-    return json.substr(q1 + 1, q2 - q1 - 1);
-}
-
-static long long JsonInt(const std::string& json, const std::string& key, long long fallback = -1) {
-    std::string pattern = "\"" + key + "\"";
-    size_t k = json.find(pattern);
-    if (k == std::string::npos) return fallback;
-    size_t colon = json.find(':', k + pattern.size());
-    if (colon == std::string::npos) return fallback;
-    size_t i = colon + 1;
-    while (i < json.size() && (json[i] == ' ' || json[i] == '\t')) i++;
-    if (i >= json.size() || (!isdigit((unsigned char)json[i]) && json[i] != '-')) return fallback;
-    return _strtoi64(json.c_str() + i, nullptr, 10);
-}
-
-// Version of the installation this exe belongs to: read from the json placed next to the exe
-// by the installer. 0 means developer / unpackaged build: updater stays fully inactive.
-static long long InstalledVersion() {
-    std::string json;
-    if (!ReadFileBytes(CurrentExeDir() / kReleaseJsonName, json)) return 0;
-    long long v = JsonInt(json, "version", 0);
-    return v > 0 ? v : 0;
-}
-
-// ------------------------------------------------------------------ Updater state persistence
-// Spec: persist lastAcceptedManifestSequence, lastInstalledVersion, lastSuccessfulLaunchVersion,
-// lastRejectedBadVersion.
-struct UpdateState {
-    std::string lastAcceptedManifestSequence;
-    long long lastInstalledVersion = 0;
-    long long lastSuccessfulLaunchVersion = 0;
-    long long lastRejectedBadVersion = 0;
-};
-
-static UpdateState LoadUpdateState() {
-    UpdateState s;
-    std::string json;
-    if (ReadFileBytes(UpdateStatePath(), json)) {
-        s.lastAcceptedManifestSequence = JsonString(json, "lastAcceptedManifestSequence");
-        s.lastInstalledVersion = JsonInt(json, "lastInstalledVersion", 0);
-        s.lastSuccessfulLaunchVersion = JsonInt(json, "lastSuccessfulLaunchVersion", 0);
-        s.lastRejectedBadVersion = JsonInt(json, "lastRejectedBadVersion", 0);
-    }
-    return s;
-}
-
-static void SaveUpdateState(const UpdateState& s) {
+static bool WriteFileAtomic(const fs::path& p, const void* data, size_t size) {
     std::error_code ec;
-    fs::create_directories(DataDir(), ec);
-    char buf[512];
-    snprintf(buf, sizeof(buf),
-        "{\n"
-        "  \"lastAcceptedManifestSequence\": \"%s\",\n"
-        "  \"lastInstalledVersion\": %lld,\n"
-        "  \"lastSuccessfulLaunchVersion\": %lld,\n"
-        "  \"lastRejectedBadVersion\": %lld\n"
-        "}\n",
-        s.lastAcceptedManifestSequence.c_str(), s.lastInstalledVersion,
-        s.lastSuccessfulLaunchVersion, s.lastRejectedBadVersion);
-    WriteFileBytes(UpdateStatePath(), buf, strlen(buf));
+    fs::create_directories(p.parent_path(), ec);
+    fs::path tmp = p;
+    tmp += L".tmp";
+    if (!WriteFileBytes(tmp, data, size)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+static fs::path System32Path(const wchar_t* exeName) {
+    wchar_t sysDir[MAX_PATH]{};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    return fs::path(sysDir) / exeName;
 }
 
 static bool LaunchProcess(const fs::path& exe, const std::wstring& args) {
@@ -216,14 +189,6 @@ static bool LaunchProcess(const fs::path& exe, const std::wstring& args) {
     return true;
 }
 
-// Absolute path to a Windows system tool, avoiding PATH hijacking (same guard used for tar.exe).
-static fs::path System32Path(const wchar_t* exeName) {
-    wchar_t sysDir[MAX_PATH]{};
-    GetSystemDirectoryW(sysDir, MAX_PATH);
-    return fs::path(sysDir) / exeName;
-}
-
-// Runs a helper exe hidden, waits for it, and returns its exit code (-1 on launch failure).
 static int RunProcessHidden(const fs::path& exe, const std::wstring& cmdLine, DWORD timeoutMs) {
     std::wstring cmd = cmdLine;
     STARTUPINFOW si{ sizeof(si) };
@@ -239,9 +204,582 @@ static int RunProcessHidden(const fs::path& exe, const std::wstring& cmdLine, DW
     return (int)code;
 }
 
+// Extracts a zip file on disk into destDir using Windows' built-in bsdtar (System32\tar.exe).
+static bool ExtractZipFileToDir(const fs::path& zipPath, const fs::path& destDir, std::wstring& error) {
+    std::error_code ec;
+    fs::create_directories(destDir, ec);
+    fs::path tarExe = System32Path(L"tar.exe");
+    std::wstring cmd = L"\"" + tarExe.wstring() + L"\" -xf \"" + zipPath.wstring() +
+                       L"\" -C \"" + destDir.wstring() + L"\"";
+    int code = RunProcessHidden(tarExe, cmd, 120000);
+    if (code != 0) {
+        error = L"Could not extract payload archive (tar.exe failed).";
+        return false;
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------ Crypto (wolfSSL, static)
+static std::string Sha256HexOfHandle(HANDLE fileHandle) {
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited || fileHandle == INVALID_HANDLE_VALUE) return "";
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(fileHandle, zero, nullptr, FILE_BEGIN)) return "";
+    wc_Sha256 sha{};
+    if (wc_InitSha256(&sha) != 0) return "";
+    std::string result;
+    bool ok = true;
+    byte buf[65536];
+    DWORD read = 0;
+    while (ReadFile(fileHandle, buf, sizeof(buf), &read, nullptr) && read > 0) {
+        if (wc_Sha256Update(&sha, buf, (word32)read) != 0) {
+            ok = false;
+            break;
+        }
+    }
+    byte digest[WC_SHA256_DIGEST_SIZE]{};
+    if (ok && wc_Sha256Final(&sha, digest) == 0) {
+        char hex[2 * WC_SHA256_DIGEST_SIZE + 1];
+        for (size_t i = 0; i < WC_SHA256_DIGEST_SIZE; i++)
+            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        result.assign(hex, 2 * WC_SHA256_DIGEST_SIZE);
+    }
+    wc_Sha256Free(&sha);
+    return result;
+}
+
+static std::string Sha256HexOfFile(const fs::path& p) {
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    std::string hex = Sha256HexOfHandle(h);
+    CloseHandle(h);
+    return hex;
+}
+
+static bool VerifyManifestSignature(const std::string& manifest, const std::string& signature) {
+    static bool s_wcInited = (wolfCrypt_Init() == 0);
+    if (!s_wcInited) return false;
+    if (signature.size() != ED448_SIG_SIZE) return false;
+    byte der[256]{};
+    int derLen = wc_PubKeyPemToDer((const unsigned char*)kManifestPublicKeyPem,
+                                   (int)strlen(kManifestPublicKeyPem), der, (int)sizeof(der));
+    if (derLen <= 0) return false;
+
+    ed448_key key{};
+    if (wc_ed448_init(&key) != 0) return false;
+    bool ok = false;
+    word32 idx = 0;
+    if (wc_Ed448PublicKeyDecode(der, &idx, &key, (word32)derLen) == 0) {
+        int verified = 0;
+        // Pure RFC 8032 Ed448 (empty context): verify over the exact manifest bytes.
+        if (wc_ed448_verify_msg((const byte*)signature.data(), (word32)signature.size(),
+                                (const byte*)manifest.data(), (word32)manifest.size(),
+                                &verified, &key, nullptr, 0) == 0) {
+            ok = (verified == 1);
+        }
+    }
+    wc_ed448_free(&key);
+    return ok;
+}
+
+// ------------------------------------------------------------------ Structured JSON helpers
+// Depth-aware scanners for machine-generated JSON objects (avoids cross-object key collisions).
+static size_t SkipJsonWhitespace(const std::string& s, size_t pos) {
+    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n'))
+        pos++;
+    return pos;
+}
+
+// Finds the value start offset for a top-level key inside a JSON object string `{ ... }`.
+static size_t FindTopLevelKeyValuePos(const std::string& obj, const std::string& key) {
+    size_t i = SkipJsonWhitespace(obj, 0);
+    if (i >= obj.size() || obj[i] != '{') return std::string::npos;
+    i++;
+    int depth = 1;
+    bool inString = false;
+    while (i < obj.size()) {
+        char c = obj[i];
+        if (inString) {
+            if (c == '\\' && i + 1 < obj.size()) { i += 2; continue; }
+            if (c == '"') inString = false;
+            i++;
+            continue;
+        }
+        if (c == '"') {
+            if (depth == 1) {
+                size_t start = i + 1;
+                size_t j = start;
+                while (j < obj.size()) {
+                    if (obj[j] == '\\' && j + 1 < obj.size()) { j += 2; continue; }
+                    if (obj[j] == '"') break;
+                    j++;
+                }
+                if (j >= obj.size()) return std::string::npos;
+                std::string foundKey = obj.substr(start, j - start);
+                size_t afterQuote = SkipJsonWhitespace(obj, j + 1);
+                if (afterQuote < obj.size() && obj[afterQuote] == ':') {
+                    size_t valPos = SkipJsonWhitespace(obj, afterQuote + 1);
+                    if (foundKey == key) return valPos;
+                    i = valPos;
+                    continue;
+                }
+                i = j + 1;
+                continue;
+            }
+            inString = true;
+            i++;
+            continue;
+        }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            depth--;
+            if (depth <= 0) break;
+        }
+        i++;
+    }
+    return std::string::npos;
+}
+
+static std::string JsonString(const std::string& obj, const std::string& key) {
+    size_t pos = FindTopLevelKeyValuePos(obj, key);
+    if (pos == std::string::npos || pos >= obj.size() || obj[pos] != '"') return "";
+    std::string out;
+    size_t i = pos + 1;
+    while (i < obj.size()) {
+        char c = obj[i];
+        if (c == '\\' && i + 1 < obj.size()) {
+            out.push_back(obj[i + 1]);
+            i += 2;
+            continue;
+        }
+        if (c == '"') return out;
+        out.push_back(c);
+        i++;
+    }
+    return "";
+}
+
+static long long JsonInt(const std::string& obj, const std::string& key, long long fallback = -1) {
+    size_t pos = FindTopLevelKeyValuePos(obj, key);
+    if (pos == std::string::npos || pos >= obj.size()) return fallback;
+    if (!isdigit((unsigned char)obj[pos]) && obj[pos] != '-') return fallback;
+    char* endPtr = nullptr;
+    long long v = _strtoi64(obj.c_str() + pos, &endPtr, 10);
+    return (endPtr != obj.c_str() + pos) ? v : fallback;
+}
+
+// Extracts a `{ ... }` sub-object stored under a top-level key.
+static std::string ExtractBracedBlock(const std::string& obj, const std::string& key) {
+    size_t pos = FindTopLevelKeyValuePos(obj, key);
+    if (pos == std::string::npos || pos >= obj.size() || obj[pos] != '{') return "";
+    int depth = 0;
+    bool inString = false;
+    for (size_t i = pos; i < obj.size(); ++i) {
+        char c = obj[i];
+        if (inString) {
+            if (c == '\\' && i + 1 < obj.size()) { ++i; continue; }
+            if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') inString = true;
+        else if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) return obj.substr(pos, i - pos + 1);
+        }
+    }
+    return "";
+}
+
+// Extracts all top-level `{ ... }` elements inside a named `[ ... ]` array.
+static std::vector<std::string> ExtractArrayObjects(const std::string& obj, const std::string& arrayKey) {
+    std::vector<std::string> items;
+    size_t pos = FindTopLevelKeyValuePos(obj, arrayKey);
+    if (pos == std::string::npos || pos >= obj.size() || obj[pos] != '[') return items;
+    int arrDepth = 0;
+    int objDepth = 0;
+    size_t objStart = std::string::npos;
+    bool inString = false;
+    for (size_t i = pos; i < obj.size(); ++i) {
+        char c = obj[i];
+        if (inString) {
+            if (c == '\\' && i + 1 < obj.size()) { ++i; continue; }
+            if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') { inString = true; continue; }
+        if (c == '[') { arrDepth++; continue; }
+        if (c == ']') {
+            arrDepth--;
+            if (arrDepth == 0) break;
+            continue;
+        }
+        if (arrDepth == 1 && c == '{') {
+            if (objDepth == 0) objStart = i;
+            objDepth++;
+        } else if (arrDepth >= 1 && objDepth > 0 && c == '{') {
+            objDepth++;
+        } else if (objDepth > 0 && c == '}') {
+            objDepth--;
+            if (objDepth == 0 && objStart != std::string::npos) {
+                items.push_back(obj.substr(objStart, i - objStart + 1));
+                objStart = std::string::npos;
+            }
+        }
+    }
+    return items;
+}
+
+static bool IsVersionBlocked(const std::string& manifest, long long version) {
+    size_t pos = FindTopLevelKeyValuePos(manifest, "blockedVersions");
+    if (pos == std::string::npos || pos >= manifest.size() || manifest[pos] != '[') return false;
+    size_t close = manifest.find(']', pos);
+    if (close == std::string::npos) return false;
+    std::string list = manifest.substr(pos + 1, close - pos - 1);
+    const char* p = list.c_str();
+    while (*p) {
+        if (isdigit((unsigned char)*p)) {
+            char* next = nullptr;
+            if (_strtoi64(p, &next, 10) == version) return true;
+            p = next;
+        } else p++;
+    }
+    return false;
+}
+
+static long long ParseIso8601Utc(const std::string& s) {
+    int y, mo, d, h, mi, se;
+    if (sscanf_s(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
+    tm t{};
+    t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d;
+    t.tm_hour = h; t.tm_min = mi; t.tm_sec = se;
+    return _mkgmtime64(&t);
+}
+
+// ------------------------------------------------------------------ Validation helpers
+static bool IsLowerHex(const std::string& s, size_t exactLen) {
+    if (s.size() != exactLen) return false;
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+static bool IsValidChannel(const std::string& ch) {
+    return ch == kChannelStable || ch == kChannelBetaTest;
+}
+
+// Strict folder name syntax: YYYYMMDD.<Channel>.<8-char-lower-hex>
+static bool IsValidFolderTagForChannel(const std::string& tag, const std::string& channel) {
+    if (!IsValidChannel(channel)) return false;
+    const size_t expectedLen = 8 + 1 + channel.size() + 1 + 8;
+    if (tag.size() != expectedLen) return false;
+    for (size_t i = 0; i < 8; ++i) {
+        if (tag[i] < '0' || tag[i] > '9') return false;
+    }
+    if (tag[8] != '.') return false;
+    if (tag.compare(9, channel.size(), channel) != 0) return false;
+    if (tag[9 + channel.size()] != '.') return false;
+    return IsLowerHex(tag.substr(10 + channel.size()), 8);
+}
+
+// ------------------------------------------------------------------ Manifest v2 model
+struct ManifestRelease {
+    std::string channel;
+    long long version = 0;
+    long long minUpdateFromVersion = 1;
+    long long minLauncherVersion = 1;
+    std::string folderTag;
+    std::string packageKind;
+    std::string fileName;
+    std::string url;
+    long long size = 0;
+    std::string sha256;
+    std::string coreDllSha256;
+    std::string workerExeSha256;
+};
+
+struct ManifestLauncher {
+    bool present = false;
+    long long version = 0;
+    std::string fileName;
+    std::string url;
+    long long size = 0;
+    std::string sha256;
+};
+
+struct ParsedManifest {
+    std::string manifestSequence;
+    long long validUntil = 0;
+    long long minimumAllowedVersion = 1;
+    ManifestRelease release;
+    ManifestLauncher launcher;
+};
+
+static bool ParseSignedManifest(const std::string& manifestBytes, const std::string& sigBytes,
+                                const std::string& requestedChannel, bool requireUnexpired,
+                                bool requireSignature, ParsedManifest& out) {
+    if (!IsValidChannel(requestedChannel)) return false;
+    if (requireSignature && !VerifyManifestSignature(manifestBytes, sigBytes)) return false;
+
+    if (JsonInt(manifestBytes, "schemaVersion", 0) != 2) return false;
+    if (JsonString(manifestBytes, "appId") != "MissionVishwakarma") return false;
+    if (requireSignature) {
+        if (JsonString(manifestBytes, "signatureScheme") != "Ed448") return false;
+        if (JsonString(manifestBytes, "signingKeyId") != "ManifestSigner-02") return false;
+    }
+
+    out = ParsedManifest{};
+    out.manifestSequence = JsonString(manifestBytes, "manifestSequence");
+    if (out.manifestSequence.empty()) return false;
+
+    out.validUntil = ParseIso8601Utc(JsonString(manifestBytes, "validUntil"));
+    if (requireUnexpired) {
+        long long now = _time64(nullptr);
+        if (out.validUntil == 0 || now > out.validUntil) return false;
+    }
+    out.minimumAllowedVersion = JsonInt(manifestBytes, "minimumAllowedVersion", 1);
+
+    // Optional launcher block (for rare Vishwakarma.exe self-updates).
+    std::string launcherObj = ExtractBracedBlock(manifestBytes, "launcher");
+    if (!launcherObj.empty()) {
+        ManifestLauncher ml;
+        ml.version = JsonInt(launcherObj, "version", 0);
+        ml.fileName = JsonString(launcherObj, "fileName");
+        ml.url = JsonString(launcherObj, "url");
+        ml.size = JsonInt(launcherObj, "size", 0);
+        ml.sha256 = JsonString(launcherObj, "sha256");
+        if (ml.version > 0 && !ml.fileName.empty() && !ml.url.empty() &&
+            ml.size > 0 && IsLowerHex(ml.sha256, 64)) {
+            ml.present = true;
+            out.launcher = ml;
+        }
+    }
+
+    bool foundRelease = false;
+    for (const std::string& relObj : ExtractArrayObjects(manifestBytes, "releases")) {
+        if (JsonString(relObj, "platform") != "windows") continue;
+        if (JsonString(relObj, "instructionSet") != "x64") continue;
+        if (JsonString(relObj, "channel") != requestedChannel) continue;
+
+        ManifestRelease r;
+        r.channel = requestedChannel;
+        r.version = JsonInt(relObj, "version", 0);
+        r.minUpdateFromVersion = JsonInt(relObj, "minUpdateFromVersion", 1);
+        r.minLauncherVersion = JsonInt(relObj, "minLauncherVersion", 1);
+        r.folderTag = JsonString(relObj, "folderTag");
+        r.packageKind = JsonString(relObj, "packageKind");
+        r.fileName = JsonString(relObj, "fileName");
+        r.url = JsonString(relObj, "url");
+        r.size = JsonInt(relObj, "size", 0);
+        r.sha256 = JsonString(relObj, "sha256");
+        r.coreDllSha256 = JsonString(relObj, "coreDllSha256");
+        r.workerExeSha256 = JsonString(relObj, "workerExeSha256");
+
+        if (r.version <= 0) continue;
+        if (!IsValidFolderTagForChannel(r.folderTag, requestedChannel)) continue;
+        if (r.packageKind != "version-payload-zip") continue;
+        if (!IsLowerHex(r.coreDllSha256, 64) || !IsLowerHex(r.workerExeSha256, 64)) continue;
+
+        out.release = std::move(r);
+        foundRelease = true;
+        break;
+    }
+    return foundRelease;
+}
+
+// ------------------------------------------------------------------ Per-channel UpdateState.json (v2)
+struct ChannelState {
+    std::string lastAcceptedManifestSequence;
+    long long lastInstalledVersion = 0;
+    long long lastSuccessfulLaunchVersion = 0;
+    long long lastRejectedBadVersion = 0;
+    long long pendingLaunchVersion = 0;
+    long long pendingLaunchAttempts = 0;
+};
+
+struct UpdateState {
+    std::string activeChannel = kChannelStable;
+    ChannelState stable;
+    ChannelState betaTest;
+
+    ChannelState& ForChannel(const std::string& ch) {
+        return (ch == kChannelBetaTest) ? betaTest : stable;
+    }
+    const ChannelState& ForChannel(const std::string& ch) const {
+        return (ch == kChannelBetaTest) ? betaTest : stable;
+    }
+};
+
+static void ParseChannelState(const std::string& obj, ChannelState& cs) {
+    if (obj.empty()) return;
+    cs.lastAcceptedManifestSequence = JsonString(obj, "lastAcceptedManifestSequence");
+    cs.lastInstalledVersion = JsonInt(obj, "lastInstalledVersion", 0);
+    cs.lastSuccessfulLaunchVersion = JsonInt(obj, "lastSuccessfulLaunchVersion", 0);
+    cs.lastRejectedBadVersion = JsonInt(obj, "lastRejectedBadVersion", 0);
+    cs.pendingLaunchVersion = JsonInt(obj, "pendingLaunchVersion", 0);
+    cs.pendingLaunchAttempts = JsonInt(obj, "pendingLaunchAttempts", 0);
+}
+
+static UpdateState LoadUpdateState() {
+    UpdateState s;
+    std::string json;
+    if (!ReadFileBytes(UpdateStatePath(), json)) return s;
+    if (JsonInt(json, "schemaVersion", 0) != 2) return s;
+
+    std::string ch = JsonString(json, "activeChannel");
+    if (IsValidChannel(ch)) s.activeChannel = ch;
+    std::string channelsObj = ExtractBracedBlock(json, "channels");
+    if (!channelsObj.empty()) {
+        ParseChannelState(ExtractBracedBlock(channelsObj, kChannelStable), s.stable);
+        ParseChannelState(ExtractBracedBlock(channelsObj, kChannelBetaTest), s.betaTest);
+    }
+    return s;
+}
+
+static void SaveUpdateState(const UpdateState& s) {
+    char buf[2048];
+    int n = snprintf(buf, sizeof(buf),
+        "{\n"
+        "  \"schemaVersion\": 2,\n"
+        "  \"activeChannel\": \"%s\",\n"
+        "  \"channels\": {\n"
+        "    \"Stable\": {\n"
+        "      \"lastAcceptedManifestSequence\": \"%s\",\n"
+        "      \"lastInstalledVersion\": %lld,\n"
+        "      \"lastSuccessfulLaunchVersion\": %lld,\n"
+        "      \"lastRejectedBadVersion\": %lld,\n"
+        "      \"pendingLaunchVersion\": %lld,\n"
+        "      \"pendingLaunchAttempts\": %lld\n"
+        "    },\n"
+        "    \"BetaTest\": {\n"
+        "      \"lastAcceptedManifestSequence\": \"%s\",\n"
+        "      \"lastInstalledVersion\": %lld,\n"
+        "      \"lastSuccessfulLaunchVersion\": %lld,\n"
+        "      \"lastRejectedBadVersion\": %lld,\n"
+        "      \"pendingLaunchVersion\": %lld,\n"
+        "      \"pendingLaunchAttempts\": %lld\n"
+        "    }\n"
+        "  }\n"
+        "}\n",
+        IsValidChannel(s.activeChannel) ? s.activeChannel.c_str() : kChannelStable,
+        s.stable.lastAcceptedManifestSequence.c_str(),
+        s.stable.lastInstalledVersion,
+        s.stable.lastSuccessfulLaunchVersion,
+        s.stable.lastRejectedBadVersion,
+        s.stable.pendingLaunchVersion,
+        s.stable.pendingLaunchAttempts,
+        s.betaTest.lastAcceptedManifestSequence.c_str(),
+        s.betaTest.lastInstalledVersion,
+        s.betaTest.lastSuccessfulLaunchVersion,
+        s.betaTest.lastRejectedBadVersion,
+        s.betaTest.pendingLaunchVersion,
+        s.betaTest.pendingLaunchAttempts);
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        WriteFileAtomic(UpdateStatePath(), buf, (size_t)n);
+    }
+}
+
+// ------------------------------------------------------------------ Version folder discovery & retention
+struct VerifiedFolderCandidate {
+    fs::path dir;
+    std::string folderTag;
+    ParsedManifest parsed;
+};
+
+static bool VerifyInstalledFolderManifest(const fs::path& folderDir, const std::string& channel,
+                                          bool requireSignature, ParsedManifest& out) {
+    std::string folderTag = WideToUtf8(folderDir.filename().wstring());
+    if (!IsValidFolderTagForChannel(folderTag, channel)) return false;
+
+    std::string manifestBytes, sigBytes;
+    if (!ReadFileBytes(folderDir / kReleaseJsonName, manifestBytes)) return false;
+    if (requireSignature && !ReadFileBytes(folderDir / kReleaseSigName, sigBytes)) return false;
+
+    // Local launches do NOT enforce validUntil expiry so offline users are never locked out.
+    if (!ParseSignedManifest(manifestBytes, sigBytes, channel, false /*requireUnexpired*/,
+                             requireSignature, out)) {
+        return false;
+    }
+    if (out.release.folderTag != folderTag) return false;
+    if (out.release.minLauncherVersion > (long long)VW_LAUNCHER_VERSION) return false;
+    if (IsVersionBlocked(manifestBytes, out.release.version)) return false;
+    return true;
+}
+
+static std::vector<VerifiedFolderCandidate> DiscoverVerifiedFolders(
+    const fs::path& installDir, const std::string& channel, long long rejectedBadVersion) {
+    std::vector<VerifiedFolderCandidate> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(installDir, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        std::string name = WideToUtf8(entry.path().filename().wstring());
+        if (!IsValidFolderTagForChannel(name, channel)) continue;
+
+        ParsedManifest parsed;
+        if (!VerifyInstalledFolderManifest(entry.path(), channel, true /*requireSignature*/, parsed))
+            continue;
+        if (rejectedBadVersion > 0 && parsed.release.version == rejectedBadVersion)
+            continue;
+        out.push_back(VerifiedFolderCandidate{ entry.path(), name, std::move(parsed) });
+    }
+    std::sort(out.begin(), out.end(), [](const VerifiedFolderCandidate& a, const VerifiedFolderCandidate& b) {
+        if (a.parsed.release.version != b.parsed.release.version)
+            return a.parsed.release.version > b.parsed.release.version;
+        return a.parsed.manifestSequence > b.parsed.manifestSequence;
+    });
+    return out;
+}
+
+// Keeps at most kMaxRetainedFoldersPerChannel (2) folders for `channel`, always preserving
+// `keepFolderTag` (e.g. currently running or just-installed folder). Never touches the other channel.
+static void PruneChannelFolders(const fs::path& installDir, const std::string& channel,
+                                const std::string& keepFolderTag) {
+    struct EntryInfo {
+        fs::path dir;
+        std::string tag;
+        bool valid = false;
+        long long version = 0;
+        std::string sequence;
+    };
+    std::vector<EntryInfo> entries;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(installDir, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        std::string name = WideToUtf8(entry.path().filename().wstring());
+        if (!IsValidFolderTagForChannel(name, channel)) continue;
+        EntryInfo info;
+        info.dir = entry.path();
+        info.tag = name;
+        ParsedManifest parsed;
+        if (VerifyInstalledFolderManifest(entry.path(), channel, true, parsed)) {
+            info.valid = true;
+            info.version = parsed.release.version;
+            info.sequence = parsed.manifestSequence;
+        }
+        entries.push_back(std::move(info));
+    }
+
+    if (entries.size() <= kMaxRetainedFoldersPerChannel) return;
+
+    std::sort(entries.begin(), entries.end(), [&](const EntryInfo& a, const EntryInfo& b) {
+        const bool aPinned = (!keepFolderTag.empty() && a.tag == keepFolderTag);
+        const bool bPinned = (!keepFolderTag.empty() && b.tag == keepFolderTag);
+        if (aPinned != bPinned) return aPinned;
+        if (a.valid != b.valid) return a.valid;
+        if (a.version != b.version) return a.version > b.version;
+        return a.sequence > b.sequence;
+    });
+
+    for (size_t i = kMaxRetainedFoldersPerChannel; i < entries.size(); ++i) {
+        fs::remove_all(entries[i].dir, ec);
+    }
+}
+
 #ifdef VISHWAKARMA_INSTALLER
 // =================================================================================
-// INSTALLER : compiled only into VishwakarmaSetup.exe
+// OFFLINE FAT INSTALLER : compiled only into VishwakarmaSetup.exe
 // =================================================================================
 
 #include "AccountManager.h"
@@ -258,11 +796,6 @@ static std::string LoadResourceBytes(int id) {
 }
 
 // ------------------------------------------------------------------ License agreement dialog
-// Shows the License & Privacy Notice (embedded from website/content/start) with Accept / Reject.
-// Accept proceeds with the installation, Reject aborts it. Skipped in --update mode: the
-// user already accepted at first install and updates must stay silent.
-
-// Strips the leading hugo front matter block (--- ... ---) from a markdown file.
 static std::string StripFrontMatter(const std::string& md) {
     if (md.rfind("---", 0) != 0) return md;
     size_t end = md.find("\n---", 3);
@@ -281,7 +814,7 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
         if (LOWORD(wParam) == IDC_VW_ACCEPT) { g_licenseDecision = 1; DestroyWindow(hWnd); return 0; }
         if (LOWORD(wParam) == IDC_VW_REJECT) { g_licenseDecision = -1; DestroyWindow(hWnd); return 0; }
         break;
-    case WM_CLOSE: // Closing the window counts as Reject.
+    case WM_CLOSE:
         g_licenseDecision = -1;
         DestroyWindow(hWnd);
         return 0;
@@ -297,7 +830,6 @@ static bool ShowLicenseAgreementDialog() {
         + StripFrontMatter(LoadResourceBytes(IDR_VW_EULA_MD))
         + "\r\n\r\n========================================\r\n\r\nPRIVACY POLICY\r\n\r\n"
         + StripFrontMatter(LoadResourceBytes(IDR_VW_PRIVACY_MD));
-    // EDIT controls need \r\n line breaks; the markdown sources use \n.
     std::string normalized;
     normalized.reserve(text.size() + 256);
     for (size_t i = 0; i < text.size(); i++) {
@@ -367,15 +899,12 @@ static bool ShowLicenseAgreementDialog() {
     return g_licenseDecision == 1;
 }
 
-// Rules from release.md: default per-user, no admin needed. --allUsers tries Program Files
-// and silently falls back to the per-user location when permission is denied.
 static fs::path PickInstallDir(bool allUsers) {
     if (allUsers) {
         fs::path pf = AllUsersInstallDir();
         std::error_code ec;
         fs::create_directories(pf, ec);
         if (!ec) {
-            // Confirm we can actually write there before committing to it.
             fs::path probe = pf / L"write_probe.tmp";
             if (WriteFileBytes(probe, "x", 1)) {
                 fs::remove(probe, ec);
@@ -386,19 +915,16 @@ static fs::path PickInstallDir(bool allUsers) {
     return PerUserInstallDir();
 }
 
-// Replace targetExe with the payload even while the old exe is running: a running exe cannot
-// be overwritten but CAN be renamed. Old file is parked as Vishwakarma.exe.old and removed
-// opportunistically on the next run.
-static bool InstallPayload(const fs::path& dir, const std::string& payload, const std::string& json,
-                           std::wstring& error) {
+// Replaces Vishwakarma.exe (the frozen launcher) atomically via .new / .old rename swap.
+static bool InstallLauncherExe(const fs::path& dir, const std::string& launcherBytes, std::wstring& error) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     fs::path exe = dir / kAppExeName;
     fs::path exeNew = dir / L"Vishwakarma.exe.new";
     fs::path exeOld = dir / L"Vishwakarma.exe.old";
 
-    fs::remove(exeOld, ec); // Leftover from a previous update; may fail if still running.
-    if (!WriteFileBytes(exeNew, payload.data(), payload.size())) {
+    fs::remove(exeOld, ec);
+    if (!WriteFileBytes(exeNew, launcherBytes.data(), launcherBytes.size())) {
         error = L"Could not write to installation folder:\n" + dir.wstring();
         return false;
     }
@@ -410,132 +936,101 @@ static bool InstallPayload(const fs::path& dir, const std::string& payload, cons
         }
     }
     if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        MoveFileExW(exeOld.c_str(), exe.c_str(), 0); // Roll the old version back.
+        MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
         error = L"Could not activate the new Vishwakarma.exe.";
         return false;
     }
-    WriteFileBytes(dir / kReleaseJsonName, json.data(), json.size());
     return true;
 }
 
-// Writes VishwakarmaExtension.exe (the embedded-CPython extension worker) next to the
-// application exe. Same rename dance as InstallPayload: a running worker cannot be
-// overwritten but can be renamed aside.
-static bool InstallExtensionWorker(const fs::path& dir, std::wstring& error) {
-    std::string payload = LoadResourceBytes(IDR_VW_EXT_WORKER_EXE);
-    if (payload.empty()) {
-        error = L"The extension worker is missing from the setup file.";
-        return false;
-    }
+// Extracts the embedded signed payload zip into <dir>\<folderTag>\ via an atomic staging rename.
+static bool InstallEmbeddedPayloadZip(const fs::path& dir, const std::string& zipBytes,
+                                      ParsedManifest& outParsed, std::wstring& error) {
     std::error_code ec;
-    fs::path exe = dir / L"VishwakarmaExtension.exe";
-    fs::path exeNew = dir / L"VishwakarmaExtension.exe.new";
-    fs::path exeOld = dir / L"VishwakarmaExtension.exe.old";
-
-    fs::remove(exeOld, ec);
-    if (!WriteFileBytes(exeNew, payload.data(), payload.size())) {
-        error = L"Could not write the extension worker to:\n" + dir.wstring();
-        return false;
-    }
-    if (fs::exists(exe) && !MoveFileExW(exe.c_str(), exeOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        error = L"Could not replace VishwakarmaExtension.exe. Close the application and retry.";
-        fs::remove(exeNew, ec);
-        return false;
-    }
-    if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
-        error = L"Could not activate the new VishwakarmaExtension.exe.";
-        return false;
-    }
-    return true;
-}
-
-struct EmbeddedExtension { int resourceId; const wchar_t* folderName; };
-
-// The importer extensions bundled as zips by VishwakarmaSetup.rc; resource IDs
-// must match it.
-static const EmbeddedExtension kEmbeddedExtensions[] = {
-    { IDR_VW_EXT_STD_ZIP, L"Interoperability-STD" },
-    { IDR_VW_EXT_DXF_ZIP, L"Interoperability-DXF" },
-};
-
-// Unpacks a zip held in memory into destDir using the OS-provided bsdtar. bsdtar
-// seeks to a zip's central directory, so the archive is staged to a temp file
-// rather than piped through stdin.
-static bool ExtractZipToDir(const std::string& zipBytes, const fs::path& destDir, std::wstring& error) {
-    std::error_code ec;
-    fs::create_directories(destDir, ec);
+    fs::create_directories(dir, ec);
 
     wchar_t tempDir[MAX_PATH]{};
-    if (!GetTempPathW(MAX_PATH, tempDir)) { error = L"Could not locate the temp folder."; return false; }
+    if (!GetTempPathW(MAX_PATH, tempDir)) { error = L"Could not locate temp folder."; return false; }
     wchar_t tempZip[MAX_PATH]{};
-    if (!GetTempFileNameW(tempDir, L"vwx", 0, tempZip)) { error = L"Could not create a temp file."; return false; }
+    if (!GetTempFileNameW(tempDir, L"vwz", 0, tempZip)) { error = L"Could not create temp zip file."; return false; }
     fs::path zipPath = tempZip;
     if (!WriteFileBytes(zipPath, zipBytes.data(), zipBytes.size())) {
         fs::remove(zipPath, ec);
-        error = L"Could not stage a bundled extension for extraction.";
+        error = L"Could not stage the embedded payload archive.";
         return false;
     }
 
-    // Absolute System32 path avoids PATH hijacking; tar.exe ships with Windows 10 1803+.
-    wchar_t sysDir[MAX_PATH]{};
-    GetSystemDirectoryW(sysDir, MAX_PATH);
-    fs::path tarExe = fs::path(sysDir) / L"tar.exe";
-    std::wstring cmd = L"\"" + tarExe.wstring() + L"\" -xf \"" + zipPath.wstring() +
-                       L"\" -C \"" + destDir.wstring() + L"\"";
-
-    STARTUPINFOW si{ sizeof(si) };
-    PROCESS_INFORMATION pi{};
-    bool ok = false;
-    if (CreateProcessW(tarExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        DWORD wait = WaitForSingleObject(pi.hProcess, 60000);
-        DWORD code = 1;
-        if (wait == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
-        else TerminateProcess(pi.hProcess, 1);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        ok = (wait == WAIT_OBJECT_0 && code == 0);
-        if (!ok) error = L"Could not extract a bundled extension (tar.exe failed).";
-    } else {
-        error = L"Could not launch tar.exe to extract bundled extensions.";
-    }
+    fs::path stagingDir = dir / L"_setup_payload.staging";
+    fs::remove_all(stagingDir, ec);
+    bool extracted = ExtractZipFileToDir(zipPath, stagingDir, error);
     fs::remove(zipPath, ec);
-    return ok;
-}
-
-// Unpacks each bundled importer extension into <dir>\extensions\<name> so the
-// application finds it at <exe dir>\extensions\<name>\main.py.
-static bool InstallBundledExtensions(const fs::path& dir, std::wstring& error) {
-    bool allOk = true;
-    for (const EmbeddedExtension& ext : kEmbeddedExtensions) {
-        std::string zip = LoadResourceBytes(ext.resourceId);
-        if (zip.empty()) {
-            error = L"A bundled extension is missing from the setup file.";
-            allOk = false;
-            continue;
-        }
-        fs::path dest = dir / L"extensions" / ext.folderName;
-        std::error_code ec;
-        fs::remove_all(dest, ec); // Replace any previously installed version's files.
-        if (!ExtractZipToDir(zip, dest, error)) allOk = false;
-    }
-    return allOk;
-}
-
-// Unpacks the third-party license texts (built from the repo's OpenSourceLicenses folder
-// plus LICENSE.md by GenerateRelease.ps1) into <dir>\OpenSourceLicenses, as required by
-// the licenses of the bundled libraries.
-static bool InstallOpenSourceLicenses(const fs::path& dir, std::wstring& error) {
-    std::string zip = LoadResourceBytes(IDR_VW_LICENSES_ZIP);
-    if (zip.empty()) {
-        error = L"The license texts are missing from the setup file.";
+    if (!extracted) {
+        fs::remove_all(stagingDir, ec);
         return false;
     }
-    fs::path dest = dir / L"OpenSourceLicenses";
-    std::error_code ec;
-    fs::remove_all(dest, ec); // Replace any previously installed version's files.
-    return ExtractZipToDir(zip, dest, error);
+
+    std::string manifestBytes, sigBytes;
+    if (!ReadFileBytes(stagingDir / kReleaseJsonName, manifestBytes)) {
+        fs::remove_all(stagingDir, ec);
+        error = L"Embedded payload is missing Vishwakarma_release_details.json.";
+        return false;
+    }
+    const bool hasSig = ReadFileBytes(stagingDir / kReleaseSigName, sigBytes);
+#ifdef _DEBUG
+    const bool requireSig = hasSig; // Allow unsigned Debug dev setup builds when no key is provided.
+#else
+    const bool requireSig = true;   // Release offline setups ALWAYS verify Ed448 signature.
+#endif
+
+    // Try Stable first (expected for offline setup), fall back to BetaTest only if packaged that way.
+    std::string channel = kChannelStable;
+    if (!ParseSignedManifest(manifestBytes, sigBytes, kChannelStable, false, requireSig, outParsed)) {
+        if (!ParseSignedManifest(manifestBytes, sigBytes, kChannelBetaTest, false, requireSig, outParsed)) {
+            fs::remove_all(stagingDir, ec);
+            error = L"Embedded payload failed manifest or Ed448 signature verification.";
+            return false;
+        }
+        channel = kChannelBetaTest;
+    }
+    (void)channel;
+
+    // Verify core DLL and extension worker SHA-256 hashes before activating the folder.
+    if (Sha256HexOfFile(stagingDir / kCoreDllName) != outParsed.release.coreDllSha256) {
+        fs::remove_all(stagingDir, ec);
+        error = L"Embedded VishwakarmaCore.dll failed SHA-256 verification.";
+        return false;
+    }
+    if (Sha256HexOfFile(stagingDir / kWorkerExeName) != outParsed.release.workerExeSha256) {
+        fs::remove_all(stagingDir, ec);
+        error = L"Embedded VishwakarmaExtension.exe failed SHA-256 verification.";
+        return false;
+    }
+
+    fs::path targetDir = dir / Utf8ToWide(outParsed.release.folderTag);
+    if (fs::exists(targetDir, ec)) {
+        fs::path oldDir = dir / (Utf8ToWide(outParsed.release.folderTag) + L".old");
+        fs::remove_all(oldDir, ec);
+        if (!MoveFileExW(targetDir.c_str(), oldDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            // Identical version already installed and currently locked by a running instance:
+            // treat as already up-to-date rather than failing installation.
+            fs::remove_all(stagingDir, ec);
+            return true;
+        }
+        if (!MoveFileExW(stagingDir.c_str(), targetDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            MoveFileExW(oldDir.c_str(), targetDir.c_str(), 0);
+            fs::remove_all(stagingDir, ec);
+            error = L"Could not activate the installed version folder.";
+            return false;
+        }
+        fs::remove_all(oldDir, ec);
+    } else {
+        if (!MoveFileExW(stagingDir.c_str(), targetDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            fs::remove_all(stagingDir, ec);
+            error = L"Could not move extracted version folder into place.";
+            return false;
+        }
+    }
+    return true;
 }
 
 static void CreateDesktopShortcut(const fs::path& targetExe) {
@@ -556,12 +1051,6 @@ static void CreateDesktopShortcut(const fs::path& targetExe) {
     link->Release();
 }
 
-// Registers (or updates) the per-user background-update task via schtasks.exe. Idempotent:
-// /F updates an existing "VishwakarmaUpgrade" task in place rather than creating a duplicate, which
-// also satisfies the "if present, just fix it" rule. /IT runs it only while the user is logged on,
-// /RL LIMITED with the user's own (non-elevated) token. /SC DAILY /MO 6 fires every 6 (not 7) days
-// so the weekday it lands on keeps rotating, spreading update checks across the whole week instead
-// of pinning them to one weekday. Best effort; a failure is non-fatal.
 static bool CreateUpgradeScheduledTask(const fs::path& appExe) {
     fs::path schtasks = System32Path(L"schtasks.exe");
     std::wstring cmd = L"\"" + schtasks.wstring() + L"\" /Create /F /TN " + kScheduledTaskName +
@@ -569,8 +1058,6 @@ static bool CreateUpgradeScheduledTask(const fs::path& appExe) {
     return RunProcessHidden(schtasks, cmd, 30000) == 0;
 }
 
-// Adds the "Apps & features" entry (HKCU for per-user installs, HKLM for --allUsers) so the
-// user can uninstall from Windows Settings. UninstallString points back at the app exe with --uninstall.
 static void RegisterUninstallEntry(HKEY rootKey, const fs::path& dir, const fs::path& exe, long long version) {
     HKEY key = nullptr;
     if (RegCreateKeyExW(rootKey,
@@ -593,42 +1080,40 @@ static void RegisterUninstallEntry(HKEY rootKey, const fs::path& dir, const fs::
 }
 
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
-    bool allUsers = false, updateMode = false, noLaunch = false;
+    bool allUsers = false, quietMode = false, noLaunch = false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; argv && i < argc; i++) {
         if (_wcsicmp(argv[i], L"--allUsers") == 0) allUsers = true;
-        else if (_wcsicmp(argv[i], L"--update") == 0) updateMode = true;
+        else if (_wcsicmp(argv[i], L"--quiet") == 0 || _wcsicmp(argv[i], L"--update") == 0) quietMode = true;
         else if (_wcsicmp(argv[i], L"--no-launch") == 0) noLaunch = true;
     }
     if (argv) LocalFree(argv);
 
-    // Rule: only one installer runs at a time. Global\ covers the all-users case too; fall
-    // back to the per-session Local\ namespace if the Global one cannot be created.
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Global\\MissionVishwakarmaInstallerLock");
     if (!mutex) mutex = CreateMutexW(nullptr, TRUE, L"Local\\MissionVishwakarmaInstallerLock");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (!updateMode)
+        if (!quietMode)
             MessageBoxW(nullptr, L"Another Vishwakarma installer is already running.",
                         L"Vishwakarma Setup", MB_OK | MB_ICONINFORMATION);
+        CloseHandle(mutex);
         return 1;
     }
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    std::string payload = LoadResourceBytes(IDR_VW_PAYLOAD_EXE);
-    std::string json = LoadResourceBytes(IDR_VW_RELEASE_JSON);
-    if (payload.empty() || json.empty()) {
-        MessageBoxW(nullptr, L"Setup file is corrupted (embedded payload missing). Please download again.",
-                    L"Vishwakarma Setup", MB_OK | MB_ICONERROR);
+    std::string launcherBytes = LoadResourceBytes(IDR_VW_LAUNCHER_EXE);
+    std::string payloadZipBytes = LoadResourceBytes(IDR_VW_PAYLOAD_ZIP);
+    if (launcherBytes.empty() || payloadZipBytes.empty()) {
+        if (!quietMode)
+            MessageBoxW(nullptr, L"Setup file is corrupted (embedded payload missing). Please download again.",
+                        L"Vishwakarma Setup", MB_OK | MB_ICONERROR);
+        if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        CoUninitialize();
         return 1;
     }
-    long long newVersion = JsonInt(json, "version", 0);
 
-    // First-install (and manual reinstall) runs must present the EULA + Privacy Policy.
-    // Reject aborts before anything touches the disk. --update stays silent: the user
-    // already accepted when installing the version that staged this update.
-    if (!updateMode && !ShowLicenseAgreementDialog()) {
+    if (!quietMode && !ShowLicenseAgreementDialog()) {
         if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
         CoUninitialize();
         return 1;
@@ -637,64 +1122,43 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     fs::path dir = PickInstallDir(allUsers);
     fs::path exe = dir / kAppExeName;
 
-    // Overwrite only when the embedded version is newer than whatever is already installed.
-    std::string existingJson;
-    long long existingVersion = 0;
-    if (ReadFileBytes(dir / kReleaseJsonName, existingJson))
-        existingVersion = JsonInt(existingJson, "version", 0);
+    std::wstring error;
+    ParsedManifest parsed;
+    bool installed = InstallLauncherExe(dir, launcherBytes, error) &&
+                     InstallEmbeddedPayloadZip(dir, payloadZipBytes, parsed, error);
 
-    bool installed = true;
-    if (newVersion > existingVersion || !fs::exists(exe)) {
-        std::wstring error;
-        installed = InstallPayload(dir, payload, json, error);
-        if (!installed && !updateMode)
-            MessageBoxW(nullptr, error.c_str(), L"Vishwakarma Setup", MB_OK | MB_ICONERROR);
-        // Bundled Python extensions and their worker travel with the exe; unpack them
-        // alongside it. A failure here is non-fatal: the app still runs, only importers
-        // are unavailable.
-        if (installed) {
-            std::wstring extError;
-            if (!InstallBundledExtensions(dir, extError) && !updateMode)
-                MessageBoxW(nullptr, extError.c_str(), L"Vishwakarma Setup", MB_OK | MB_ICONWARNING);
-            std::wstring workerError;
-            if (!InstallExtensionWorker(dir, workerError) && !updateMode)
-                MessageBoxW(nullptr, workerError.c_str(), L"Vishwakarma Setup", MB_OK | MB_ICONWARNING);
-            // License texts travel with the exe too; a failure is equally non-fatal.
-            std::wstring licenseError;
-            if (!InstallOpenSourceLicenses(dir, licenseError) && !updateMode)
-                MessageBoxW(nullptr, licenseError.c_str(), L"Vishwakarma Setup", MB_OK | MB_ICONWARNING);
-        }
-    }
+    if (!installed) {
+        if (!quietMode) MessageBoxW(nullptr, error.c_str(), L"Vishwakarma Setup", MB_OK | MB_ICONERROR);
+    } else {
+        if (!quietMode) CreateDesktopShortcut(exe);
 
-    if (installed) {
-        // Install time only. An update must not resurrect a shortcut the user deliberately deleted.
-        if (!updateMode) CreateDesktopShortcut(exe);
         UpdateState st = LoadUpdateState();
-        st.lastInstalledVersion = newVersion;
+        if (!IsValidChannel(st.activeChannel)) st.activeChannel = kChannelStable;
+        ChannelState& chState = st.ForChannel(parsed.release.channel);
+        if (parsed.release.version >= chState.lastInstalledVersion)
+            chState.lastInstalledVersion = parsed.release.version;
+        if (parsed.manifestSequence > chState.lastAcceptedManifestSequence)
+            chState.lastAcceptedManifestSequence = parsed.manifestSequence;
+        if (chState.lastRejectedBadVersion == parsed.release.version)
+            chState.lastRejectedBadVersion = 0;
+        chState.pendingLaunchVersion = 0;
+        chState.pendingLaunchAttempts = 0;
         SaveUpdateState(st);
-        // Ed448 installation identity key pair: created here at install time; the
-        // application re-creates it on launch if it ever goes missing.
+
+        // Preserve existing local Ed448 installation identity keypair (creates only if missing).
         AccountManager::EnsureInstallationKey();
 
-        // The background-update scheduled task is per-user only: it must run as the logged-in
-        // user (see release.md), which an elevated all-users install cannot reliably identify.
-        // The uninstall entry is registered in HKCU for per-user installs and HKLM for --allUsers.
-        // Both are idempotent, so re-running on every update self-heals.
+        PruneChannelFolders(dir, parsed.release.channel, parsed.release.folderTag);
+
         if (SameDirectory(dir, PerUserInstallDir())) {
             CreateUpgradeScheduledTask(exe);
-            RegisterUninstallEntry(HKEY_CURRENT_USER, dir, exe, newVersion);
+            RegisterUninstallEntry(HKEY_CURRENT_USER, dir, exe, parsed.release.version);
         } else if (SameDirectory(dir, AllUsersInstallDir())) {
-            RegisterUninstallEntry(HKEY_LOCAL_MACHINE, dir, exe, newVersion);
+            RegisterUninstallEntry(HKEY_LOCAL_MACHINE, dir, exe, parsed.release.version);
         }
     }
 
-    if (updateMode) {
-        // Consume the staging marker so the application does not re-trigger this update.
-        std::error_code ec;
-        fs::remove(StagedMarkerPath(), ec);
-    }
-
-    if (!noLaunch && fs::exists(exe)) LaunchProcess(exe, L"");
+    if (installed && !noLaunch && fs::exists(exe)) LaunchProcess(exe, L"");
 
     CoUninitialize();
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
@@ -703,85 +1167,70 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
 
 #else
 // =================================================================================
-// APPLICATION SIDE : compiled only into Vishwakarma.exe
+// FROZEN LAUNCHER + UPDATER : compiled only into Vishwakarma.exe
 // =================================================================================
 
-extern std::atomic<bool> shutdownSignal; // Defined in Main.cpp
-
-std::atomic<bool> g_softwareUpdateStagedForRestart{ false };
+static std::mutex g_stateMutex;
+static std::atomic<bool> g_updateStagedForRestart{ false };
 static std::atomic<bool> g_immediateCheckRequested{ false };
+static std::atomic<bool> g_stopUpdaterThread{ false };
 
-void RequestImmediateSoftwareUpdateCheck() {
+static std::wstring g_hostLauncherDir;
+static std::wstring g_hostVersionDir;
+static std::string  g_hostActiveChannel;
+static std::string  g_hostFolderTag;
+static std::string  g_hostWorkerSha256;
+static int64_t      g_hostInstalledVersion = 0;
+static bool         g_hostDevMode = false;
+
+static void __cdecl HostMarkLaunchHealthy() {
+    if (g_hostDevMode || g_hostInstalledVersion <= 0) return;
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    UpdateState st = LoadUpdateState();
+    ChannelState& ch = st.ForChannel(g_hostActiveChannel);
+    ch.lastSuccessfulLaunchVersion = g_hostInstalledVersion;
+    if (ch.pendingLaunchVersion == g_hostInstalledVersion) {
+        ch.pendingLaunchVersion = 0;
+        ch.pendingLaunchAttempts = 0;
+    }
+    SaveUpdateState(st);
+}
+
+static bool __cdecl HostIsUpdateStagedForRestart() {
+    return g_updateStagedForRestart.load(std::memory_order_relaxed);
+}
+
+static void __cdecl HostRequestImmediateUpdateCheck() {
     g_immediateCheckRequested.store(true, std::memory_order_relaxed);
 }
 
-// ------------------------------------------------------------------ Crypto (wolfSSL, static)
-static std::string Sha256HexOfFile(const fs::path& p) {
-    static bool s_wcInited = (wolfCrypt_Init() == 0);
-    if (!s_wcInited) return "";
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return "";
-    wc_Sha256 sha{};
-    if (wc_InitSha256(&sha) != 0) return "";
-    std::string result;
-    bool ok = true;
-    char buf[65536];
-    while (f.read(buf, sizeof(buf)) || f.gcount() > 0) {
-        if (wc_Sha256Update(&sha, (const byte*)buf, (word32)f.gcount()) != 0) {
-            ok = false;
-            break;
-        }
+static bool __cdecl HostSetActiveChannel(const char* channel) {
+    if (!channel || !IsValidChannel(channel)) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        UpdateState st = LoadUpdateState();
+        st.activeChannel = channel;
+        SaveUpdateState(st);
     }
-    byte digest[WC_SHA256_DIGEST_SIZE]{};
-    if (ok && wc_Sha256Final(&sha, digest) == 0) {
-        char hex[2 * WC_SHA256_DIGEST_SIZE + 1];
-        for (size_t i = 0; i < WC_SHA256_DIGEST_SIZE; i++)
-            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-        result.assign(hex, 2 * WC_SHA256_DIGEST_SIZE);
-    }
-    wc_Sha256Free(&sha);
-    return result;
+    g_immediateCheckRequested.store(true, std::memory_order_relaxed);
+    return true;
 }
 
-static bool VerifyManifestSignature(const std::string& manifest, const std::string& signature) {
-    static bool s_wcInited = (wolfCrypt_Init() == 0);
-    if (!s_wcInited) return false;
-    if (signature.size() != ED448_SIG_SIZE) return false;
-    byte der[256]{};
-    int derLen = wc_PubKeyPemToDer((const unsigned char*)kManifestPublicKeyPem,
-                                   (int)strlen(kManifestPublicKeyPem), der, (int)sizeof(der));
-    if (derLen <= 0) return false;
-
-    ed448_key key{};
-    if (wc_ed448_init(&key) != 0) return false;
-    bool ok = false;
-    word32 idx = 0;
-    if (wc_Ed448PublicKeyDecode(der, &idx, &key, (word32)derLen) == 0) {
-        int verified = 0;
-        // Pure RFC 8032 Ed448 (empty context): verify over the whole manifest bytes.
-        if (wc_ed448_verify_msg((const byte*)signature.data(), (word32)signature.size(),
-                                (const byte*)manifest.data(), (word32)manifest.size(),
-                                &verified, &key, nullptr, 0) == 0) {
-            ok = (verified == 1);
-        }
-    }
-    wc_ed448_free(&key);
-    return ok;
+static const char* __cdecl HostGetActiveChannel() {
+    static std::string s_cached;
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    UpdateState st = LoadUpdateState();
+    s_cached = IsValidChannel(st.activeChannel) ? st.activeChannel : kChannelStable;
+    return s_cached.c_str();
 }
 
 // ------------------------------------------------------------------ HTTPS download (WinHTTP)
-// Resolves the proxy to use for `url` strictly from the current user's system (Internet Options /
-// GPO) configuration: WPAD auto-detect, an explicit auto-config (PAC) URL, or a static proxy with
-// its bypass list. Returns false for a direct connection when none applies. On success the caller
-// owns info.lpszProxy / info.lpszProxyBypass and must GlobalFree them (WinHTTP copies them when
-// they are handed to WINHTTP_OPTION_PROXY, so freeing straight after that call is correct).
 static bool ResolveSystemProxy(HINTERNET session, const std::wstring& url, WINHTTP_PROXY_INFO& info) {
     ZeroMemory(&info, sizeof(info));
     WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
-    if (!WinHttpGetIEProxyConfigForCurrentUser(&ie)) return false; // No per-user config -> direct.
+    if (!WinHttpGetIEProxyConfigForCurrentUser(&ie)) return false;
 
     bool resolved = false;
-    // Auto-detect and/or PAC URL: let WinHTTP evaluate the script for this specific URL.
     if (ie.fAutoDetect || ie.lpszAutoConfigUrl) {
         WINHTTP_AUTOPROXY_OPTIONS opt{};
         opt.dwFlags = (ie.lpszAutoConfigUrl ? WINHTTP_AUTOPROXY_CONFIG_URL : 0) |
@@ -792,7 +1241,6 @@ static bool ResolveSystemProxy(HINTERNET session, const std::wstring& url, WINHT
         opt.fAutoLogonIfChallenged = TRUE;
         if (WinHttpGetProxyForUrl(session, url.c_str(), &opt, &info)) resolved = true;
     }
-    // Static proxy (e.g. "proxy.corp:8080" or "http=...;https=...") pushed by GPO.
     if (!resolved && ie.lpszProxy) {
         auto dup = [](LPWSTR s) -> LPWSTR {
             if (!s) return nullptr;
@@ -821,9 +1269,7 @@ static bool HttpGet(const std::wstring& url, std::string& out, const fs::path* t
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return false;
 
     bool ok = false;
-    // The session default is direct; the actual proxy is resolved per URL from the user's system
-    // configuration and applied to the request below, so a proxy change takes effect immediately.
-    HINTERNET session = WinHttpOpen(L"VishwakarmaUpdater/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    HINTERNET session = WinHttpOpen(L"VishwakarmaUpdater/2", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET connect = session ? WinHttpConnect(session, host, uc.nPort, 0) : nullptr;
     HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr,
@@ -831,15 +1277,12 @@ static bool HttpGet(const std::wstring& url, std::string& out, const fs::path* t
                                       (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0)
                                 : nullptr;
     if (request) {
-        // Route through the corporate proxy when the system is configured for one.
         WINHTTP_PROXY_INFO proxyInfo{};
         if (ResolveSystemProxy(session, url, proxyInfo)) {
             WinHttpSetOption(request, WINHTTP_OPTION_PROXY, &proxyInfo, sizeof(proxyInfo));
             if (proxyInfo.lpszProxy) GlobalFree(proxyInfo.lpszProxy);
             if (proxyInfo.lpszProxyBypass) GlobalFree(proxyInfo.lpszProxyBypass);
         }
-        // Let WinHTTP answer a 407 with the logged-in user's default credentials (NTLM/Negotiate),
-        // covering authenticating proxies transparently without any app-specific setting.
         DWORD autoLogon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW;
         WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &autoLogon, sizeof(autoLogon));
     }
@@ -870,242 +1313,216 @@ static bool HttpGet(const std::wstring& url, std::string& out, const fs::path* t
     return ok;
 }
 
-// ------------------------------------------------------------------ Manifest evaluation
-static long long ParseIso8601Utc(const std::string& s) {
-    int y, mo, d, h, mi, se;
-    if (sscanf_s(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
-    tm t{};
-    t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d;
-    t.tm_hour = h; t.tm_min = mi; t.tm_sec = se;
-    return _mkgmtime64(&t);
-}
+// ------------------------------------------------------------------ Launcher self-update (rare)
+static bool TrySelfUpdateLauncher(const fs::path& installDir, const ManifestLauncher& ml) {
+    if (!ml.present || ml.version <= (long long)VW_LAUNCHER_VERSION) return false;
 
-// Extract the json object of the first release matching windows / x64 / stable channel.
-static std::string FindWindowsX64Release(const std::string& manifest) {
-    size_t arr = manifest.find("\"releases\"");
-    if (arr == std::string::npos) return "";
-    size_t pos = manifest.find('[', arr);
-    size_t end = manifest.find(']', arr);
-    if (pos == std::string::npos || end == std::string::npos) return "";
-    while (true) {
-        size_t open = manifest.find('{', pos);
-        if (open == std::string::npos || open > end) return "";
-        size_t close = manifest.find('}', open);
-        if (close == std::string::npos) return "";
-        std::string obj = manifest.substr(open, close - open + 1);
-        if (JsonString(obj, "platform") == "windows" && JsonString(obj, "instructionSet") == "x64" &&
-            JsonString(obj, "channel") == "stable")
-            return obj;
-        pos = close + 1;
+    std::error_code ec;
+    fs::path exe = installDir / kAppExeName;
+    fs::path exeNew = installDir / L"Vishwakarma.exe.new";
+    fs::path exeOld = installDir / L"Vishwakarma.exe.old";
+
+    // Download directly to same volume so MoveFileExW is atomic; fails cleanly if dir is read-only.
+    std::string unused;
+    if (!HttpGet(Utf8ToWide(ml.url), unused, &exeNew)) {
+        fs::remove(exeNew, ec);
+        return false;
     }
-}
-
-static bool IsVersionBlocked(const std::string& manifest, long long version) {
-    size_t arr = manifest.find("\"blockedVersions\"");
-    if (arr == std::string::npos) return false;
-    size_t open = manifest.find('[', arr);
-    size_t close = manifest.find(']', arr);
-    if (open == std::string::npos || close == std::string::npos) return false;
-    std::string list = manifest.substr(open + 1, close - open - 1);
-    const char* p = list.c_str();
-    while (*p) {
-        if (isdigit((unsigned char)*p)) {
-            char* next = nullptr;
-            if (_strtoi64(p, &next, 10) == version) return true;
-            p = next;
-        } else p++;
+    if ((long long)fs::file_size(exeNew, ec) != ml.size || Sha256HexOfFile(exeNew) != ml.sha256) {
+        fs::remove(exeNew, ec);
+        return false;
     }
-    return false;
+    fs::remove(exeOld, ec);
+    if (!MoveFileExW(exe.c_str(), exeOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    return true;
 }
 
-// One full check-and-stage cycle. Every failure silently aborts: next cycle retries.
-static void RunUpdateCheckOnce(long long currentVersion) {
-    // Rule: only one updater downloads at a time per user.
+// ------------------------------------------------------------------ Update check + payload install
+// Downloads, verifies, and atomically installs a newer payload zip into <installDir>\<folderTag>\.
+static void RunUpdateCheckOnce(long long runningVersion, const std::string& runningChannel,
+                               const std::string& runningFolderTag) {
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\MissionVishwakarmaUpdaterLock");
     if (!mutex) return;
     if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return; }
 
     do {
-        std::string manifest, signature;
-        if (!HttpGet(kManifestUrl, manifest, nullptr)) break;
-        if (!HttpGet(kManifestSigUrl, signature, nullptr)) break;
-        if (!VerifyManifestSignature(manifest, signature)) break;
+        UpdateState state;
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            state = LoadUpdateState();
+        }
+        const std::string channel = IsValidChannel(state.activeChannel) ? state.activeChannel : kChannelStable;
+        const wchar_t* manifestUrl = (channel == kChannelBetaTest) ? kBetaManifestUrl : kStableManifestUrl;
+        const wchar_t* sigUrl      = (channel == kChannelBetaTest) ? kBetaManifestSigUrl : kStableManifestSigUrl;
 
-        long long now = _time64(nullptr);
-        long long validUntil = ParseIso8601Utc(JsonString(manifest, "validUntil"));
-        if (validUntil == 0 || now > validUntil) break; // Expired or malformed manifest.
-        if (JsonString(manifest, "appId") != "MissionVishwakarma") break;
-        if (JsonString(manifest, "signatureScheme") != "Ed448") break;
-        if (JsonString(manifest, "signingKeyId") != "ManifestSigner-02") break;
+        std::string manifestBytes, sigBytes;
+        if (!HttpGet(manifestUrl, manifestBytes, nullptr)) break;
+        if (!HttpGet(sigUrl, sigBytes, nullptr)) break;
 
-        UpdateState state = LoadUpdateState();
-        std::string sequence = JsonString(manifest, "manifestSequence");
-        if (sequence.empty() || sequence < state.lastAcceptedManifestSequence) break; // Rollback guard.
+        ParsedManifest parsed;
+        if (!ParseSignedManifest(manifestBytes, sigBytes, channel, true /*requireUnexpired*/,
+                                 true /*requireSignature*/, parsed)) break;
 
-        std::string release = FindWindowsX64Release(manifest);
-        if (release.empty()) break;
-        long long newVersion = JsonInt(release, "version", 0);
-        long long minFrom = JsonInt(release, "minUpdateFromVersion", 1);
-        long long size = JsonInt(release, "size", 0);
-        std::string sha256 = JsonString(release, "sha256");
-        std::string fileName = JsonString(release, "fileName");
-        std::string url = JsonString(release, "url");
-        if (newVersion <= currentVersion || currentVersion < minFrom) break;
-        if (newVersion == state.lastRejectedBadVersion) break;
-        if (IsVersionBlocked(manifest, newVersion)) break;
-        if (sha256.empty() || url.empty() || fileName.empty() || size <= 0) break;
+        ChannelState& chState = state.ForChannel(channel);
+        if (parsed.manifestSequence < chState.lastAcceptedManifestSequence) break; // Rollback guard.
 
-        // Already staged and intact? Nothing to download.
-        fs::path setupPath = StagingDir() / Utf8ToWide(fileName);
-        std::string marker;
-        if (ReadFileBytes(StagedMarkerPath(), marker) && JsonInt(marker, "version", 0) == newVersion &&
-            fs::exists(setupPath) && Sha256HexOfFile(setupPath) == sha256) {
-            if (sequence > state.lastAcceptedManifestSequence) {
-                state.lastAcceptedManifestSequence = sequence;
-                SaveUpdateState(state);
+        fs::path installDir = CurrentExeDir();
+
+        // Optional rare launcher self-update (before checking minLauncherVersion).
+        long long effectiveLauncherVersion = VW_LAUNCHER_VERSION;
+        bool launcherUpdated = false;
+        if (parsed.launcher.present && parsed.launcher.version > (long long)VW_LAUNCHER_VERSION) {
+            if (TrySelfUpdateLauncher(installDir, parsed.launcher)) {
+                effectiveLauncherVersion = parsed.launcher.version;
+                launcherUpdated = true;
+            }
+        }
+        if (parsed.release.minLauncherVersion > effectiveLauncherVersion) break;
+
+        const long long newVersion = parsed.release.version;
+        if (newVersion == chState.lastRejectedBadVersion) break;
+        if (IsVersionBlocked(manifestBytes, newVersion)) break;
+
+        // Determine baseline version already installed for this channel.
+        long long highestInstalledForChannel = 0;
+        for (const auto& cand : DiscoverVerifiedFolders(installDir, channel, chState.lastRejectedBadVersion)) {
+            highestInstalledForChannel = (std::max)(highestInstalledForChannel, cand.parsed.release.version);
+        }
+        const long long baselineVersion = (runningChannel == channel)
+            ? (std::max)(runningVersion, highestInstalledForChannel)
+            : highestInstalledForChannel;
+
+        if (runningChannel == channel && runningVersion > 0 && runningVersion < parsed.release.minUpdateFromVersion)
+            break;
+
+        const fs::path targetDir = installDir / Utf8ToWide(parsed.release.folderTag);
+        if (newVersion <= baselineVersion && fs::exists(targetDir)) {
+            if (parsed.manifestSequence > chState.lastAcceptedManifestSequence) {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                UpdateState fresh = LoadUpdateState();
+                fresh.ForChannel(channel).lastAcceptedManifestSequence = parsed.manifestSequence;
+                SaveUpdateState(fresh);
+            }
+            if ((runningChannel == channel && highestInstalledForChannel > runningVersion) ||
+                (runningChannel != channel && highestInstalledForChannel > 0) || launcherUpdated) {
+                g_updateStagedForRestart.store(true, std::memory_order_relaxed);
             }
             break;
         }
 
+        if (parsed.release.url.empty() || parsed.release.fileName.empty() ||
+            parsed.release.size <= 0 || !IsLowerHex(parsed.release.sha256, 64)) break;
+
         std::error_code ec;
         fs::create_directories(StagingDir(), ec);
-        std::string unused;
-        if (!HttpGet(Utf8ToWide(url), unused, &setupPath)) break;
-        if ((long long)fs::file_size(setupPath, ec) != size || Sha256HexOfFile(setupPath) != sha256) {
-            fs::remove(setupPath, ec);
+        fs::path zipPath = StagingDir() / Utf8ToWide(parsed.release.fileName);
+
+        // Reuse already-downloaded intact zip if present.
+        bool zipReady = fs::exists(zipPath, ec) &&
+                        (long long)fs::file_size(zipPath, ec) == parsed.release.size &&
+                        Sha256HexOfFile(zipPath) == parsed.release.sha256;
+        if (!zipReady) {
+            std::string unused;
+            if (!HttpGet(Utf8ToWide(parsed.release.url), unused, &zipPath)) {
+                fs::remove(zipPath, ec);
+                break;
+            }
+            if ((long long)fs::file_size(zipPath, ec) != parsed.release.size ||
+                Sha256HexOfFile(zipPath) != parsed.release.sha256) {
+                fs::remove(zipPath, ec);
+                break;
+            }
+        }
+
+        // Extract into a sibling staging folder on the same volume, verify DLL + worker hashes,
+        // write the exact signed manifest + .sig bytes, and atomically rename into place.
+        fs::path stagingDir = installDir / (Utf8ToWide(parsed.release.folderTag) + L".staging");
+        fs::remove_all(stagingDir, ec);
+        std::wstring extractErr;
+        if (!ExtractZipFileToDir(zipPath, stagingDir, extractErr)) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        fs::remove(zipPath, ec);
+
+        if (Sha256HexOfFile(stagingDir / kCoreDllName) != parsed.release.coreDllSha256 ||
+            Sha256HexOfFile(stagingDir / kWorkerExeName) != parsed.release.workerExeSha256) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        if (!WriteFileBytes(stagingDir / kReleaseJsonName, manifestBytes.data(), manifestBytes.size()) ||
+            !WriteFileBytes(stagingDir / kReleaseSigName, sigBytes.data(), sigBytes.size())) {
+            fs::remove_all(stagingDir, ec);
             break;
         }
 
-        char markerJson[512];
-        snprintf(markerJson, sizeof(markerJson),
-                 "{\n  \"version\": %lld,\n  \"fileName\": \"%s\",\n  \"sha256\": \"%s\"\n}\n",
-                 newVersion, fileName.c_str(), sha256.c_str());
-        if (!WriteFileBytes(StagedMarkerPath(), markerJson, strlen(markerJson))) break;
+        if (fs::exists(targetDir, ec)) {
+            if (parsed.release.folderTag == runningFolderTag) {
+                fs::remove_all(stagingDir, ec);
+                break;
+            }
+            fs::remove_all(targetDir, ec);
+        }
+        if (!MoveFileExW(stagingDir.c_str(), targetDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
 
-        // Persist the rollback floor only after the payload is verified and staged.
-        state.lastAcceptedManifestSequence = sequence;
-        SaveUpdateState(state);
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            UpdateState fresh = LoadUpdateState();
+            ChannelState& freshCh = fresh.ForChannel(channel);
+            freshCh.lastAcceptedManifestSequence = parsed.manifestSequence;
+            freshCh.lastInstalledVersion = newVersion;
+            SaveUpdateState(fresh);
+        }
+
+        PruneChannelFolders(installDir, channel,
+                            (runningChannel == channel) ? runningFolderTag : parsed.release.folderTag);
+
+        if (runningVersion > 0 || runningChannel != channel) {
+            g_updateStagedForRestart.store(true, std::memory_order_relaxed);
+        }
     } while (false);
 
     ReleaseMutex(mutex);
     CloseHandle(mutex);
 }
 
-// ------------------------------------------------------------------ Public entry points
-bool SoftwareUpdateOnAppLaunch(bool relaunchApp) {
-    long long currentVersion = InstalledVersion();
-    if (currentVersion <= 0) return false; // Developer / unpackaged build: no update handling.
-
-    UpdateState state = LoadUpdateState();
-
-    std::string marker;
-    if (ReadFileBytes(StagedMarkerPath(), marker)) {
-        long long stagedVersion = JsonInt(marker, "version", 0);
-        fs::path setupPath = StagingDir() / Utf8ToWide(JsonString(marker, "fileName"));
-        std::error_code ec;
-        if (stagedVersion > currentVersion && fs::exists(setupPath) &&
-            Sha256HexOfFile(setupPath) == JsonString(marker, "sha256")) {
-            // Rule: no two apply-update operations concurrently.
-            HANDLE applyLock = CreateMutexW(nullptr, TRUE, L"Local\\MissionVishwakarmaAppLaunchLock");
-            bool alreadyApplying = applyLock && GetLastError() == ERROR_ALREADY_EXISTS;
-            std::wstring installerArgs = relaunchApp ? L"--update" : L"--update --no-launch";
-            if (!alreadyApplying && LaunchProcess(setupPath, installerArgs)) {
-                // Installer overwrites us, deletes the marker and (unless --no-launch) relaunches
-                // the new version.
-                if (applyLock) CloseHandle(applyLock);
-                return true;
-            }
-            if (applyLock) CloseHandle(applyLock);
-        } else {
-            // Stale, superseded or corrupted staging: throw it away.
-            fs::remove_all(StagingDir(), ec);
-        }
-    }
-
-    state.lastSuccessfulLaunchVersion = currentVersion;
-    SaveUpdateState(state);
-    return false;
-}
-
-// True when the staging area holds a newer setup awaiting the next launch. Same cheap
-// intactness test as RunUpdateCheckOnce; the SHA-256 is re-verified at apply time anyway.
-static bool IsUpdateStagedForRestart(long long currentVersion) {
-    std::string marker;
-    if (!ReadFileBytes(StagedMarkerPath(), marker)) return false;
-    if (JsonInt(marker, "version", 0) <= currentVersion) return false;
-    return fs::exists(StagingDir() / Utf8ToWide(JsonString(marker, "fileName")));
-}
-
-void StartSoftwareUpdateThread() {
-    long long currentVersion = InstalledVersion();
-    if (currentVersion <= 0) return; // Developer / unpackaged build.
-    std::thread([currentVersion]() {
-        std::mt19937 rng{ std::random_device{}() };
-        std::uniform_int_distribution<int> minutes(10, 240); // Spec: 10 minutes to 4 hours.
-        while (!shutdownSignal.load(std::memory_order_relaxed)) {
-            long long remainingSeconds = (long long)minutes(rng) * 60;
-            while (remainingSeconds > 0 && !shutdownSignal.load(std::memory_order_relaxed) &&
-                   !g_immediateCheckRequested.load(std::memory_order_relaxed)) {
-                Sleep(5000);
-                remainingSeconds -= 5;
-            }
-            if (shutdownSignal.load(std::memory_order_relaxed)) return;
-            g_immediateCheckRequested.store(false, std::memory_order_relaxed);
-            RunUpdateCheckOnce(currentVersion);
-            g_softwareUpdateStagedForRestart.store(IsUpdateStagedForRestart(currentVersion),
-                std::memory_order_relaxed);
-        }
-    }).detach();
-}
-
 // ------------------------------------------------------------------ Background-update / uninstall
-// True if another Vishwakarma.exe is running (any besides this process). Used to avoid replacing
-// the exe out from under an active user; a running instance applies staged updates on next launch.
-static bool AnotherAppInstanceRunning() {
-    DWORD self = GetCurrentProcessId();
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return true; // Cannot tell: assume yes and skip applying.
-    PROCESSENTRY32W pe{ sizeof(pe) };
-    bool found = false;
-    if (Process32FirstW(snap, &pe)) {
-        do {
-            if (pe.th32ProcessID != self && _wcsicmp(pe.szExeFile, kAppExeName) == 0) {
-                found = true;
-                break;
-            }
-        } while (Process32NextW(snap, &pe));
-    }
-    CloseHandle(snap);
-    return found;
-}
-
 static void DeleteUpgradeScheduledTask() {
     fs::path schtasks = System32Path(L"schtasks.exe");
     std::wstring cmd = L"\"" + schtasks.wstring() + L"\" /Delete /F /TN " + kScheduledTaskName;
     RunProcessHidden(schtasks, cmd, 30000);
 }
 
-int RunBackgroundUpdate() {
-    long long currentVersion = InstalledVersion();
-    if (currentVersion <= 0) return 0; // Developer / unpackaged build: nothing to do.
-
-    RunUpdateCheckOnce(currentVersion); // Download + verify + stage immediately (no random wait).
-
-    // Apply only when we are the sole instance, so we never overwrite the exe of a running app.
-    if (AnotherAppInstanceRunning()) return 0;
-    // relaunchApp = false: the user did not ask for the application, the scheduled task did. An
-    // update applied here must leave no window behind, otherwise Vishwakarma appears out of nowhere.
-    SoftwareUpdateOnAppLaunch(false); // Launches the staged setup with --update --no-launch.
+static int RunBackgroundUpdate() {
+    UpdateState st = LoadUpdateState();
+    const std::string ch = IsValidChannel(st.activeChannel) ? st.activeChannel : kChannelStable;
+    auto folders = DiscoverVerifiedFolders(CurrentExeDir(), ch, st.ForChannel(ch).lastRejectedBadVersion);
+    if (folders.empty()) {
+        // Also check the other channel so unpackaged dev builds don't poll GitHub unnecessarily.
+        const std::string other = (ch == kChannelBetaTest) ? kChannelStable : kChannelBetaTest;
+        auto otherFolders = DiscoverVerifiedFolders(CurrentExeDir(), other, st.ForChannel(other).lastRejectedBadVersion);
+        if (otherFolders.empty()) return 0; // Developer / unpackaged build.
+    }
+    RunUpdateCheckOnce(0, "", "");
     return 0;
 }
 
-void RunUninstall() {
+static void RunUninstall() {
     fs::path exeDir = CurrentExeDir();
     const bool isPerUser = SameDirectory(exeDir, PerUserInstallDir());
     const bool isAllUsers = SameDirectory(exeDir, AllUsersInstallDir());
-    // Guard against wiping an arbitrary folder (e.g. build/Debug or Downloads) if invoked
-    // manually with --uninstall outside a real installation directory.
-    if ((!isPerUser && !isAllUsers) || !fs::exists(exeDir / kReleaseJsonName)) {
+    if (!isPerUser && !isAllUsers) {
         MessageBoxW(nullptr,
                     L"Uninstall can only be run from an installed copy of Mission Vishwakarma.",
                     L"Vishwakarma Uninstall", MB_OK | MB_ICONWARNING);
@@ -1129,7 +1546,6 @@ void RunUninstall() {
                     L"Vishwakarma Uninstall", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
     std::error_code ec;
-
     if (isPerUser) DeleteUpgradeScheduledTask();
 
     fs::path desktop = KnownFolder(FOLDERID_Desktop);
@@ -1138,15 +1554,11 @@ void RunUninstall() {
     RegDeleteTreeW(isAllUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma");
 
-    fs::remove_all(DataDir(), ec); // Updater state + staging area under %LOCALAPPDATA%.
+    fs::remove_all(DataDir(), ec);
 
-    // Acknowledge before spawning the self-deleter and exiting: the dialog must not keep the exe
-    // image locked while cmd.exe tries to remove the folder.
     MessageBoxW(nullptr, L"Mission Vishwakarma has been removed.",
                 L"Vishwakarma Uninstall", MB_OK | MB_ICONINFORMATION);
 
-    // The install folder holds this running exe, which cannot delete itself. Hand the removal to a
-    // detached cmd.exe that waits (~2 s) for this process to exit, then deletes the folder.
     fs::path cmdExe = System32Path(L"cmd.exe");
     std::wstring line = L"\"" + cmdExe.wstring() +
         L"\" /c ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"" + exeDir.wstring() + L"\"";
@@ -1157,6 +1569,223 @@ void RunUninstall() {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
+}
+
+// ------------------------------------------------------------------ TOCTOU-safe DLL loading
+static HMODULE VerifyAndLoadCoreDll(const fs::path& dllPath, const std::string& expectedSha256) {
+    // Open denying write and delete sharing so the DLL cannot be swapped between SHA-256 and load.
+    HANDLE hFile = CreateFileW(dllPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return nullptr;
+
+    std::string actualSha256 = Sha256HexOfHandle(hFile);
+    if (actualSha256 != expectedSha256) {
+        CloseHandle(hFile);
+        return nullptr;
+    }
+
+    HMODULE hMod = LoadLibraryExW(dllPath.c_str(), nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    CloseHandle(hFile);
+    return hMod;
+}
+
+// Selects, rollback-guards, verifies, and loads the best verified VishwakarmaCore.dll for `channel`.
+static bool TryLoadChannelCore(const fs::path& installDir, const std::string& channel,
+                               HMODULE& outMod, VishwakarmaMainFn& outEntry,
+                               VerifiedFolderCandidate& outSelected) {
+    UpdateState st = LoadUpdateState();
+    ChannelState& chState = st.ForChannel(channel);
+    auto candidates = DiscoverVerifiedFolders(installDir, channel, chState.lastRejectedBadVersion);
+    if (candidates.empty()) return false;
+
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto& cand = candidates[i];
+        const long long ver = cand.parsed.release.version;
+        const bool hasFallback = (i + 1 < candidates.size());
+
+        // 2-failure automatic crash rollback: if this version already failed to reach
+        // MarkLaunchHealthy() twice in a row AND another verified fallback folder exists,
+        // reject it and roll back to the next-highest verified folder.
+        if (hasFallback && chState.pendingLaunchVersion == ver &&
+            chState.pendingLaunchAttempts >= kMaxConsecutiveFailedLaunches) {
+            chState.lastRejectedBadVersion = ver;
+            chState.pendingLaunchVersion = 0;
+            chState.pendingLaunchAttempts = 0;
+            SaveUpdateState(st);
+            continue;
+        }
+
+        // Persist the attempt BEFORE loading the DLL so a crash inside DllMain or D3D12 init counts.
+        if (ver != chState.lastSuccessfulLaunchVersion) {
+            if (chState.pendingLaunchVersion == ver) chState.pendingLaunchAttempts++;
+            else {
+                chState.pendingLaunchVersion = ver;
+                chState.pendingLaunchAttempts = 1;
+            }
+            SaveUpdateState(st);
+        }
+
+        HMODULE hMod = VerifyAndLoadCoreDll(cand.dir / kCoreDllName, cand.parsed.release.coreDllSha256);
+        if (!hMod) continue;
+
+        auto entry = reinterpret_cast<VishwakarmaMainFn>(GetProcAddress(hMod, "VishwakarmaMain"));
+        if (!entry) {
+            FreeLibrary(hMod);
+            continue;
+        }
+
+        outMod = hMod;
+        outEntry = entry;
+        outSelected = cand;
+        return true;
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------ Launcher Entry Point
+int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int nCmdShow) {
+    // Best-effort cleanup of a parked launcher binary from a prior self-update.
+    {
+        std::error_code ec;
+        fs::remove(CurrentExeDir() / L"Vishwakarma.exe.old", ec);
+    }
+
+    bool backgroundUpdate = false;
+    bool uninstall = false;
+    std::string requestedChannel;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; argv && i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--background-update") == 0) backgroundUpdate = true;
+        else if (_wcsicmp(argv[i], L"--uninstall") == 0) uninstall = true;
+        else if (_wcsicmp(argv[i], L"--channel") == 0 && i + 1 < argc) {
+            requestedChannel = WideToUtf8(argv[++i]);
+        }
+    }
+    if (argv) LocalFree(argv);
+
+    if (IsValidChannel(requestedChannel)) {
+        UpdateState st = LoadUpdateState();
+        st.activeChannel = requestedChannel;
+        SaveUpdateState(st);
+    }
+
+    if (backgroundUpdate) return RunBackgroundUpdate();
+    if (uninstall) { RunUninstall(); return 0; }
+
+    fs::path installDir = CurrentExeDir();
+    UpdateState st = LoadUpdateState();
+    const std::string preferredChannel = IsValidChannel(st.activeChannel) ? st.activeChannel : kChannelStable;
+    const std::string fallbackChannel = (preferredChannel == kChannelBetaTest) ? kChannelStable : kChannelBetaTest;
+
+    HMODULE coreMod = nullptr;
+    VishwakarmaMainFn coreEntry = nullptr;
+    VerifiedFolderCandidate selected;
+    std::string loadedChannel;
+    bool devMode = false;
+
+    if (TryLoadChannelCore(installDir, preferredChannel, coreMod, coreEntry, selected)) {
+        loadedChannel = preferredChannel;
+    } else if (TryLoadChannelCore(installDir, fallbackChannel, coreMod, coreEntry, selected)) {
+        // E.g. user just switched to BetaTest before the first BetaTest folder finished downloading.
+        loadedChannel = fallbackChannel;
+    }
+#ifdef _DEBUG
+    else {
+        // Developer local build mode (Debug ONLY — never compiled into Release binaries):
+        // load sibling VishwakarmaCore.dll directly without a signed manifest.
+        fs::path devDll = installDir / kCoreDllName;
+        if (fs::exists(devDll)) {
+            coreMod = LoadLibraryExW(devDll.c_str(), nullptr,
+                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (coreMod) {
+                coreEntry = reinterpret_cast<VishwakarmaMainFn>(GetProcAddress(coreMod, "VishwakarmaMain"));
+                if (!coreEntry) { FreeLibrary(coreMod); coreMod = nullptr; }
+                else {
+                    devMode = true;
+                    loadedChannel = "Debug";
+                }
+            }
+        }
+    }
+#endif
+
+    if (!coreMod || !coreEntry) {
+        MessageBoxW(nullptr,
+            L"Could not verify or load VishwakarmaCore.dll.\n"
+            L"Please re-run Vishwakarma Setup to repair your installation.",
+            L"Vishwakarma", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    g_hostLauncherDir = installDir.wstring();
+    g_hostVersionDir = devMode ? installDir.wstring() : selected.dir.wstring();
+    g_hostActiveChannel = loadedChannel;
+    g_hostFolderTag = devMode ? "" : selected.folderTag;
+    g_hostWorkerSha256 = devMode ? "" : selected.parsed.release.workerExeSha256;
+    g_hostInstalledVersion = devMode ? 0 : selected.parsed.release.version;
+    g_hostDevMode = devMode;
+
+    VishwakarmaHostApi hostApi{};
+    hostApi.structSize = sizeof(VishwakarmaHostApi);
+    hostApi.apiVersion = VISHWAKARMA_HOST_API_VERSION;
+    hostApi.launcherVersion = VW_LAUNCHER_VERSION;
+    hostApi.flags = devMode ? VW_HOST_FLAG_DEV_MODE : 0u;
+    hostApi.launcherDir = g_hostLauncherDir.c_str();
+    hostApi.versionDir = g_hostVersionDir.c_str();
+    hostApi.activeChannel = g_hostActiveChannel.c_str();
+    hostApi.folderTag = g_hostFolderTag.c_str();
+    hostApi.installedVersion = g_hostInstalledVersion;
+    hostApi.workerExeSha256 = g_hostWorkerSha256.c_str();
+    hostApi.MarkLaunchHealthy = &HostMarkLaunchHealthy;
+    hostApi.IsUpdateStagedForRestart = &HostIsUpdateStagedForRestart;
+    hostApi.RequestImmediateUpdateCheck = &HostRequestImmediateUpdateCheck;
+    hostApi.SetActiveChannel = &HostSetActiveChannel;
+    hostApi.GetActiveChannel = &HostGetActiveChannel;
+
+    // Start the background updater thread for installed builds (inactive in Debug dev mode).
+    std::thread updaterThread;
+    if (!devMode) {
+        g_stopUpdaterThread.store(false, std::memory_order_relaxed);
+        // If the user switched channels while no folder existed for the new channel, fetch immediately.
+        if (loadedChannel != preferredChannel)
+            g_immediateCheckRequested.store(true, std::memory_order_relaxed);
+
+        const long long runVer = g_hostInstalledVersion;
+        const std::string runCh = g_hostActiveChannel;
+        const std::string runTag = g_hostFolderTag;
+        updaterThread = std::thread([runVer, runCh, runTag]() {
+            std::mt19937 rng{ std::random_device{}() };
+            std::uniform_int_distribution<int> minutes(10, 240);
+            while (!g_stopUpdaterThread.load(std::memory_order_relaxed)) {
+                long long remainingSeconds = (long long)minutes(rng) * 60;
+                while (remainingSeconds > 0 &&
+                       !g_stopUpdaterThread.load(std::memory_order_relaxed) &&
+                       !g_immediateCheckRequested.load(std::memory_order_relaxed)) {
+                    Sleep(1000);
+                    remainingSeconds--;
+                }
+                if (g_stopUpdaterThread.load(std::memory_order_relaxed)) break;
+                g_immediateCheckRequested.store(false, std::memory_order_relaxed);
+                RunUpdateCheckOnce(runVer, runCh, runTag);
+            }
+        });
+    }
+
+    int exitCode = coreEntry(hInstance, lpCmdLine, nCmdShow, &hostApi);
+
+    if (updaterThread.joinable()) {
+        g_stopUpdaterThread.store(true, std::memory_order_relaxed);
+        updaterThread.join();
+    }
+    FreeLibrary(coreMod);
+
+    if (exitCode == VW_EXIT_RESTART_FOR_UPDATE) {
+        LaunchProcess(CurrentExePath(), L"");
+        return 0;
+    }
+    return exitCode;
 }
 
 #endif // VISHWAKARMA_INSTALLER

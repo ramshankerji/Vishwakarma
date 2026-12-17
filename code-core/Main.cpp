@@ -47,6 +47,7 @@
 
 #include "UserInputProcessing.h"
 #include "Input_UI_Network_File.h"
+#include "LauncherHostApi.h"
 #include "SoftwareUpdate.h"
 #include "PrinterController.h"
 #include "ExtensionCommunications.h"
@@ -676,13 +677,72 @@ void ProcessPendingUIActions() {
 }
 }
 
-std::wstring GetExecutablePath() {
-    wchar_t buffer[MAX_PATH];
-    GetModuleFileNameW(NULL, buffer, MAX_PATH);
-    std::wstring::size_type pos = std::wstring(buffer).find_last_of(L"\\/");
+static HMODULE g_coreModule = nullptr;
+static const VishwakarmaHostApi* g_hostApi = nullptr;
 
-    if (pos == std::wstring::npos) return buffer; //Guard against pos == npos → overflow. ? Explain !
-    return std::wstring(buffer).substr(0, pos);
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID) {
+    if (ul_reason_for_call == DLL_PROCESS_ATTACH) {
+        g_coreModule = hModule;
+        DisableThreadLibraryCalls(hModule);
+    }
+    return TRUE;
+}
+
+HINSTANCE__* CoreModuleHandle() {
+    return g_coreModule ? g_coreModule : GetModuleHandleW(nullptr);
+}
+
+std::wstring CoreVersionDir() {
+    if (g_hostApi && g_hostApi->versionDir && g_hostApi->versionDir[0])
+        return g_hostApi->versionDir;
+    wchar_t buffer[MAX_PATH] = {};
+    GetModuleFileNameW(CoreModuleHandle(), buffer, MAX_PATH);
+    return std::filesystem::path(buffer).parent_path().wstring();
+}
+
+std::wstring CoreLauncherDir() {
+    if (g_hostApi && g_hostApi->launcherDir && g_hostApi->launcherDir[0])
+        return g_hostApi->launcherDir;
+    wchar_t buffer[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    return std::filesystem::path(buffer).parent_path().wstring();
+}
+
+int64_t CoreInstalledVersion() {
+    return g_hostApi ? g_hostApi->installedVersion : 0;
+}
+
+std::string CoreWorkerExeSha256() {
+    return (g_hostApi && g_hostApi->workerExeSha256) ? g_hostApi->workerExeSha256 : "";
+}
+
+bool CoreIsDevMode() {
+    return !g_hostApi || ((g_hostApi->flags & VW_HOST_FLAG_DEV_MODE) != 0);
+}
+
+bool SoftwareUpdateIsStagedForRestart() {
+    return g_hostApi && g_hostApi->IsUpdateStagedForRestart && g_hostApi->IsUpdateStagedForRestart();
+}
+
+void RequestImmediateSoftwareUpdateCheck() {
+    if (g_hostApi && g_hostApi->RequestImmediateUpdateCheck) g_hostApi->RequestImmediateUpdateCheck();
+}
+
+bool SoftwareUpdateSetActiveChannel(const char* channel) {
+    return g_hostApi && g_hostApi->SetActiveChannel && g_hostApi->SetActiveChannel(channel);
+}
+
+std::string SoftwareUpdateGetActiveChannel() {
+    if (g_hostApi && g_hostApi->GetActiveChannel) {
+        const char* ch = g_hostApi->GetActiveChannel();
+        if (ch && ch[0]) return ch;
+    }
+    return (g_hostApi && g_hostApi->activeChannel && g_hostApi->activeChannel[0])
+        ? g_hostApi->activeChannel : "Debug";
+}
+
+std::wstring GetExecutablePath() {
+    return CoreVersionDir();
 }
 
 // Defined in ImageHandling.cpp
@@ -694,17 +754,18 @@ bool LoadPngFromResource(int resourceID, unsigned char** image_data, int* width,
     if (width) *width = 0;
     if (height) *height = 0;
 
-    HRSRC hRes = FindResource(NULL, MAKEINTRESOURCE(resourceID), RT_RCDATA);
+    HMODULE coreMod = CoreModuleHandle();
+    HRSRC hRes = FindResourceW(coreMod, MAKEINTRESOURCEW(resourceID), RT_RCDATA);
     if (!hRes) {
         std::cerr << "Error: Could not find resource ID " << resourceID << std::endl;
         return false;
     }
 
-    HGLOBAL hMem = LoadResource(NULL, hRes);
+    HGLOBAL hMem = LoadResource(coreMod, hRes);
     if (!hMem) return false;
 
     void* data = LockResource(hMem);
-    DWORD size = SizeofResource(NULL, hRes);
+    DWORD size = SizeofResource(coreMod, hRes);
 
     return LoadPngImageFromMemory(data, size, image_data, width, height);
 
@@ -785,33 +846,21 @@ LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);// Forward declarations of 
 
 float GetTopRibbonHeightPxForWindow(const SingleUIWindow* window);
 
-// Ask to AI: Whats the difference between WinMain and wWinMain for Windows Desktop C++ DirectX12 application?
-// WinMain: This was legacy name. New name is wWinMain with Unicode support.
-int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPWSTR lpCmdLine, _In_ int nCmdShow)
+// Entry point exported from VishwakarmaCore.dll and invoked by the frozen Vishwakarma.exe launcher.
+extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
+    HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow, const VishwakarmaHostApi* hostApi)
 {
-    // Headless command-line modes: the every-6-days scheduled task launches us with --background-update
-    // and "Apps & features" launches us with --uninstall. Both run without any window and exit
-    // before graphics start up, so none of the copy / render / engineering threads are created.
-    bool backgroundUpdate = false;
-    bool uninstall = false;
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    for (int i = 1; argv && i < argc; ++i) {
-        if (_wcsicmp(argv[i], L"--background-update") == 0) backgroundUpdate = true;
-        else if (_wcsicmp(argv[i], L"--uninstall") == 0) uninstall = true;
+    (void)lpCmdLine;
+    (void)nCmdShow;
+    if (!hostApi || hostApi->structSize < sizeof(VishwakarmaHostApi) ||
+        hostApi->apiVersion != VISHWAKARMA_HOST_API_VERSION) {
+        return 1;
     }
-    if (argv) LocalFree(argv);
-    if (backgroundUpdate) return RunBackgroundUpdate();
-    if (uninstall) { RunUninstall(); return 0; }
+    g_hostApi = hostApi;
 
     #ifdef _DEBUG
         AllocateConsoleWindow();// Only allocate console in debug builds
     #endif
-
-    // If a newer verified setup was staged by the update thread, apply it and exit:
-    // the installer replaces our exe and relaunches the new version.
-    if (SoftwareUpdateOnAppLaunch()) return 0;
-    StartSoftwareUpdateThread();
 
     // Installation identity (created by the installer; re-created here when missing) and
     // the per-launch ephemeral session key pair.
@@ -843,9 +892,9 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
     wcex.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wcex.lpszMenuName = NULL;
     wcex.lpszClassName = szWindowClass;
-    wcex.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
+    wcex.hIcon = LoadIconW(CoreModuleHandle(), MAKEINTRESOURCEW(IDI_APP_ICON));
     //wcex.hIconSm = LoadIcon(wcex.hInstance, IDI_APPLICATION);
-    wcex.hIconSm = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
+    wcex.hIconSm = LoadIconW(CoreModuleHandle(), MAKEINTRESOURCEW(IDI_APP_ICON));
 
     exePath = GetExecutablePath();
 
@@ -1011,6 +1060,9 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
     // tessellated. Set here, not inside RestartRenderThreads, which also runs on monitor topology
     // changes and would otherwise re-show the splash every time a monitor is plugged in.
     g_splashOverlayStartTick.store(GetTickCount64(), std::memory_order_relaxed);
+    // D3D12 device, window, UI resources, and initial render threads are all up cleanly:
+    // clear the launcher's consecutive-failure rollback counter for this version.
+    if (g_hostApi && g_hostApi->MarkLaunchHealthy) g_hostApi->MarkLaunchHealthy();
 
     MSG msg = {};// Main message loop:
 

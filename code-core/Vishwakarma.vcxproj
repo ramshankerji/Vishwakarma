@@ -19,13 +19,13 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
@@ -47,6 +47,7 @@
     <VishwakarmaRoot>$(MSBuildThisFileDirectory)..\</VishwakarmaRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <TargetName>VishwakarmaCore</TargetName>
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\Intermediate\</IntDir>
     <!-- protobuf/absl headers compile into our translation units and emit narrowing warnings
@@ -56,6 +57,7 @@
     <ExternalIncludePath>..\build\wolfssl-x64-debug;..\code-external\wolfssl;..\code-external\protobuf\src;..\code-external\protobuf\third_party\utf8_range;..\build\protobuf-x64-debug\_deps\absl-src;..\build\protobuf-x64-release\_deps\absl-src;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <TargetName>VishwakarmaCore</TargetName>
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\Intermediate\</IntDir>
     <ExternalIncludePath>..\build\wolfssl-x64-release;..\code-external\wolfssl;..\code-external\protobuf\src;..\code-external\protobuf\third_party\utf8_range;..\build\protobuf-x64-release\_deps\absl-src;..\build\protobuf-x64-debug\_deps\absl-src;$(ExternalIncludePath)</ExternalIncludePath>
@@ -221,7 +223,6 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClCompile Include="RenderPage2D-DirectX12.cpp" />
     <ClCompile Include="preCompiledHeadersWindows.cpp" />
     <ClCompile Include="PrinterController.cpp" />
-    <ClCompile Include="SoftwareUpdate.cpp" />
     <ClCompile Include="SVGIconRenderer.cpp" />
     <ClCompile Include="UserInterface-DirectX12.cpp" />
     <ClCompile Include="UserInterface.cpp" />
@@ -275,6 +276,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClInclude Include="preCompiledHeadersWindows.h" />
     <ClInclude Include="PrinterController.h" />
     <ClInclude Include="resource.h" />
+    <ClInclude Include="LauncherHostApi.h" />
     <ClInclude Include="SoftwareUpdate.h" />
     <ClInclude Include="SteelProfileCatalog.h" />
     <ClInclude Include="SVGIconManifest.h" />
