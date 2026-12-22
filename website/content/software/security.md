@@ -302,11 +302,11 @@ different cert is rejected and deleted; a legitimately signed installer runs.
 
 ### P3c — No dependency-CVE / SBOM process
 
-**Finding.** The app statically links a substantial C/C++ supply chain (OpenSSL, protobuf,
+**Finding.** The app statically links a substantial C/C++ supply chain (wolfSSL, protobuf,
 libpng, libjpeg, freetype, CPython, and the rest of `code-external`). There is no documented
 process for tracking CVEs in these, no SBOM, and no update cadence.
 
-**Risk.** A published CVE in any linked library (OpenSSL and freetype especially) ships in
+**Risk.** A published CVE in any linked library (wolfSSL and freetype especially) ships in
 Vishwakarma until someone notices by hand.
 
 **Design direction.** Generate an SBOM (CycloneDX) at release; subscribe the pinned submodule

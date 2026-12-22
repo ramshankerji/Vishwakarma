@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Placeholder executable for Mantar by Mission Vishwakarma.
+// Core DLL placeholder for Mantar by Mission Vishwakarma (loaded by Mantar.exe).
+// Exports VishwakarmaMain so Mantar ships on the full v2 auto-updating launcher architecture
+// from day one and transitions smoothly when full Mantar functionality lands in H2 2027.
 
+#include "LauncherHostApi.h"
 #include <windows.h>
 
 namespace {
@@ -55,7 +58,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 } // namespace
 
-int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int nCmdShow) {
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hModule);
+    }
+    return TRUE;
+}
+
+extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
+    HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow, const VishwakarmaHostApi* hostApi) {
+    (void)lpCmdLine;
+    if (!hostApi || hostApi->structSize < sizeof(VishwakarmaHostApi) ||
+        hostApi->apiVersion != VISHWAKARMA_HOST_API_VERSION) {
+        return 1;
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
@@ -86,11 +103,14 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR, _
     ShowWindow(hWnd, nCmdShow);
     UpdateWindow(hWnd);
 
+    // Window created and displayed cleanly: clear the launcher's rollback attempt counter.
+    if (hostApi->MarkLaunchHealthy) hostApi->MarkLaunchHealthy();
+
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (!IsDialogMessageW(hWnd, &msg)) {
             TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            DispatchMessage(&msg);
         }
     }
     return static_cast<int>(msg.wParam);

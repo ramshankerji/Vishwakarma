@@ -271,17 +271,19 @@ jobs:
         git commit -m "Update LOC badge"
         git push origin ci --force
         
-    # Update the nightly (BetaTest) release in-place with versioned payload zips (no --clobber
-    # race on in-flight downloads). Upload order: payload zip first -> .sig -> manifest .json last,
-    # then prune old payload zips keeping the latest 3.
+    # Update the nightly (BetaTest) release in two strict phases because `gh release upload`
+    # uploads multiple files concurrently:
+    #   Phase 1: payload zip first (wait until 100% live on GitHub).
+    #   Phase 2: .sig + manifest .json AFTER payload zip is live (never expose a manifest
+    #            pointing at a not-yet-uploaded zip).
+    #   Phase 3: prune old payload zips keeping the latest 3.
     - name: Publish Nightly Release
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       shell: pwsh
       run: |
         $payload = Get-ChildItem "build/Release/Jantar_payload_*.BetaTest.*_win_x64.zip" | Select-Object -First 1
-        $assets = @(
-          $payload.FullName,
+        $manifestAssets = @(
           "build/Release/Jantar_release_details.json.sig",
           "build/Release/Jantar_release_details.json"
         )
@@ -289,7 +291,9 @@ jobs:
         if ($LASTEXITCODE -eq 0) {
           git push origin "${{ github.sha }}:refs/tags/nightly" --force
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release upload nightly @assets --clobber
+          gh release upload nightly $payload.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload nightly @manifestAssets --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit nightly `
             --title "Nightly BetaTest" `
@@ -298,11 +302,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
           gh release create nightly `
-            @assets `
+            $payload.FullName `
             --target "${{ github.sha }}" `
             --title "Nightly BetaTest" `
             --notes "Latest BetaTest build, automatically generated." `
             --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload nightly @manifestAssets --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         # Retain latest 3 versioned payload zips so in-flight client downloads never 404.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MantarSetup.vcxproj: placeholder setup executable (outputs MantarSetup.exe).
-     Shows "Under Construction. Coming by H2 2027." -->
+<!-- MantarSetup.vcxproj: full v2 offline installer for Mantar (outputs MantarSetup.exe).
+     Embeds frozen Mantar.exe + signed MantarOfflinePayload.zip + EULA/Privacy markdown. -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -48,26 +48,40 @@
   <PropertyGroup>
     <VishwakarmaRoot>$(MSBuildThisFileDirectory)..\</VishwakarmaRoot>
     <TargetName>MantarSetup</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\MantarSetupIntermediate\</IntDir>
+    <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-debug</WolfSSLBuildDir>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
+    <IntDir>$(VishwakarmaRoot)build\$(Configuration)\MantarSetupIntermediate\</IntDir>
+    <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-release</WolfSSLBuildDir>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>VISHWAKARMA_INSTALLER;VISHWAKARMA_APP_MANTAR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 /external:templates- %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>User32.lib;Shell32.lib;Ole32.lib;Uuid.lib;Advapi32.lib;Ws2_32.lib;Crypt32.lib;$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
+      <PreprocessorDefinitions>VW_DEBUG_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <PreBuildEvent>
@@ -81,18 +95,21 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>VISHWAKARMA_INSTALLER;VISHWAKARMA_APP_MANTAR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 /external:templates- %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>User32.lib;Shell32.lib;Ole32.lib;Uuid.lib;Advapi32.lib;Ws2_32.lib;Crypt32.lib;$(WolfSSLBuildDir)\$(Configuration)\wolfssl.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -102,11 +119,33 @@
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="MantarSetup.cpp" />
+    <ClCompile Include="AccountManager.cpp" />
+    <ClCompile Include="SoftwareUpdate.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AccountManager.h" />
+    <ClInclude Include="LauncherHostApi.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="MantarSetup.rc" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="MantarLauncher.vcxproj">
+      <Project>{7a2e9c41-3b85-4d12-8f60-9e4a2c7b5d13}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="Mantar.vcxproj">
+      <Project>{e1b47a20-5c91-4f3d-8b62-1d9a4c7e2b10}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <!-- Stages MantarOfflinePayload.zip when MantarSetup is built directly from Visual Studio.
+       GenerateRelease.ps1 passes /p:SkipOfflinePayloadGen=true after staging its signed zip. -->
+  <Target Name="StageOfflinePayloadZip" BeforeTargets="ResourceCompile" Condition="'$(SkipOfflinePayloadGen)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\code-miscellaneous\GenerateRelease.ps1&quot; -App Mantar -Mode OfflinePayload -Configuration $(Configuration)" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

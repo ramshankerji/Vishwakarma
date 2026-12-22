@@ -954,7 +954,7 @@ constexpr uint64_t kSplashDurationMs = 5000ULL;
 // Drawn with a white vertex colour so the atlas keeps the logo's own tricolour (shader multiplies).
 constexpr char32_t kSplashLogoCodepoint = SVGIconRenderer::IconForID(1u);
 // Tab 0's button carries the application identity instead of a file name: the logo, then the
-// विश्वकर्मा word-mark beside it (tabs.md "Devanagari tab title"). The word-mark is a wide SVG
+// जंतर word-mark beside it (tabs.md "Devanagari tab title"). The word-mark is a wide SVG
 // whose glyph spans a run of atlas cells, so its quad is sized from the glyph's own aspect ratio.
 constexpr char32_t kApplicationTabIconCodepoint = SVGIconRenderer::IconForID(1u);
 constexpr char32_t kApplicationTabWordMarkCodepoint = SVGIconRenderer::IconForID(3950482947u);

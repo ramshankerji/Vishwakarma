@@ -834,10 +834,10 @@ void AllocateConsoleWindow() {
     std::cerr.clear();
     std::wcin.clear();
     std::cin.clear();
-    SetConsoleTitleA("Vishwakarma Debug Console");
+    SetConsoleTitleA("Jantar Debug Console");
 }
 
-static const wchar_t* szTitle = L"विश्वकर्मा (Beta Version)"; // The string that appears in the application's title bar.
+static const wchar_t* szTitle = L"जंतर (Beta Version)"; // The string that appears in the application's title bar.
 std::wstring exePath;
 unsigned char* imgData = nullptr;
 

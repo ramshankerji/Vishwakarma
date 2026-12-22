@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Release / install / launcher / update machinery of Jantar (v2 Chrome-style architecture).
+// Release / install / launcher / update machinery for Mission Vishwakarma applications
+// (Jantar and Mantar; v2 Chrome-style launcher + flat version folders).
 // Design: website/content/software/release.md
 //
-// This single file is compiled into two lightweight binaries (both link only Win32 + wolfSSL):
-// 1. Jantar.exe (JantarLauncher.vcxproj, default): frozen launcher + updater.
-//    Verifies Ed448 manifest + SHA-256 of JantarCore.dll on every launch, manages
-//    Stable / BetaTest channels, 2-failure automatic rollback, 2-folder-per-channel retention,
-//    rare launcher self-updates, --background-update, and --uninstall.
-// 2. JantarSetup.exe (JantarSetup.vcxproj, VISHWAKARMA_INSTALLER defined):
-//    quarterly full-fat offline installer embedding Jantar.exe + one signed Stable payload zip.
+// This single file is compiled into four lightweight binaries (all link only Win32 + wolfSSL):
+// 1. Jantar.exe       (JantarLauncher.vcxproj, default)
+// 2. JantarSetup.exe  (JantarSetup.vcxproj, VISHWAKARMA_INSTALLER)
+// 3. Mantar.exe       (MantarLauncher.vcxproj, VISHWAKARMA_APP_MANTAR)
+// 4. MantarSetup.exe  (MantarSetup.vcxproj, VISHWAKARMA_INSTALLER + VISHWAKARMA_APP_MANTAR)
 
 #include "LauncherHostApi.h"
 
@@ -52,28 +51,73 @@
 
 namespace fs = std::filesystem;
 
-// ------------------------------------------------------------------ Constants
+// ------------------------------------------------------------------ App-specific constants
 static const wchar_t* kCompanyFolder = L"MissionVishwakarma";
-static const wchar_t* kAppExeName = L"Jantar.exe";
-static const wchar_t* kCoreDllName = L"JantarCore.dll";
-static const wchar_t* kWorkerExeName = L"JantarExtension.exe";
-static const wchar_t* kReleaseJsonName = L"Jantar_release_details.json";
-static const wchar_t* kReleaseSigName = L"Jantar_release_details.json.sig";
-static const wchar_t* kScheduledTaskName = L"VishwakarmaUpgrade"; // Every-6-days background updater.
+
+#ifdef VISHWAKARMA_APP_MANTAR
+static const char*    kAppNameA             = "Mantar";
+static const wchar_t* kAppNameW             = L"Mantar";
+static const wchar_t* kAppDisplayNameW      = L"Mantar (Mission Vishwakarma)";
+static const wchar_t* kSetupTitleW          = L"Mantar Setup";
+static const wchar_t* kSetupLicenseTitleW   = L"Mantar Setup - License & Privacy Notice";
+static const wchar_t* kUninstallTitleW      = L"Mantar Uninstall";
+static const wchar_t* kAppExeName           = L"Mantar.exe";
+static const wchar_t* kAppExeNew            = L"Mantar.exe.new";
+static const wchar_t* kAppExeOld            = L"Mantar.exe.old";
+static const wchar_t* kCoreDllName          = L"MantarCore.dll";
+static const wchar_t* kWorkerExeName        = nullptr; // No extension worker for Mantar yet.
+static const wchar_t* kReleaseJsonName      = L"Mantar_release_details.json";
+static const wchar_t* kReleaseSigName       = L"Mantar_release_details.json.sig";
+static const wchar_t* kScheduledTaskName    = L"MantarUpgrade";
+static const wchar_t* kShortcutName         = L"Mantar.lnk";
+static const wchar_t* kShortcutDesc         = L"Mantar by Mission Vishwakarma";
+static const wchar_t* kUninstallRegSubKey   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma_Mantar";
+static const wchar_t* kUpdaterLockName      = L"Local\\MissionVishwakarmaMantarUpdaterLock";
+static const wchar_t* kInstallerLockGlobal  = L"Global\\MissionVishwakarmaMantarInstallerLock";
+static const wchar_t* kInstallerLockLocal   = L"Local\\MissionVishwakarmaMantarInstallerLock";
+static const wchar_t* kStableManifestUrl    =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_release_details.json";
+static const wchar_t* kStableManifestSigUrl =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_release_details.json.sig";
+static const wchar_t* kBetaManifestUrl      =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Mantar_release_details.json";
+static const wchar_t* kBetaManifestSigUrl   =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Mantar_release_details.json.sig";
+#else
+static const char*    kAppNameA             = "Jantar";
+static const wchar_t* kAppNameW             = L"Jantar";
+static const wchar_t* kAppDisplayNameW      = L"Jantar (Mission Vishwakarma)";
+static const wchar_t* kSetupTitleW          = L"Jantar Setup";
+static const wchar_t* kSetupLicenseTitleW   = L"Jantar Setup - License & Privacy Notice";
+static const wchar_t* kUninstallTitleW      = L"Jantar Uninstall";
+static const wchar_t* kAppExeName           = L"Jantar.exe";
+static const wchar_t* kAppExeNew            = L"Jantar.exe.new";
+static const wchar_t* kAppExeOld            = L"Jantar.exe.old";
+static const wchar_t* kCoreDllName          = L"JantarCore.dll";
+static const wchar_t* kWorkerExeName        = L"JantarExtension.exe";
+static const wchar_t* kReleaseJsonName      = L"Jantar_release_details.json";
+static const wchar_t* kReleaseSigName       = L"Jantar_release_details.json.sig";
+static const wchar_t* kScheduledTaskName    = L"JantarUpgrade";
+static const wchar_t* kShortcutName         = L"Jantar.lnk";
+static const wchar_t* kShortcutDesc         = L"Jantar by Mission Vishwakarma - CAD / CAM / Engineering";
+static const wchar_t* kUninstallRegSubKey   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma_Jantar";
+static const wchar_t* kUpdaterLockName      = L"Local\\MissionVishwakarmaJantarUpdaterLock";
+static const wchar_t* kInstallerLockGlobal  = L"Global\\MissionVishwakarmaJantarInstallerLock";
+static const wchar_t* kInstallerLockLocal   = L"Local\\MissionVishwakarmaJantarInstallerLock";
+static const wchar_t* kStableManifestUrl    =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_release_details.json";
+static const wchar_t* kStableManifestSigUrl =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_release_details.json.sig";
+static const wchar_t* kBetaManifestUrl      =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Jantar_release_details.json";
+static const wchar_t* kBetaManifestSigUrl   =
+    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Jantar_release_details.json.sig";
+#endif
 
 static const char* kChannelStable = "Stable";
 static const char* kChannelBetaTest = "BetaTest";
 static constexpr size_t kMaxRetainedFoldersPerChannel = 2;
 static constexpr int kMaxConsecutiveFailedLaunches = 2;
-
-static const wchar_t* kStableManifestUrl =
-    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_release_details.json";
-static const wchar_t* kStableManifestSigUrl =
-    L"https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_release_details.json.sig";
-static const wchar_t* kBetaManifestUrl =
-    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Jantar_release_details.json";
-static const wchar_t* kBetaManifestSigUrl =
-    L"https://github.com/ramshankerji/Vishwakarma/releases/download/nightly/Jantar_release_details.json.sig";
 
 // Ed448 public key matching offline ManifestSigner-02.key (signingKeyId ManifestSigner-02).
 static const char* kManifestPublicKeyPem =
@@ -82,7 +126,7 @@ static const char* kManifestPublicKeyPem =
     "zjveCEJB9oXRSjxDWmNXDqBeexYA\n"
     "-----END PUBLIC KEY-----\n";
 
-// Resource IDs inside JantarSetup.exe. Must match VishwakarmaSetup.rc.
+// Resource IDs inside JantarSetup.exe / MantarSetup.exe. Must match VishwakarmaSetup.rc / MantarSetup.rc.
 #define IDR_VW_LAUNCHER_EXE 201
 #define IDR_VW_PAYLOAD_ZIP  202
 #define IDR_VW_EULA_MD      203
@@ -113,12 +157,14 @@ static fs::path KnownFolder(REFKNOWNFOLDERID id) {
     return result;
 }
 
-// %LOCALAPPDATA%\MissionVishwakarma : updater state + staging area (not the install folder).
-static fs::path DataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder; }
+// Per-app updater state and install dirs under MissionVishwakarma\<App> so Jantar and Mantar
+// stay completely isolated (folder tags, updates, and uninstall never collide), while sharing
+// %LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem.
+static fs::path DataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder / kAppNameW; }
 static fs::path StagingDir() { return DataDir() / L"Updates"; }
 static fs::path UpdateStatePath() { return DataDir() / L"UpdateState.json"; }
-static fs::path PerUserInstallDir() { return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder; }
-static fs::path AllUsersInstallDir() { return KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder; }
+static fs::path PerUserInstallDir() { return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder / kAppNameW; }
+static fs::path AllUsersInstallDir() { return KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder / kAppNameW; }
 
 static bool SameDirectory(const fs::path& a, const fs::path& b) {
     if (a.empty() || b.empty()) return false;
@@ -284,14 +330,12 @@ static bool VerifyManifestSignature(const std::string& manifest, const std::stri
 }
 
 // ------------------------------------------------------------------ Structured JSON helpers
-// Depth-aware scanners for machine-generated JSON objects (avoids cross-object key collisions).
 static size_t SkipJsonWhitespace(const std::string& s, size_t pos) {
     while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n'))
         pos++;
     return pos;
 }
 
-// Finds the value start offset for a top-level key inside a JSON object string `{ ... }`.
 static size_t FindTopLevelKeyValuePos(const std::string& obj, const std::string& key) {
     size_t i = SkipJsonWhitespace(obj, 0);
     if (i >= obj.size() || obj[i] != '{') return std::string::npos;
@@ -369,7 +413,6 @@ static long long JsonInt(const std::string& obj, const std::string& key, long lo
     return (endPtr != obj.c_str() + pos) ? v : fallback;
 }
 
-// Extracts a `{ ... }` sub-object stored under a top-level key.
 static std::string ExtractBracedBlock(const std::string& obj, const std::string& key) {
     size_t pos = FindTopLevelKeyValuePos(obj, key);
     if (pos == std::string::npos || pos >= obj.size() || obj[pos] != '{') return "";
@@ -392,7 +435,6 @@ static std::string ExtractBracedBlock(const std::string& obj, const std::string&
     return "";
 }
 
-// Extracts all top-level `{ ... }` elements inside a named `[ ... ]` array.
 static std::vector<std::string> ExtractArrayObjects(const std::string& obj, const std::string& arrayKey) {
     std::vector<std::string> items;
     size_t pos = FindTopLevelKeyValuePos(obj, arrayKey);
@@ -541,7 +583,7 @@ static bool ParseSignedManifest(const std::string& manifestBytes, const std::str
     }
     out.minimumAllowedVersion = JsonInt(manifestBytes, "minimumAllowedVersion", 1);
 
-    // Optional launcher block (for rare Jantar.exe self-updates).
+    // Persistent launcher metadata block (for rare self-updates, even across multi-month gaps).
     std::string launcherObj = ExtractBracedBlock(manifestBytes, "launcher");
     if (!launcherObj.empty()) {
         ManifestLauncher ml;
@@ -559,6 +601,7 @@ static bool ParseSignedManifest(const std::string& manifestBytes, const std::str
 
     bool foundRelease = false;
     for (const std::string& relObj : ExtractArrayObjects(manifestBytes, "releases")) {
+        if (JsonString(relObj, "name") != kAppNameA) continue; // Strict Jantar / Mantar isolation.
         if (JsonString(relObj, "platform") != "windows") continue;
         if (JsonString(relObj, "instructionSet") != "x64") continue;
         if (JsonString(relObj, "channel") != requestedChannel) continue;
@@ -580,7 +623,8 @@ static bool ParseSignedManifest(const std::string& manifestBytes, const std::str
         if (r.version <= 0) continue;
         if (!IsValidFolderTagForChannel(r.folderTag, requestedChannel)) continue;
         if (r.packageKind != "version-payload-zip") continue;
-        if (!IsLowerHex(r.coreDllSha256, 64) || !IsLowerHex(r.workerExeSha256, 64)) continue;
+        if (!IsLowerHex(r.coreDllSha256, 64)) continue;
+        if (kWorkerExeName && !IsLowerHex(r.workerExeSha256, 64)) continue;
 
         out.release = std::move(r);
         foundRelease = true;
@@ -732,8 +776,6 @@ static std::vector<VerifiedFolderCandidate> DiscoverVerifiedFolders(
     return out;
 }
 
-// Keeps at most kMaxRetainedFoldersPerChannel (2) folders for `channel`, always preserving
-// `keepFolderTag` (e.g. currently running or just-installed folder). Never touches the other channel.
 static void PruneChannelFolders(const fs::path& installDir, const std::string& channel,
                                 const std::string& keepFolderTag) {
     struct EntryInfo {
@@ -779,7 +821,7 @@ static void PruneChannelFolders(const fs::path& installDir, const std::string& c
 
 #ifdef VISHWAKARMA_INSTALLER
 // =================================================================================
-// OFFLINE FAT INSTALLER : compiled only into JantarSetup.exe
+// OFFLINE FAT INSTALLER : compiled into JantarSetup.exe and MantarSetup.exe
 // =================================================================================
 
 #include "AccountManager.h"
@@ -795,7 +837,6 @@ static std::string LoadResourceBytes(int id) {
     return std::string(data, size);
 }
 
-// ------------------------------------------------------------------ License agreement dialog
 static std::string StripFrontMatter(const std::string& md) {
     if (md.rfind("---", 0) != 0) return md;
     size_t end = md.find("\n---", 3);
@@ -854,7 +895,7 @@ static bool ShowLicenseAgreementDialog() {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     HWND hWnd = CreateWindowExW(0, wc.lpszClassName,
-        L"Jantar Setup - License & Privacy Notice",
+        kSetupLicenseTitleW,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         (work.right - width) / 2, (work.bottom - height) / 2, width, height,
         nullptr, nullptr, wc.hInstance, nullptr);
@@ -915,13 +956,12 @@ static fs::path PickInstallDir(bool allUsers) {
     return PerUserInstallDir();
 }
 
-// Replaces Jantar.exe (the frozen launcher) atomically via .new / .old rename swap.
 static bool InstallLauncherExe(const fs::path& dir, const std::string& launcherBytes, std::wstring& error) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     fs::path exe = dir / kAppExeName;
-    fs::path exeNew = dir / L"Jantar.exe.new";
-    fs::path exeOld = dir / L"Jantar.exe.old";
+    fs::path exeNew = dir / kAppExeNew;
+    fs::path exeOld = dir / kAppExeOld;
 
     fs::remove(exeOld, ec);
     if (!WriteFileBytes(exeNew, launcherBytes.data(), launcherBytes.size())) {
@@ -930,20 +970,20 @@ static bool InstallLauncherExe(const fs::path& dir, const std::string& launcherB
     }
     if (fs::exists(exe)) {
         if (!MoveFileExW(exe.c_str(), exeOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            error = L"Could not replace the existing Jantar.exe. Close the application and retry.";
+            error = std::wstring(L"Could not replace the existing ") + kAppExeName +
+                    L". Close the application and retry.";
             fs::remove(exeNew, ec);
             return false;
         }
     }
     if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
-        error = L"Could not activate the new Jantar.exe.";
+        error = std::wstring(L"Could not activate the new ") + kAppExeName + L".";
         return false;
     }
     return true;
 }
 
-// Extracts the embedded signed payload zip into <dir>\<folderTag>\ via an atomic staging rename.
 static bool InstallEmbeddedPayloadZip(const fs::path& dir, const std::string& zipBytes,
                                       ParsedManifest& outParsed, std::wstring& error) {
     std::error_code ec;
@@ -972,37 +1012,32 @@ static bool InstallEmbeddedPayloadZip(const fs::path& dir, const std::string& zi
     std::string manifestBytes, sigBytes;
     if (!ReadFileBytes(stagingDir / kReleaseJsonName, manifestBytes)) {
         fs::remove_all(stagingDir, ec);
-        error = L"Embedded payload is missing Jantar_release_details.json.";
+        error = std::wstring(L"Embedded payload is missing ") + kReleaseJsonName + L".";
         return false;
     }
     const bool hasSig = ReadFileBytes(stagingDir / kReleaseSigName, sigBytes);
 #ifdef _DEBUG
-    const bool requireSig = hasSig; // Allow unsigned Debug dev setup builds when no key is provided.
+    const bool requireSig = hasSig;
 #else
-    const bool requireSig = true;   // Release offline setups ALWAYS verify Ed448 signature.
+    const bool requireSig = true;
 #endif
 
-    // Try Stable first (expected for offline setup), fall back to BetaTest only if packaged that way.
-    std::string channel = kChannelStable;
     if (!ParseSignedManifest(manifestBytes, sigBytes, kChannelStable, false, requireSig, outParsed)) {
         if (!ParseSignedManifest(manifestBytes, sigBytes, kChannelBetaTest, false, requireSig, outParsed)) {
             fs::remove_all(stagingDir, ec);
             error = L"Embedded payload failed manifest or Ed448 signature verification.";
             return false;
         }
-        channel = kChannelBetaTest;
     }
-    (void)channel;
 
-    // Verify core DLL and extension worker SHA-256 hashes before activating the folder.
     if (Sha256HexOfFile(stagingDir / kCoreDllName) != outParsed.release.coreDllSha256) {
         fs::remove_all(stagingDir, ec);
-        error = L"Embedded JantarCore.dll failed SHA-256 verification.";
+        error = std::wstring(L"Embedded ") + kCoreDllName + L" failed SHA-256 verification.";
         return false;
     }
-    if (Sha256HexOfFile(stagingDir / kWorkerExeName) != outParsed.release.workerExeSha256) {
+    if (kWorkerExeName && Sha256HexOfFile(stagingDir / kWorkerExeName) != outParsed.release.workerExeSha256) {
         fs::remove_all(stagingDir, ec);
-        error = L"Embedded JantarExtension.exe failed SHA-256 verification.";
+        error = std::wstring(L"Embedded ") + kWorkerExeName + L" failed SHA-256 verification.";
         return false;
     }
 
@@ -1011,8 +1046,6 @@ static bool InstallEmbeddedPayloadZip(const fs::path& dir, const std::string& zi
         fs::path oldDir = dir / (Utf8ToWide(outParsed.release.folderTag) + L".old");
         fs::remove_all(oldDir, ec);
         if (!MoveFileExW(targetDir.c_str(), oldDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            // Identical version already installed and currently locked by a running instance:
-            // treat as already up-to-date rather than failing installation.
             fs::remove_all(stagingDir, ec);
             return true;
         }
@@ -1042,10 +1075,10 @@ static void CreateDesktopShortcut(const fs::path& targetExe) {
     link->SetPath(targetExe.c_str());
     link->SetWorkingDirectory(targetExe.parent_path().c_str());
     link->SetIconLocation(targetExe.c_str(), 0);
-    link->SetDescription(L"Jantar by Mission Vishwakarma - CAD / CAM / Engineering");
+    link->SetDescription(kShortcutDesc);
     IPersistFile* file = nullptr;
     if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void**)&file))) {
-        file->Save((desktop / L"Jantar.lnk").c_str(), TRUE);
+        file->Save((desktop / kShortcutName).c_str(), TRUE);
         file->Release();
     }
     link->Release();
@@ -1060,14 +1093,13 @@ static bool CreateUpgradeScheduledTask(const fs::path& appExe) {
 
 static void RegisterUninstallEntry(HKEY rootKey, const fs::path& dir, const fs::path& exe, long long version) {
     HKEY key = nullptr;
-    if (RegCreateKeyExW(rootKey,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma",
+    if (RegCreateKeyExW(rootKey, kUninstallRegSubKey,
         0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
     auto setStr = [&](const wchar_t* name, const std::wstring& val) {
         RegSetValueExW(key, name, 0, REG_SZ, (const BYTE*)val.c_str(),
                        (DWORD)((val.size() + 1) * sizeof(wchar_t)));
     };
-    setStr(L"DisplayName", L"Mission Vishwakarma");
+    setStr(L"DisplayName", kAppDisplayNameW);
     setStr(L"DisplayIcon", exe.wstring());
     setStr(L"Publisher", L"Ram Shanker");
     setStr(L"InstallLocation", dir.wstring());
@@ -1090,12 +1122,12 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     }
     if (argv) LocalFree(argv);
 
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Global\\MissionVishwakarmaInstallerLock");
-    if (!mutex) mutex = CreateMutexW(nullptr, TRUE, L"Local\\MissionVishwakarmaInstallerLock");
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, kInstallerLockGlobal);
+    if (!mutex) mutex = CreateMutexW(nullptr, TRUE, kInstallerLockLocal);
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         if (!quietMode)
-            MessageBoxW(nullptr, L"Another Jantar installer is already running.",
-                        L"Jantar Setup", MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(nullptr, (std::wstring(L"Another ") + kSetupTitleW + L" is already running.").c_str(),
+                        kSetupTitleW, MB_OK | MB_ICONINFORMATION);
         CloseHandle(mutex);
         return 1;
     }
@@ -1107,7 +1139,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     if (launcherBytes.empty() || payloadZipBytes.empty()) {
         if (!quietMode)
             MessageBoxW(nullptr, L"Setup file is corrupted (embedded payload missing). Please download again.",
-                        L"Jantar Setup", MB_OK | MB_ICONERROR);
+                        kSetupTitleW, MB_OK | MB_ICONERROR);
         if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
         CoUninitialize();
         return 1;
@@ -1128,7 +1160,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
                      InstallEmbeddedPayloadZip(dir, payloadZipBytes, parsed, error);
 
     if (!installed) {
-        if (!quietMode) MessageBoxW(nullptr, error.c_str(), L"Jantar Setup", MB_OK | MB_ICONERROR);
+        if (!quietMode) MessageBoxW(nullptr, error.c_str(), kSetupTitleW, MB_OK | MB_ICONERROR);
     } else {
         if (!quietMode) CreateDesktopShortcut(exe);
 
@@ -1145,7 +1177,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         chState.pendingLaunchAttempts = 0;
         SaveUpdateState(st);
 
-        // Preserve existing local Ed448 installation identity keypair (creates only if missing).
+        // Preserve existing shared local Ed448 installation identity keypair (creates only if missing).
         AccountManager::EnsureInstallationKey();
 
         PruneChannelFolders(dir, parsed.release.channel, parsed.release.folderTag);
@@ -1167,7 +1199,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
 
 #else
 // =================================================================================
-// FROZEN LAUNCHER + UPDATER : compiled only into Jantar.exe
+// FROZEN LAUNCHER + UPDATER : compiled into Jantar.exe and Mantar.exe
 // =================================================================================
 
 static std::mutex g_stateMutex;
@@ -1319,8 +1351,11 @@ static bool TrySelfUpdateLauncher(const fs::path& installDir, const ManifestLaun
 
     std::error_code ec;
     fs::path exe = installDir / kAppExeName;
-    fs::path exeNew = installDir / L"Jantar.exe.new";
-    fs::path exeOld = installDir / L"Jantar.exe.old";
+    fs::path exeNew = installDir / kAppExeNew;
+    fs::path exeOld = installDir / kAppExeOld;
+
+    // Already swapped onto disk during an earlier background tick of this same running session.
+    if (Sha256HexOfFile(exe) == ml.sha256) return true;
 
     // Download directly to same volume so MoveFileExW is atomic; fails cleanly if dir is read-only.
     std::string unused;
@@ -1346,10 +1381,9 @@ static bool TrySelfUpdateLauncher(const fs::path& installDir, const ManifestLaun
 }
 
 // ------------------------------------------------------------------ Update check + payload install
-// Downloads, verifies, and atomically installs a newer payload zip into <installDir>\<folderTag>\.
 static void RunUpdateCheckOnce(long long runningVersion, const std::string& runningChannel,
                                const std::string& runningFolderTag) {
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\MissionVishwakarmaUpdaterLock");
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, kUpdaterLockName);
     if (!mutex) return;
     if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return; }
 
@@ -1376,7 +1410,7 @@ static void RunUpdateCheckOnce(long long runningVersion, const std::string& runn
 
         fs::path installDir = CurrentExeDir();
 
-        // Optional rare launcher self-update (before checking minLauncherVersion).
+        // Persistent launcher self-update (runs before minLauncherVersion gate).
         long long effectiveLauncherVersion = VW_LAUNCHER_VERSION;
         bool launcherUpdated = false;
         if (parsed.launcher.present && parsed.launcher.version > (long long)VW_LAUNCHER_VERSION) {
@@ -1391,7 +1425,6 @@ static void RunUpdateCheckOnce(long long runningVersion, const std::string& runn
         if (newVersion == chState.lastRejectedBadVersion) break;
         if (IsVersionBlocked(manifestBytes, newVersion)) break;
 
-        // Determine baseline version already installed for this channel.
         long long highestInstalledForChannel = 0;
         for (const auto& cand : DiscoverVerifiedFolders(installDir, channel, chState.lastRejectedBadVersion)) {
             highestInstalledForChannel = (std::max)(highestInstalledForChannel, cand.parsed.release.version);
@@ -1425,7 +1458,6 @@ static void RunUpdateCheckOnce(long long runningVersion, const std::string& runn
         fs::create_directories(StagingDir(), ec);
         fs::path zipPath = StagingDir() / Utf8ToWide(parsed.release.fileName);
 
-        // Reuse already-downloaded intact zip if present.
         bool zipReady = fs::exists(zipPath, ec) &&
                         (long long)fs::file_size(zipPath, ec) == parsed.release.size &&
                         Sha256HexOfFile(zipPath) == parsed.release.sha256;
@@ -1442,8 +1474,6 @@ static void RunUpdateCheckOnce(long long runningVersion, const std::string& runn
             }
         }
 
-        // Extract into a sibling staging folder on the same volume, verify DLL + worker hashes,
-        // write the exact signed manifest + .sig bytes, and atomically rename into place.
         fs::path stagingDir = installDir / (Utf8ToWide(parsed.release.folderTag) + L".staging");
         fs::remove_all(stagingDir, ec);
         std::wstring extractErr;
@@ -1453,8 +1483,11 @@ static void RunUpdateCheckOnce(long long runningVersion, const std::string& runn
         }
         fs::remove(zipPath, ec);
 
-        if (Sha256HexOfFile(stagingDir / kCoreDllName) != parsed.release.coreDllSha256 ||
-            Sha256HexOfFile(stagingDir / kWorkerExeName) != parsed.release.workerExeSha256) {
+        if (Sha256HexOfFile(stagingDir / kCoreDllName) != parsed.release.coreDllSha256) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        if (kWorkerExeName && Sha256HexOfFile(stagingDir / kWorkerExeName) != parsed.release.workerExeSha256) {
             fs::remove_all(stagingDir, ec);
             break;
         }
@@ -1509,7 +1542,6 @@ static int RunBackgroundUpdate() {
     const std::string ch = IsValidChannel(st.activeChannel) ? st.activeChannel : kChannelStable;
     auto folders = DiscoverVerifiedFolders(CurrentExeDir(), ch, st.ForChannel(ch).lastRejectedBadVersion);
     if (folders.empty()) {
-        // Also check the other channel so unpackaged dev builds don't poll GitHub unnecessarily.
         const std::string other = (ch == kChannelBetaTest) ? kChannelStable : kChannelBetaTest;
         auto otherFolders = DiscoverVerifiedFolders(CurrentExeDir(), other, st.ForChannel(other).lastRejectedBadVersion);
         if (otherFolders.empty()) return 0; // Developer / unpackaged build.
@@ -1524,8 +1556,8 @@ static void RunUninstall() {
     const bool isAllUsers = SameDirectory(exeDir, AllUsersInstallDir());
     if (!isPerUser && !isAllUsers) {
         MessageBoxW(nullptr,
-                    L"Uninstall can only be run from an installed copy of Mission Vishwakarma.",
-                    L"Vishwakarma Uninstall", MB_OK | MB_ICONWARNING);
+                    (std::wstring(L"Uninstall can only be run from an installed copy of ") + kAppDisplayNameW + L".").c_str(),
+                    kUninstallTitleW, MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -1536,28 +1568,30 @@ static void RunUninstall() {
                           0, KEY_WRITE, &testKey) != ERROR_SUCCESS) {
             MessageBoxW(nullptr,
                         L"Administrator privileges are required to uninstall the all-users installation.",
-                        L"Vishwakarma Uninstall", MB_OK | MB_ICONWARNING);
+                        kUninstallTitleW, MB_OK | MB_ICONWARNING);
             return;
         }
         RegCloseKey(testKey);
     }
 
-    if (MessageBoxW(nullptr, L"Remove Mission Vishwakarma from this computer?",
-                    L"Vishwakarma Uninstall", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (MessageBoxW(nullptr,
+                    (std::wstring(L"Remove ") + kAppDisplayNameW + L" from this computer?").c_str(),
+                    kUninstallTitleW, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
     std::error_code ec;
     if (isPerUser) DeleteUpgradeScheduledTask();
 
     fs::path desktop = KnownFolder(FOLDERID_Desktop);
-    if (!desktop.empty()) fs::remove(desktop / L"Jantar.lnk", ec);
+    if (!desktop.empty()) fs::remove(desktop / kShortcutName, ec);
 
-    RegDeleteTreeW(isAllUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MissionVishwakarma");
+    RegDeleteTreeW(isAllUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, kUninstallRegSubKey);
 
+    // Deletes only this app's updater state/staging; preserves sibling apps and shared Credentials\.
     fs::remove_all(DataDir(), ec);
 
-    MessageBoxW(nullptr, L"Mission Vishwakarma has been removed.",
-                L"Vishwakarma Uninstall", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(nullptr,
+                (std::wstring(kAppDisplayNameW) + L" has been removed.").c_str(),
+                kUninstallTitleW, MB_OK | MB_ICONINFORMATION);
 
     fs::path cmdExe = System32Path(L"cmd.exe");
     std::wstring line = L"\"" + cmdExe.wstring() +
@@ -1573,7 +1607,6 @@ static void RunUninstall() {
 
 // ------------------------------------------------------------------ TOCTOU-safe DLL loading
 static HMODULE VerifyAndLoadCoreDll(const fs::path& dllPath, const std::string& expectedSha256) {
-    // Open denying write and delete sharing so the DLL cannot be swapped between SHA-256 and load.
     HANDLE hFile = CreateFileW(dllPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return nullptr;
@@ -1590,7 +1623,6 @@ static HMODULE VerifyAndLoadCoreDll(const fs::path& dllPath, const std::string& 
     return hMod;
 }
 
-// Selects, rollback-guards, verifies, and loads the best verified JantarCore.dll for `channel`.
 static bool TryLoadChannelCore(const fs::path& installDir, const std::string& channel,
                                HMODULE& outMod, VishwakarmaMainFn& outEntry,
                                VerifiedFolderCandidate& outSelected) {
@@ -1604,9 +1636,6 @@ static bool TryLoadChannelCore(const fs::path& installDir, const std::string& ch
         const long long ver = cand.parsed.release.version;
         const bool hasFallback = (i + 1 < candidates.size());
 
-        // 2-failure automatic crash rollback: if this version already failed to reach
-        // MarkLaunchHealthy() twice in a row AND another verified fallback folder exists,
-        // reject it and roll back to the next-highest verified folder.
         if (hasFallback && chState.pendingLaunchVersion == ver &&
             chState.pendingLaunchAttempts >= kMaxConsecutiveFailedLaunches) {
             chState.lastRejectedBadVersion = ver;
@@ -1616,7 +1645,6 @@ static bool TryLoadChannelCore(const fs::path& installDir, const std::string& ch
             continue;
         }
 
-        // Persist the attempt BEFORE loading the DLL so a crash inside DllMain or D3D12 init counts.
         if (ver != chState.lastSuccessfulLaunchVersion) {
             if (chState.pendingLaunchVersion == ver) chState.pendingLaunchAttempts++;
             else {
@@ -1645,10 +1673,9 @@ static bool TryLoadChannelCore(const fs::path& installDir, const std::string& ch
 
 // ------------------------------------------------------------------ Launcher Entry Point
 int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int nCmdShow) {
-    // Best-effort cleanup of a parked launcher binary from a prior self-update.
     {
         std::error_code ec;
-        fs::remove(CurrentExeDir() / L"Jantar.exe.old", ec);
+        fs::remove(CurrentExeDir() / kAppExeOld, ec);
     }
 
     bool backgroundUpdate = false;
@@ -1688,13 +1715,10 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR lp
     if (TryLoadChannelCore(installDir, preferredChannel, coreMod, coreEntry, selected)) {
         loadedChannel = preferredChannel;
     } else if (TryLoadChannelCore(installDir, fallbackChannel, coreMod, coreEntry, selected)) {
-        // E.g. user just switched to BetaTest before the first BetaTest folder finished downloading.
         loadedChannel = fallbackChannel;
     }
 #ifdef _DEBUG
     else {
-        // Developer local build mode (Debug ONLY — never compiled into Release binaries):
-        // load sibling JantarCore.dll directly without a signed manifest.
         fs::path devDll = installDir / kCoreDllName;
         if (fs::exists(devDll)) {
             coreMod = LoadLibraryExW(devDll.c_str(), nullptr,
@@ -1713,9 +1737,9 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR lp
 
     if (!coreMod || !coreEntry) {
         MessageBoxW(nullptr,
-            L"Could not verify or load JantarCore.dll.\n"
-            L"Please re-run Jantar Setup to repair your installation.",
-            L"Jantar", MB_OK | MB_ICONERROR);
+            (std::wstring(L"Could not verify or load ") + kCoreDllName +
+             L".\nPlease re-run " + kSetupTitleW + L" to repair your installation.").c_str(),
+            kAppNameW, MB_OK | MB_ICONERROR);
         return 1;
     }
 
@@ -1744,11 +1768,9 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR lp
     hostApi.SetActiveChannel = &HostSetActiveChannel;
     hostApi.GetActiveChannel = &HostGetActiveChannel;
 
-    // Start the background updater thread for installed builds (inactive in Debug dev mode).
     std::thread updaterThread;
     if (!devMode) {
         g_stopUpdaterThread.store(false, std::memory_order_relaxed);
-        // If the user switched channels while no folder existed for the new channel, fetch immediately.
         if (loadedChannel != preferredChannel)
             g_immediateCheckRequested.store(true, std::memory_order_relaxed);
 

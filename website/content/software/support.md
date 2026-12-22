@@ -219,7 +219,7 @@ Locked implementation decisions:
 * **Threading contract:** one mutex over the message vectors; UI thread calls
   `QueueOutgoingMessage`, render threads copy snapshots, the support thread does all
   network I/O and state mutation. The data is tiny; no lock-free machinery.
-* `clientMsgId`: 63-bit from OpenSSL `RAND_bytes` (fits the server's signed
+* `clientMsgId`: 63-bit from wolfSSL `wc_RNG_GenerateBlock` (fits the server's signed
   `BigIntegerField`).
 
 ## 6. The Support view UI

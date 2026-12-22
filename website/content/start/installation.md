@@ -8,10 +8,10 @@ If download didn't start automatically, click the link : [Download Jantar Setup 
 ## Installation on Windows
 Double click the downloaded `Jantar_UserSetup_win10_win11_x64.exe`. No administrator privilege is needed. The setup installs the application to:
 
-`C:\Users\<UserID>\AppData\Local\Programs\MissionVishwakarma\Jantar.exe`
+`C:\Users\<UserID>\AppData\Local\Programs\MissionVishwakarma\Jantar\Jantar.exe`
 
 A shortcut named **Jantar** is created on your Desktop and the application launches automatically once installation completes. Running the setup again simply updates the existing installation if it is older.  
-To install for all users of the machine instead, run the setup from a command prompt with the `--allUsers` option (installs to `C:\Program Files\MissionVishwakarma\` when permitted, otherwise falls back to the per-user location above).  
+To install for all users of the machine instead, run the setup from a command prompt with the `--allUsers` option (installs to `C:\Program Files\MissionVishwakarma\Jantar\` when permitted, otherwise falls back to the per-user location above).  
 Once installed, the application keeps itself up to date automatically by downloading the latest signed release in the background and applying it on the next launch.
 
 ## Windows SmartScreen Notice

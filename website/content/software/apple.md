@@ -476,7 +476,7 @@ Currently, `code-external/VishwakarmaExternal.vcxproj` compiles the stable third
 | **msdf-atlas-gen / msdfgen** (`msdf-atlas-gen/`) | Build-time MSDF font atlas generator | Host-only build tool (`arm64`/`x86_64` macOS); generates `NotoSansMSDF_Compiled.h`. |
 | **LunaSVG + PlutoVG** (`lunasvg/`) | Ribbon SVG icon rasterization | 100% portable C/C++ (`-DLUNASVG_BUILD_STATIC -DPLUTOVG_BUILD_STATIC`). Zero changes needed. |
 | **fast_float** (`fast_float/` + `fast_float_wrapper.cpp`) | Fast decimal parsing (`PropertyPane`) | Header-only C++20; compiles cleanly on Clang (`arm64` & `x86_64`). |
-| **OpenSSL 4** (`openssl/`) | Ed25519 manifest signing & TLS | Configure with `darwin64-arm64-cc` / `darwin64-x86_64-cc` / `ios64-cross` (`no-shared no-asm`), or use Apple Security/CryptoKit on Apple platforms. |
+| **wolfSSL** (`wolfssl/`) | Ed448 manifest signing & TLS | Build via CMake (`-DBUILD_SHARED_LIBS=OFF -DWOLFSSL_ED448=yes -DWOLFSSL_ASM=no`, same flags as `BuildWolfSSL.ps1`), or use Apple Security/CryptoKit on Apple platforms. |
 | **Protobuf + Abseil** (`protobuf/`) | `.bha` payloads & extension IPC | Build via CMake (`-Dprotobuf_BUILD_TESTS=OFF -DCMAKE_CXX_STANDARD=20`). Abseil & Protobuf natively support Darwin (`__APPLE__`). |
 | **PocketPy** (`pocketpy/pocketpy.c`) | Sandboxed in-process scripting (`PK_ENABLE_OS=0`, `PK_ENABLE_THREADS=0`) | Single-file C17 amalgamation; compiles cleanly on Clang (`arm64` & `x86_64`), ideal for iOS in-process worker. |
 | **CPython** (`cpython/`) | Static extension worker (`VishwakarmaExtension.exe`) | macOS subprocess helper (`Contents/Helpers/`); replaced by PocketPy or native C++ on iOS due to `posix_spawn` ban. |
@@ -531,7 +531,7 @@ When implementation begins in future sessions, execute the work in the following
 1. **Step 1.1 — Cross-Platform Pre-Build Wrappers**:
    - Port the remaining thin Windows pre-build wrappers (`GenerateDataStorageProtobuf.ps1`, `msdf_atlas_generator.bat`, `GenerateVersionHeader.ps1`) to Python so CMake/Xcode invokes them identically on macOS.
 2. **Step 1.2 — Build `libVishwakarmaExternal.a`**:
-   - Configure `CMakeLists.txt` for `VishwakarmaExternal` (`src/base/ftsystem.c`, OpenSSL Darwin/iOS config, Protobuf/Abseil CMake, LunaSVG/PlutoVG, SQLite, PocketPy, fast_float).
+   - Configure `CMakeLists.txt` for `VishwakarmaExternal` (`src/base/ftsystem.c`, wolfSSL CMake, Protobuf/Abseil CMake, LunaSVG/PlutoVG, SQLite, PocketPy, fast_float).
    - Build and cache `libVishwakarmaExternal.a` for macOS (`arm64` + `x86_64`) and iOS (`arm64`).
 3. **Step 1.3 — Update `VirtualMemory.h`, `MemoryManagerCPU.h`, and `FontManager.cpp` for Darwin**:
    - Add the `#if defined(__APPLE__)` virtual memory size configuration (`16 GB` on iOS, `16 TB` on macOS) and `sysctl` / `os_proc_available_memory()` queries in `MemoryManagerCPU.h`.

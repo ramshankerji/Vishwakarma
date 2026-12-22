@@ -34,7 +34,16 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ManifestSignTool", "code-co
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Mantar", "code-core\Mantar.vcxproj", "{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MantarLauncher", "code-core\MantarLauncher.vcxproj", "{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}"
+	ProjectSection(ProjectDependencies) = postProject
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10} = {E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}
+	EndProjectSection
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MantarSetup", "code-core\MantarSetup.vcxproj", "{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}"
+	ProjectSection(ProjectDependencies) = postProject
+		{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13} = {7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10} = {E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}
+	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "code-miscellaneous", "code-miscellaneous", "{7E3F2B31-D7C2-49F7-8E40-8F8B7F8D56E6}"
 	ProjectSection(SolutionItems) = preProject
@@ -75,6 +84,10 @@ Global
 		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Debug|x64.Build.0 = Debug|x64
 		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Release|x64.ActiveCfg = Release|x64
 		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Release|x64.Build.0 = Release|x64
+		{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}.Debug|x64.ActiveCfg = Debug|x64
+		{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}.Debug|x64.Build.0 = Debug|x64
+		{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}.Release|x64.ActiveCfg = Release|x64
+		{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}.Release|x64.Build.0 = Release|x64
 		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Debug|x64.ActiveCfg = Debug|x64
 		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Debug|x64.Build.0 = Debug|x64
 		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Release|x64.ActiveCfg = Release|x64

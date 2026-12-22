@@ -1,34 +1,39 @@
 ﻿# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Release packaging of Jantar by Mission Vishwakarma (v2 Chrome-style launcher + flat version folders).
+# Release packaging for Mission Vishwakarma applications (Jantar and Mantar).
+# v2 Chrome-style frozen launcher + flat version folders + shared launcher-release.json.
 # Design: website/content/software/release.md
 #
+# Jantar and Mantar are always built and published individually (-App Jantar | Mantar).
+#
 # Common commands:
-#   # Weekly Tuesday Stable release (local, CA Authenticode + Ed448 + publish to `stable`):
+#   # Weekly Tuesday Stable release (leaves frozen launcher & offline setup untouched;
+#   # automatically embeds current launcher metadata from code-miscellaneous/launcher-release.json):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-#       -Channel Stable -Publish -RequireSigned
+#       -App Jantar -Channel Stable -Publish -RequireSigned
 #
-#   # Quarterly refresh (also rebuilds & publishes Jantar_UserSetup_win10_win11_x64.exe):
+#   # Quarterly offline installer refresh (downloads & verifies the current frozen launcher
+#   # from the `stable` release page instead of rebuilding it, embeds latest signed DLL):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-#       -Channel Stable -BuildOfflineInstaller -Publish -RequireSigned
+#       -App Jantar -Channel Stable -BuildOfflineInstaller -Publish -RequireSigned
 #
-#   # Rare launcher update (also rebuilds, signs, and advertises Jantar.exe in manifest):
+#   # Initial v2 release or rare launcher update (rebuilds & CA-signs launcher, uploads
+#   # <App>_launcher_v<N>_win_x64.exe to `stable`, and updates launcher-release.json):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-#       -Channel Stable -BuildLauncher -IncludeLauncherUpdate -BuildOfflineInstaller -Publish -RequireSigned
+#       -App Jantar -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned
+#
+#   # Mantar initial / quarterly release:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
+#       -App Mantar -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned
 #
 #   # Per-commit BetaTest release (CI, Ed448-only, no CA Authenticode):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-#       -Channel BetaTest -Configuration Release -RequireSigned
-#
-# Credentials (NEVER committed to git):
-#   Authenticode (Stable only):
-#     -PfxPath / RELEASE_SIGN_PFX_B64 + -PfxPassword / RELEASE_SIGN_PASSWORD
-#     OR hardware token / cert store: -CertThumbprint / RELEASE_SIGN_THUMBPRINT
-#   Ed448 manifest .sig (Stable and BetaTest):
-#     -ManifestKeyPath / MANIFEST_SIGN_KEY_PATH / MANIFEST_SIGN_KEY_B64
-#     + -ManifestPassword / MANIFEST_SIGN_PASSWORD
+#       -App Jantar -Channel BetaTest -Configuration Release -RequireSigned
 
 param(
+    [ValidateSet("Jantar", "Mantar")]
+    [string]$App = "Jantar",
+
     [ValidateSet("OfflinePayload", "Package")]
     [string]$Mode = "Package",
 
@@ -45,11 +50,11 @@ param(
     [string]$ManifestKeyPath = "",
     [string]$ManifestPassword = "",
 
-    [int]$LauncherVersion = 1,
-    [int]$MinLauncherVersion = 1,
+    [int]$LauncherVersion = 0,
+    [int]$MinLauncherVersion = 0,
 
     [switch]$BuildLauncher,
-    [switch]$IncludeLauncherUpdate,
+    [switch]$IncludeLauncherUpdate, # Legacy alias for -BuildLauncher (kept for CLI compatibility)
     [switch]$BuildOfflineInstaller,
     [switch]$Publish,
     [switch]$RequireSigned
@@ -59,23 +64,156 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$launcherReleaseJsonPath = Join-Path $repoRoot "code-miscellaneous\launcher-release.json"
+$stableDownloadBase = "https://github.com/ramshankerji/Vishwakarma/releases/download/stable"
 $tempSecrets = @()
 $tempDirs = @()
+
+function Get-AppConfig([string]$appName) {
+    if ($appName -eq "Mantar") {
+        return [pscustomobject]@{
+            Name               = "Mantar"
+            CoreProject        = "code-core\Mantar.vcxproj"
+            CoreDllName        = "MantarCore.dll"
+            WorkerProject      = $null
+            WorkerExeName      = $null
+            HasExtensions      = $false
+            LauncherProject    = "code-core\MantarLauncher.vcxproj"
+            LauncherExeName    = "Mantar.exe"
+            SetupProject       = "code-core\MantarSetup.vcxproj"
+            SetupBuildExeName  = "MantarSetup.exe"
+            SetupOutExeName    = "Mantar_UserSetup_win10_win11_x64.exe"
+            OfflineZipName     = "MantarOfflinePayload.zip"
+            ManifestName       = "Mantar_release_details.json"
+            PayloadPrefix      = "Mantar_payload_"
+            LauncherPrefix     = "Mantar_launcher_v"
+            HeaderVersionMacro = "VW_MANTAR_LAUNCHER_VERSION"
+        }
+    }
+    return [pscustomobject]@{
+        Name               = "Jantar"
+        CoreProject        = "code-core\Jantar.vcxproj"
+        CoreDllName        = "JantarCore.dll"
+        WorkerProject      = "code-core\JantarExtension.vcxproj"
+        WorkerExeName      = "JantarExtension.exe"
+        HasExtensions      = $true
+        LauncherProject    = "code-core\JantarLauncher.vcxproj"
+        LauncherExeName    = "Jantar.exe"
+        SetupProject       = "code-core\JantarSetup.vcxproj"
+        SetupBuildExeName  = "JantarSetup.exe"
+        SetupOutExeName    = "Jantar_UserSetup_win10_win11_x64.exe"
+        OfflineZipName     = "OfflinePayload.zip"
+        ManifestName       = "Jantar_release_details.json"
+        PayloadPrefix      = "Jantar_payload_"
+        LauncherPrefix     = "Jantar_launcher_v"
+        HeaderVersionMacro = "VW_JANTAR_LAUNCHER_VERSION"
+    }
+}
+
+function Get-CompiledLauncherVersion([string]$macroName) {
+    $hdr = Join-Path $repoRoot "code-core\LauncherHostApi.h"
+    if (-not (Test-Path -LiteralPath $hdr -PathType Leaf)) { return 1 }
+    $content = [System.IO.File]::ReadAllText($hdr)
+    $m = [regex]::Match($content, "$macroName\s*=\s*(\d+)\s*;")
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    return 1
+}
+
+function Read-LauncherReleaseDb {
+    if (-not (Test-Path -LiteralPath $launcherReleaseJsonPath -PathType Leaf)) {
+        return $null
+    }
+    return (Get-Content -LiteralPath $launcherReleaseJsonPath -Raw | ConvertFrom-Json)
+}
+
+function Get-RecordedLauncherMeta([string]$appName) {
+    $db = Read-LauncherReleaseDb
+    if (-not $db -or -not $db.launchers) { return $null }
+    $entry = $db.launchers.PSObject.Properties[$appName]
+    if (-not $entry -or -not $entry.Value) { return $null }
+    $v = $entry.Value
+    if (-not $v.sha256 -or $v.sha256.Length -ne 64 -or [long]$v.size -le 0 -or [int]$v.version -le 0) {
+        return $null
+    }
+    return [pscustomobject]@{
+        Version            = [int]$v.version
+        MinLauncherVersion = if ($v.minLauncherVersion) { [int]$v.minLauncherVersion } else { 1 }
+        FileName           = [string]$v.fileName
+        Url                = [string]$v.url
+        Size               = [long]$v.size
+        Sha256             = ([string]$v.sha256).ToLowerInvariant()
+    }
+}
+
+function Save-RecordedLauncherMeta([string]$appName, [object]$meta) {
+    $db = Read-LauncherReleaseDb
+    $jantarObj = $null
+    $mantarObj = $null
+    if ($db -and $db.launchers) {
+        if ($db.launchers.PSObject.Properties["Jantar"]) { $jantarObj = $db.launchers.Jantar }
+        if ($db.launchers.PSObject.Properties["Mantar"]) { $mantarObj = $db.launchers.Mantar }
+    }
+    $emptyJantar = [ordered]@{
+        version = 1; minLauncherVersion = 1
+        fileName = "Jantar_launcher_v1_win_x64.exe"
+        url = "$stableDownloadBase/Jantar_launcher_v1_win_x64.exe"
+        size = 0; sha256 = ""
+    }
+    $emptyMantar = [ordered]@{
+        version = 1; minLauncherVersion = 1
+        fileName = "Mantar_launcher_v1_win_x64.exe"
+        url = "$stableDownloadBase/Mantar_launcher_v1_win_x64.exe"
+        size = 0; sha256 = ""
+    }
+    $newEntry = [ordered]@{
+        version            = [int]$meta.Version
+        minLauncherVersion = [int]$meta.MinLauncherVersion
+        fileName           = [string]$meta.FileName
+        url                = [string]$meta.Url
+        size               = [long]$meta.Size
+        sha256             = ([string]$meta.Sha256).ToLowerInvariant()
+    }
+    $toOrdered = {
+        param($src, $fallback)
+        if (-not $src) { return $fallback }
+        return [ordered]@{
+            version            = [int]$src.version
+            minLauncherVersion = if ($src.minLauncherVersion) { [int]$src.minLauncherVersion } else { 1 }
+            fileName           = [string]$src.fileName
+            url                = [string]$src.url
+            size               = [long]$src.size
+            sha256             = [string]$src.sha256
+        }
+    }
+    $jantarOut = if ($appName -eq "Jantar") { $newEntry } else { & $toOrdered $jantarObj $emptyJantar }
+    $mantarOut = if ($appName -eq "Mantar") { $newEntry } else { & $toOrdered $mantarObj $emptyMantar }
+
+    $outObj = [ordered]@{
+        schemaVersion = 1
+        launchers     = [ordered]@{
+            Jantar = $jantarOut
+            Mantar = $mantarOut
+        }
+    }
+    $json = ($outObj | ConvertTo-Json -Depth 5).Replace("`r`n", "`n")
+    if (-not $json.EndsWith("`n")) { $json += "`n" }
+    [System.IO.File]::WriteAllText($launcherReleaseJsonPath, $json, (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Updated $launcherReleaseJsonPath ($appName launcher v$($meta.Version))"
+}
 
 function Show-Capabilities {
     Write-Host ""
     Write-Host "================================================================"
-    Write-Host "  Jantar Release Tool  (Mission Vishwakarma)"
+    Write-Host "  Mission Vishwakarma Release Tool  (Jantar / Mantar)"
     Write-Host "================================================================"
     Write-Host "Capabilities:"
+    Write-Host "  - Apps     : Jantar | Mantar (built & uploaded individually)"
     Write-Host "  - Modes    : Package (full release) | OfflinePayload (VS stage)"
     Write-Host "  - Channels : Stable (Authenticode + Ed448 -> 'stable')"
     Write-Host "               BetaTest (Ed448-only -> 'nightly' prerelease)"
-    Write-Host "  - Builds   : JantarCore.dll, JantarExtension.exe, optional"
-    Write-Host "               Jantar.exe launcher & JantarSetup.exe installer"
-    Write-Host "  - Outputs  : Jantar_payload_<tag>_win_x64.zip,"
-    Write-Host "               Jantar_release_details.json (.sig),"
-    Write-Host "               optional Jantar_UserSetup_win10_win11_x64.exe"
+    Write-Host "  - Launcher : Frozen metadata tracked in launcher-release.json;"
+    Write-Host "               -BuildOfflineInstaller downloads & verifies latest"
+    Write-Host "               published launcher unless -BuildLauncher is set"
     Write-Host "  - Publish  : Uploads zip/exes -> .sig -> manifest (keeps last 3)"
     Write-Host "  - Usage    : Pass CLI flags for CI, or run with no args for menu"
     Write-Host "================================================================"
@@ -157,12 +295,34 @@ function Resolve-CredentialInputs {
 function Invoke-InteractiveSetup {
     Write-Host "No command-line parameters provided. Starting interactive mode."
     Write-Host ""
+    Write-Host "Select application to build & release:"
+    Write-Host "  1) Jantar (CAD / CAM / Engineering)"
+    Write-Host "  2) Mantar (Mission Vishwakarma companion)"
+    Write-Host "  0) Cancel"
+    Write-Host ""
+
+    $appChoice = ""
+    while ($true) {
+        $appChoice = (Read-Host "Enter application [1-2, default 1, or 0 to cancel]").Trim()
+        if ($appChoice -eq "") { $appChoice = "1"; break }
+        if ($appChoice -match '^[0-2]$') { break }
+    }
+    if ($appChoice -eq "0") { Write-Host "Cancelled."; exit 0 }
+    $script:App = if ($appChoice -eq "2") { "Mantar" } else { "Jantar" }
+
+    $cfgPreview = Get-AppConfig $script:App
+    $compiledLVer = Get-CompiledLauncherVersion $cfgPreview.HeaderVersionMacro
+    $recordedL = Get-RecordedLauncherMeta $script:App
+    $recordedDesc = if ($recordedL) { "v$($recordedL.Version) ($($recordedL.FileName))" } else { "none published yet" }
+
+    Write-Host ""
+    Write-Host "Selected app: $($script:App)  (compiled launcher v$compiledLVer, recorded: $recordedDesc)"
     Write-Host "Select a release preset:"
     Write-Host "  1) Weekly Stable release        (Stable, Release, Publish, RequireSigned)"
-    Write-Host "  2) Quarterly Stable + Setup exe (Stable, Release, BuildOfflineInstaller, Publish, RequireSigned)"
-    Write-Host "  3) Rare Launcher Update + Setup (Stable, Release, BuildLauncher, IncludeLauncherUpdate, Setup, Publish)"
+    Write-Host "  2) Quarterly Offline Setup exe  (reuses published launcher from release page + latest DLL)"
+    Write-Host "  3) Rare Launcher Update + Setup (rebuilds & uploads launcher, updates launcher-release.json)"
     Write-Host "  4) BetaTest / Nightly payload   (BetaTest, Release, RequireSigned)"
-    Write-Host "  5) OfflinePayload only          (stage OfflinePayload.zip for Visual Studio)"
+    Write-Host "  5) OfflinePayload only          (stage $($cfgPreview.OfflineZipName) for Visual Studio)"
     Write-Host "  6) Custom"
     Write-Host "  0) Cancel"
     Write-Host ""
@@ -171,10 +331,7 @@ function Invoke-InteractiveSetup {
     while ($choice -notmatch '^[0-6]$') {
         $choice = (Read-Host "Enter choice [1-6, or 0 to cancel]").Trim()
     }
-    if ($choice -eq "0") {
-        Write-Host "Cancelled."
-        exit 0
-    }
+    if ($choice -eq "0") { Write-Host "Cancelled."; exit 0 }
 
     switch ($choice) {
         "1" {
@@ -182,7 +339,6 @@ function Invoke-InteractiveSetup {
             $script:Channel = "Stable"
             $script:Configuration = "Release"
             $script:BuildLauncher = $false
-            $script:IncludeLauncherUpdate = $false
             $script:BuildOfflineInstaller = $false
             $script:Publish = $true
             $script:RequireSigned = $true
@@ -192,7 +348,6 @@ function Invoke-InteractiveSetup {
             $script:Channel = "Stable"
             $script:Configuration = "Release"
             $script:BuildLauncher = $false
-            $script:IncludeLauncherUpdate = $false
             $script:BuildOfflineInstaller = $true
             $script:Publish = $true
             $script:RequireSigned = $true
@@ -202,19 +357,22 @@ function Invoke-InteractiveSetup {
             $script:Channel = "Stable"
             $script:Configuration = "Release"
             $script:BuildLauncher = $true
-            $script:IncludeLauncherUpdate = $true
             $script:BuildOfflineInstaller = $true
             $script:Publish = $true
             $script:RequireSigned = $true
-            $script:LauncherVersion = Read-IntDefault "New LauncherVersion" $script:LauncherVersion
-            $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion required by payload" $script:MinLauncherVersion
+            $script:LauncherVersion = $compiledLVer
+            $defaultMin = if ($recordedL) { [Math]::Min($recordedL.MinLauncherVersion, $compiledLVer) } else { 1 }
+            while ($true) {
+                $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion required by payload (1-$compiledLVer)" $defaultMin
+                if ($script:MinLauncherVersion -le $compiledLVer) { break }
+                Write-Host "MinLauncherVersion ($($script:MinLauncherVersion)) cannot exceed compiled $($cfgPreview.HeaderVersionMacro) ($compiledLVer). Bump code-core\LauncherHostApi.h first to raise launcher version."
+            }
         }
         "4" {
             $script:Mode = "Package"
             $script:Channel = "BetaTest"
             $script:Configuration = "Release"
             $script:BuildLauncher = $false
-            $script:IncludeLauncherUpdate = $false
             $script:BuildOfflineInstaller = $false
             $script:RequireSigned = $true
             $script:Publish = Read-YesNo "Publish to GitHub 'nightly' prerelease?" $false
@@ -225,7 +383,6 @@ function Invoke-InteractiveSetup {
             $cfgAns = (Read-Host "Configuration [Release/Debug] (default Release)").Trim()
             if ($cfgAns -match '^(?i)debug$') { $script:Configuration = "Debug" } else { $script:Configuration = "Release" }
             $script:BuildLauncher = $false
-            $script:IncludeLauncherUpdate = $false
             $script:BuildOfflineInstaller = $false
             $script:Publish = $false
             $script:RequireSigned = $false
@@ -241,18 +398,20 @@ function Invoke-InteractiveSetup {
             $script:Configuration = if ($cfgAns -match '^(?i)debug$') { "Debug" } else { "Release" }
 
             if ($script:Mode -eq "Package") {
-                $script:BuildLauncher = Read-YesNo "Rebuild Jantar.exe launcher?" $false
-                $script:IncludeLauncherUpdate = Read-YesNo "Advertise launcher update in manifest (-IncludeLauncherUpdate)?" $false
-                $script:BuildOfflineInstaller = Read-YesNo "Build Jantar_UserSetup_win10_win11_x64.exe (-BuildOfflineInstaller)?" $false
-                if ($script:IncludeLauncherUpdate) {
-                    $script:LauncherVersion = Read-IntDefault "LauncherVersion" $script:LauncherVersion
+                $script:BuildLauncher = Read-YesNo "Rebuild & publish $($cfgPreview.LauncherExeName) launcher (-BuildLauncher)?" $false
+                $script:BuildOfflineInstaller = Read-YesNo "Build $($cfgPreview.SetupOutExeName) (-BuildOfflineInstaller)?" $false
+                if ($script:BuildLauncher) {
+                    $defaultMin = if ($recordedL) { [Math]::Min($recordedL.MinLauncherVersion, $compiledLVer) } else { 1 }
+                    while ($true) {
+                        $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion (1-$compiledLVer)" $defaultMin
+                        if ($script:MinLauncherVersion -le $compiledLVer) { break }
+                        Write-Host "MinLauncherVersion ($($script:MinLauncherVersion)) cannot exceed compiled $($cfgPreview.HeaderVersionMacro) ($compiledLVer). Bump code-core\LauncherHostApi.h first."
+                    }
                 }
-                $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion" $script:MinLauncherVersion
                 $script:RequireSigned = Read-YesNo "Require valid signatures (-RequireSigned)?" $true
                 $script:Publish = Read-YesNo "Publish to GitHub Releases (-Publish)?" $false
             } else {
                 $script:BuildLauncher = $false
-                $script:IncludeLauncherUpdate = $false
                 $script:BuildOfflineInstaller = $false
                 $script:Publish = $false
                 $script:RequireSigned = $false
@@ -260,11 +419,9 @@ function Invoke-InteractiveSetup {
         }
     }
 
-    # Resolve env vars / auto-detected files first, then prompt securely only for missing items.
     Resolve-CredentialInputs
 
     if ($script:Mode -eq "Package") {
-        # Ed448 manifest signing (Stable & BetaTest).
         if (-not $script:ManifestKeyPath -or -not (Test-Path -LiteralPath $script:ManifestKeyPath -PathType Leaf)) {
             $keyPrompt = Read-Host "Ed448 manifest key path (.key) [leave empty to skip]"
             if ($keyPrompt -and $keyPrompt.Trim() -ne "") {
@@ -275,7 +432,6 @@ function Invoke-InteractiveSetup {
             $script:ManifestPassword = Read-SecretPlainText "Enter Ed448 manifest key password"
         }
 
-        # Authenticode signing (Stable only).
         if ($script:Channel -eq "Stable") {
             if (-not $script:CertThumbprint -and (-not $script:PfxPath -or -not (Test-Path -LiteralPath $script:PfxPath -PathType Leaf))) {
                 $authAns = (Read-Host "Authenticode source: [1] PFX file, [2] Cert thumbprint, [Enter] skip").Trim()
@@ -293,7 +449,6 @@ function Invoke-InteractiveSetup {
         }
     }
 
-    # Summary & confirmation (never prints passwords).
     $authDesc = if ($script:Channel -ne "Stable") {
         "N/A (BetaTest is Ed448-only)"
     } elseif ($script:CertThumbprint) {
@@ -311,26 +466,24 @@ function Invoke-InteractiveSetup {
 
     Write-Host ""
     Write-Host "--- Release Summary ---"
+    Write-Host "  App                   : $($script:App)"
     Write-Host "  Mode                  : $($script:Mode)"
     Write-Host "  Channel               : $($script:Channel)"
     Write-Host "  Configuration         : $($script:Configuration)"
     Write-Host "  BuildLauncher         : $($script:BuildLauncher)"
-    Write-Host "  IncludeLauncherUpdate : $($script:IncludeLauncherUpdate)"
     Write-Host "  BuildOfflineInstaller : $($script:BuildOfflineInstaller)"
-    Write-Host "  LauncherVersion       : $($script:LauncherVersion) (min: $($script:MinLauncherVersion))"
     Write-Host "  RequireSigned         : $($script:RequireSigned)"
     Write-Host "  Publish               : $($script:Publish)"
     Write-Host "  Authenticode          : $authDesc"
     Write-Host "  Ed448 Manifest Key    : $ed448Desc"
     Write-Host "-----------------------"
 
-    $equiv = "code-miscellaneous\GenerateRelease.ps1 -Mode $($script:Mode) -Channel $($script:Channel) -Configuration $($script:Configuration)"
-    if ($script:BuildLauncher)         { $equiv += " -BuildLauncher" }
-    if ($script:IncludeLauncherUpdate) { $equiv += " -IncludeLauncherUpdate -LauncherVersion $($script:LauncherVersion)" }
+    $equiv = "code-miscellaneous\GenerateRelease.ps1 -App $($script:App) -Mode $($script:Mode) -Channel $($script:Channel) -Configuration $($script:Configuration)"
+    if ($script:BuildLauncher)          { $equiv += " -BuildLauncher" }
     if ($script:MinLauncherVersion -gt 1) { $equiv += " -MinLauncherVersion $($script:MinLauncherVersion)" }
-    if ($script:BuildOfflineInstaller) { $equiv += " -BuildOfflineInstaller" }
-    if ($script:Publish)               { $equiv += " -Publish" }
-    if ($script:RequireSigned)         { $equiv += " -RequireSigned" }
+    if ($script:BuildOfflineInstaller)  { $equiv += " -BuildOfflineInstaller" }
+    if ($script:Publish)                { $equiv += " -Publish" }
+    if ($script:RequireSigned)          { $equiv += " -RequireSigned" }
     Write-Host "Equivalent CLI: $equiv"
     Write-Host ""
 
@@ -346,6 +499,25 @@ if ($PSBoundParameters.Count -eq 0) {
     Invoke-InteractiveSetup
 } else {
     Resolve-CredentialInputs
+}
+
+if ($IncludeLauncherUpdate) { $BuildLauncher = $true }
+
+$appCfg = Get-AppConfig $App
+$compiledLauncherVersion = Get-CompiledLauncherVersion $appCfg.HeaderVersionMacro
+if ($LauncherVersion -le 0) {
+    $LauncherVersion = $compiledLauncherVersion
+} elseif ($BuildLauncher -and $LauncherVersion -ne $compiledLauncherVersion) {
+    throw "Requested -LauncherVersion $LauncherVersion does not match $($appCfg.HeaderVersionMacro)=$compiledLauncherVersion in code-core\LauncherHostApi.h. Bump the header constant first so the binary and manifest agree."
+}
+
+$recordedLauncher = Get-RecordedLauncherMeta $App
+if ($MinLauncherVersion -le 0) {
+    $MinLauncherVersion = if ($recordedLauncher) { $recordedLauncher.MinLauncherVersion } else { 1 }
+}
+$effectiveMaxLauncherVersion = if ($BuildLauncher -or -not $recordedLauncher) { $LauncherVersion } else { $recordedLauncher.Version }
+if ($MinLauncherVersion -gt $effectiveMaxLauncherVersion) {
+    throw "MinLauncherVersion ($MinLauncherVersion) cannot exceed the active launcher version ($effectiveMaxLauncherVersion). Bump $($appCfg.HeaderVersionMacro) in code-core\LauncherHostApi.h and publish a new launcher with -BuildLauncher first."
 }
 
 $buildDir = Join-Path $repoRoot "build\$Configuration"
@@ -399,11 +571,10 @@ function Test-AuthenticodeCredentials {
         throw "Authenticode pre-flight failed: PFX path '$PfxPath' does not exist or is not a file."
     }
 
-    # Verify the PFX file is readable and the password unlocks its private key BEFORE building.
     try {
         $bytes = [System.IO.File]::ReadAllBytes($PfxPath)
     } catch {
-        throw "Authenticode pre-flight failed: cannot read PFX file '$PfxPath' ($($_.Exception.Message)). Check file permissions / antivirus."
+        throw "Authenticode pre-flight failed: cannot read PFX file '$PfxPath' ($($_.Exception.Message))."
     }
 
     $certObj = $null
@@ -414,7 +585,7 @@ function Test-AuthenticodeCredentials {
             [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
         )
     } catch [System.Security.Cryptography.CryptographicException] {
-        throw "Authenticode pre-flight failed: could not open PFX '$PfxPath' ($($_.Exception.Message)). Verify the PFX password and file integrity."
+        throw "Authenticode pre-flight failed: could not open PFX '$PfxPath' ($($_.Exception.Message)). Verify the PFX password."
     }
     try {
         if (-not $certObj.HasPrivateKey) {
@@ -443,26 +614,19 @@ function Test-Ed448Credentials([string]$msbuild) {
         Invoke-Ed448Sign $msbuild $probeIn $probeSig
         Write-Host "Pre-flight OK: Ed448 manifest key and password verified."
     } catch {
-        throw "Ed448 pre-flight failed: could not sign test payload with '$ManifestKeyPath' ($($_.Exception.Message)). Check the key file and password."
+        throw "Ed448 pre-flight failed: could not sign test payload with '$ManifestKeyPath' ($($_.Exception.Message))."
     } finally {
         Remove-Item -Recurse -Force $probeDir -ErrorAction SilentlyContinue
     }
 }
 
 function Invoke-AuthenticodeSign([string]$signtool, [string]$file) {
-    $authArgs = @()
-    if ($CertThumbprint) {
-        $authArgs = @("/sha1", $CertThumbprint)
-    } else {
-        $authArgs = @("/f", $PfxPath, "/p", $PfxPassword)
-    }
+    $authArgs = if ($CertThumbprint) { @("/sha1", $CertThumbprint) } else { @("/f", $PfxPath, "/p", $PfxPassword) }
     & $signtool sign @authArgs /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $file
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Timestamped signing failed for $file, retrying without timestamp."
         & $signtool sign @authArgs /fd SHA256 $file
-        if ($LASTEXITCODE -ne 0) {
-            throw "signtool failed for $file (hint: 0x80070005 / Store IsDiskFile() means access denied reading the PFX or writing the target binary — check permissions, lock, or antivirus)."
-        }
+        if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file" }
     }
     Write-Host "Authenticode-signed $file"
 }
@@ -486,9 +650,9 @@ function Get-VersionInfo {
             UtcNow          = $utcNow
             Sequence        = $utcNow.ToString("yyyyMMdd-HHmmss") + "-" + $hash
             FolderTag       = $folderTag
-            PayloadZipName  = "Jantar_payload_${folderTag}_win_x64.zip"
-            SetupExeName    = "Jantar_UserSetup_win10_win11_x64.exe"
-            LauncherExeName = "Jantar_launcher_v${LauncherVersion}_win_x64.exe"
+            PayloadZipName  = "$($appCfg.PayloadPrefix)${folderTag}_win_x64.zip"
+            SetupExeName    = $appCfg.SetupOutExeName
+            LauncherExeName = "$($appCfg.LauncherPrefix)${LauncherVersion}_win_x64.exe"
         }
     }
     finally { Pop-Location }
@@ -497,21 +661,25 @@ function Get-VersionInfo {
 function Copy-PayloadTree([string]$stageDir) {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    $coreDll = Join-Path $buildDir "JantarCore.dll"
-    $workerExe = Join-Path $buildDir "JantarExtension.exe"
-    if (-not (Test-Path $coreDll))   { throw "Missing $coreDll (build Jantar.vcxproj first)." }
-    if (-not (Test-Path $workerExe)) { throw "Missing $workerExe (build JantarExtension.vcxproj first)." }
+    $coreDll = Join-Path $buildDir $appCfg.CoreDllName
+    if (-not (Test-Path $coreDll)) { throw "Missing $coreDll (build $($appCfg.CoreProject) first)." }
+    Copy-Item $coreDll (Join-Path $stageDir $appCfg.CoreDllName) -Force
 
-    Copy-Item $coreDll   (Join-Path $stageDir "JantarCore.dll") -Force
-    Copy-Item $workerExe (Join-Path $stageDir "JantarExtension.exe") -Force
+    if ($appCfg.WorkerExeName) {
+        $workerExe = Join-Path $buildDir $appCfg.WorkerExeName
+        if (-not (Test-Path $workerExe)) { throw "Missing $workerExe (build $($appCfg.WorkerProject) first)." }
+        Copy-Item $workerExe (Join-Path $stageDir $appCfg.WorkerExeName) -Force
+    }
 
-    foreach ($extName in @("Interoperability-STD", "Interoperability-DXF")) {
-        $srcExt = Join-Path $buildDir "extensions\$extName"
-        if (-not (Test-Path $srcExt)) { throw "Missing deployed extension folder $srcExt." }
-        $dstExt = Join-Path $stageDir "extensions\$extName"
-        New-Item -ItemType Directory -Force -Path $dstExt | Out-Null
-        Get-ChildItem -Path $srcExt -File -Filter "*.py" | ForEach-Object {
-            Copy-Item $_.FullName (Join-Path $dstExt $_.Name) -Force
+    if ($appCfg.HasExtensions) {
+        foreach ($extName in @("Interoperability-STD", "Interoperability-DXF")) {
+            $srcExt = Join-Path $buildDir "extensions\$extName"
+            if (-not (Test-Path $srcExt)) { throw "Missing deployed extension folder $srcExt." }
+            $dstExt = Join-Path $stageDir "extensions\$extName"
+            New-Item -ItemType Directory -Force -Path $dstExt | Out-Null
+            Get-ChildItem -Path $srcExt -File -Filter "*.py" | ForEach-Object {
+                Copy-Item $_.FullName (Join-Path $dstExt $_.Name) -Force
+            }
         }
     }
 
@@ -543,12 +711,12 @@ function Write-ManifestV2Json(
     $authRequired = if ($Channel -eq "Stable") { "true" } else { "false" }
 
     $launcherBlock = ""
-    if ($launcherMeta) {
+    if ($launcherMeta -and $launcherMeta.Sha256 -and $launcherMeta.Size -gt 0) {
         $launcherBlock = @"
   "launcher": {
     "version": $($launcherMeta.Version),
     "fileName": "$($launcherMeta.FileName)",
-    "url": "$downloadBase/$($launcherMeta.FileName)",
+    "url": "$($launcherMeta.Url)",
     "size": $($launcherMeta.Size),
     "sha256": "$($launcherMeta.Sha256)"
   },
@@ -566,7 +734,7 @@ function Write-ManifestV2Json(
   "signingKeyId": "ManifestSigner-02",
   "releases": [
     {
-      "name": "Jantar",
+      "name": "$($appCfg.Name)",
       "channel": "$Channel",
       "platform": "windows",
       "osMinVersion": "10.0",
@@ -590,7 +758,6 @@ ${launcherBlock}  "blockedVersions": [],
   "minimumAllowedVersion": 1
 }
 "@
-    # Normalize to LF + UTF-8 without BOM so Ed448 signatures are deterministic.
     $manifestLf = $manifest.Replace("`r`n", "`n")
     if (-not $manifestLf.EndsWith("`n")) { $manifestLf += "`n" }
     [System.IO.File]::WriteAllText($outPath, $manifestLf, (New-Object System.Text.UTF8Encoding $false))
@@ -616,52 +783,98 @@ function Invoke-Ed448Sign([string]$msbuild, [string]$manifestPath, [string]$sigP
     Write-Host "Wrote $sigPath (114 bytes)"
 }
 
+# Ensures $destLauncherExe contains the exact frozen signed launcher recorded in launcher-release.json.
+# Reuses a local copy if its SHA-256 already matches; otherwise downloads it from the release page
+# and verifies size + SHA-256 strictly before embedding into the offline installer.
+function Resolve-PublishedLauncherForOfflineInstaller([object]$meta, [string]$destLauncherExe) {
+    if (-not $meta) {
+        throw "No published launcher is recorded for $App in code-miscellaneous\launcher-release.json. Run once with -BuildLauncher to build, sign, and publish $($appCfg.LauncherExeName) v$LauncherVersion first."
+    }
+
+    if ((Test-Path -LiteralPath $destLauncherExe -PathType Leaf) -and
+        (Get-Item $destLauncherExe).Length -eq $meta.Size -and
+        (Get-FileHash $destLauncherExe -Algorithm SHA256).Hash.ToLower() -eq $meta.Sha256) {
+        Write-Host "Reusing verified frozen launcher already at $destLauncherExe (v$($meta.Version))"
+        return
+    }
+
+    $cachedAsset = Join-Path $buildDir $meta.FileName
+    if ((Test-Path -LiteralPath $cachedAsset -PathType Leaf) -and
+        (Get-Item $cachedAsset).Length -eq $meta.Size -and
+        (Get-FileHash $cachedAsset -Algorithm SHA256).Hash.ToLower() -eq $meta.Sha256) {
+        Copy-Item $cachedAsset $destLauncherExe -Force
+        Write-Host "Reusing verified frozen launcher from $cachedAsset (v$($meta.Version))"
+        return
+    }
+
+    Write-Host "Downloading frozen published launcher $($meta.FileName) (v$($meta.Version)) from $($meta.Url)..."
+    $tmpDownload = Join-Path $buildDir ($meta.FileName + ".download")
+    if (Test-Path $tmpDownload) { Remove-Item -Force $tmpDownload }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $meta.Url -OutFile $tmpDownload -UseBasicParsing
+    } catch {
+        throw "Failed downloading published launcher from $($meta.Url): $($_.Exception.Message). If this is the initial launcher release, pass -BuildLauncher."
+    }
+
+    $actualSize = (Get-Item $tmpDownload).Length
+    $actualSha256 = (Get-FileHash $tmpDownload -Algorithm SHA256).Hash.ToLower()
+    if ($actualSize -ne $meta.Size -or $actualSha256 -ne $meta.Sha256) {
+        Remove-Item -Force $tmpDownload -ErrorAction SilentlyContinue
+        throw "Downloaded $($meta.FileName) failed integrity check against launcher-release.json (expected size=$($meta.Size) sha256=$($meta.Sha256), got size=$actualSize sha256=$actualSha256)."
+    }
+
+    Move-Item -Force $tmpDownload $cachedAsset
+    Copy-Item $cachedAsset $destLauncherExe -Force
+    Write-Host "Verified downloaded frozen launcher v$($meta.Version) -> $destLauncherExe"
+}
+
 try {
     $info = Get-VersionInfo
     if ($info.Version -le 0) { $info.Version = 1 }
 
     # ------------------------------------------------------------------ Mode OfflinePayload
-    # Used by JantarSetup.vcxproj when building the installer directly from Visual Studio.
+    # Used by JantarSetup.vcxproj / MantarSetup.vcxproj when building directly from Visual Studio.
     if ($Mode -eq "OfflinePayload") {
         New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
-        $stageDir = Join-Path $buildDir "_offline_payload_stage"
+        $stageDir = Join-Path $buildDir "_offline_payload_stage_$($appCfg.Name)"
         if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
         $tempDirs += $stageDir
 
         Copy-PayloadTree $stageDir
-        $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "JantarCore.dll") -Algorithm SHA256).Hash.ToLower()
-        $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "JantarExtension.exe") -Algorithm SHA256).Hash.ToLower()
+        $coreDllSha256 = (Get-FileHash (Join-Path $stageDir $appCfg.CoreDllName) -Algorithm SHA256).Hash.ToLower()
+        $workerExeSha256 = if ($appCfg.WorkerExeName) {
+            (Get-FileHash (Join-Path $stageDir $appCfg.WorkerExeName) -Algorithm SHA256).Hash.ToLower()
+        } else { "" }
 
-        # Build an initial zip without manifest to compute payload hash/size, then embed manifest (+ .sig if available).
-        $tempZip = Join-Path $buildDir "_offline_payload_nosig.zip"
+        $tempZip = Join-Path $buildDir "_offline_payload_nosig_$($appCfg.Name).zip"
         New-ZipFromDirectory $stageDir $tempZip
         $zipSize = (Get-Item $tempZip).Length
         $zipSha256 = (Get-FileHash $tempZip -Algorithm SHA256).Hash.ToLower()
         Remove-Item -Force $tempZip -ErrorAction SilentlyContinue
 
-        $manifestPath = Join-Path $stageDir "Jantar_release_details.json"
-        Write-ManifestV2Json $info $zipSize $zipSha256 $coreDllSha256 $workerExeSha256 $manifestPath
+        $manifestPath = Join-Path $stageDir $appCfg.ManifestName
+        Write-ManifestV2Json $info $zipSize $zipSha256 $coreDllSha256 $workerExeSha256 $manifestPath $recordedLauncher
 
-        $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path $ManifestKeyPath))
+        $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path -LiteralPath $ManifestKeyPath -PathType Leaf))
         if ($canSignManifest) {
             $msbuild = Find-MSBuild
             Invoke-Ed448Sign $msbuild $manifestPath "$manifestPath.sig"
         }
 
-        $offlineZipPath = Join-Path $buildDir "OfflinePayload.zip"
+        $offlineZipPath = Join-Path $buildDir $appCfg.OfflineZipName
         New-ZipFromDirectory $stageDir $offlineZipPath
-        Write-Host "Wrote $offlineZipPath (folderTag $($info.FolderTag))"
+        Write-Host "Wrote $offlineZipPath (app=$($appCfg.Name), folderTag=$($info.FolderTag))"
         exit 0
     }
 
     # ------------------------------------------------------------------ Mode Package
     $msbuild = Find-MSBuild
 
-    # BetaTest channel is intentionally Ed448-only (no CA Authenticode signing).
     $wantAuthenticode = ($Channel -eq "Stable")
     $signtool = $null
     if ($wantAuthenticode) {
-        $hasCreds = [bool]($CertThumbprint -or ($PfxPassword -and $PfxPath -and (Test-Path $PfxPath)))
+        $hasCreds = [bool]($CertThumbprint -or ($PfxPassword -and $PfxPath -and (Test-Path -LiteralPath $PfxPath -PathType Leaf)))
         if ($hasCreds) {
             $signtool = Find-SignTool
             if (-not $signtool) {
@@ -681,65 +894,73 @@ try {
         throw "No Ed448 manifest key/password (MANIFEST_SIGN_KEY_B64 + MANIFEST_SIGN_PASSWORD); required by -RequireSigned."
     }
 
-    # Pre-flight credential verification BEFORE running slow builds (fails fast in seconds).
-    if ($signtool) {
-        Test-AuthenticodeCredentials
-    }
-    if ($canSignManifest) {
-        Test-Ed448Credentials $msbuild
-    }
+    if ($signtool)        { Test-AuthenticodeCredentials }
+    if ($canSignManifest) { Test-Ed448Credentials $msbuild }
 
-    # 1. Build JantarCore.dll (and deploy extensions via post-build event).
+    # 1. Build core DLL (JantarCore.dll or MantarCore.dll).
     $coreBuildArgs = @(
-        (Join-Path $repoRoot "code-core\Jantar.vcxproj"),
+        (Join-Path $repoRoot $appCfg.CoreProject),
         "/p:Configuration=$Configuration", "/p:Platform=x64", "/m"
     )
     if (Test-Path (Join-Path $buildDir "External\VishwakarmaExternal.lib")) {
         $coreBuildArgs += "/p:BuildProjectReferences=false"
     }
     & $msbuild @coreBuildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Jantar.vcxproj (JantarCore.dll) build failed." }
+    if ($LASTEXITCODE -ne 0) { throw "$($appCfg.CoreProject) build failed." }
 
-    $coreDll = Join-Path $buildDir "JantarCore.dll"
+    $coreDll = Join-Path $buildDir $appCfg.CoreDllName
     if ($signtool) { Invoke-AuthenticodeSign $signtool $coreDll }
 
-    # 2. Build JantarExtension.exe (embedded-CPython worker).
-    & $msbuild (Join-Path $repoRoot "code-core\JantarExtension.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
-    if ($LASTEXITCODE -ne 0) { throw "JantarExtension.vcxproj build failed." }
-
-    $workerExe = Join-Path $buildDir "JantarExtension.exe"
-    if ($signtool) { Invoke-AuthenticodeSign $signtool $workerExe }
-
-    # 3. Optionally build & sign frozen launcher Jantar.exe (rarely updated; also needed
-    #    for the quarterly offline installer if not already present in build\<Config>\).
-    $launcherExe = Join-Path $buildDir "Jantar.exe"
-    $launcherMeta = $null
-    $launcherAssetPath = $null
-    if ($BuildLauncher -or $IncludeLauncherUpdate -or ($BuildOfflineInstaller -and -not (Test-Path $launcherExe))) {
-        & $msbuild (Join-Path $repoRoot "code-core\JantarLauncher.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
-        if ($LASTEXITCODE -ne 0) { throw "JantarLauncher.vcxproj build failed." }
-        if ($signtool) { Invoke-AuthenticodeSign $signtool $launcherExe }
+    # 2. Build extension worker if this app has one (JantarExtension.exe).
+    if ($appCfg.WorkerProject) {
+        & $msbuild (Join-Path $repoRoot $appCfg.WorkerProject) "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
+        if ($LASTEXITCODE -ne 0) { throw "$($appCfg.WorkerProject) build failed." }
+        $workerExe = Join-Path $buildDir $appCfg.WorkerExeName
+        if ($signtool) { Invoke-AuthenticodeSign $signtool $workerExe }
     }
-    if ($IncludeLauncherUpdate) {
-        if (-not (Test-Path $launcherExe)) { throw "Missing $launcherExe for -IncludeLauncherUpdate." }
+
+    # 3. Launcher handling:
+    #    - If -BuildLauncher: rebuild, CA-sign, stage <App>_launcher_v<N>_win_x64.exe, and update launcher-release.json.
+    #    - Otherwise: do NOT rebuild launcher! Always advertise recorded launcher-release.json metadata
+    #      in the manifest, and if -BuildOfflineInstaller is set, download & verify that exact frozen
+    #      launcher from the `stable` release page to embed into Setup.
+    $launcherExe = Join-Path $buildDir $appCfg.LauncherExeName
+    $launcherMeta = $recordedLauncher
+    $launcherAssetPath = $null
+
+    if ($BuildLauncher) {
+        & $msbuild (Join-Path $repoRoot $appCfg.LauncherProject) "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
+        if ($LASTEXITCODE -ne 0) { throw "$($appCfg.LauncherProject) build failed." }
+        if ($signtool) { Invoke-AuthenticodeSign $signtool $launcherExe }
+
         $launcherAssetPath = Join-Path $buildDir $info.LauncherExeName
         Copy-Item $launcherExe $launcherAssetPath -Force
         $launcherMeta = [pscustomobject]@{
-            Version  = $LauncherVersion
-            FileName = $info.LauncherExeName
-            Size     = (Get-Item $launcherAssetPath).Length
-            Sha256   = (Get-FileHash $launcherAssetPath -Algorithm SHA256).Hash.ToLower()
+            Version            = $LauncherVersion
+            MinLauncherVersion = $MinLauncherVersion
+            FileName           = $info.LauncherExeName
+            Url                = "$stableDownloadBase/$($info.LauncherExeName)"
+            Size               = (Get-Item $launcherAssetPath).Length
+            Sha256             = (Get-FileHash $launcherAssetPath -Algorithm SHA256).Hash.ToLower()
         }
+        if ($Channel -eq "Stable" -and $Configuration -eq "Release") {
+            Save-RecordedLauncherMeta $App $launcherMeta
+            Write-Host "NOTE: Commit code-miscellaneous\launcher-release.json so future Stable and BetaTest manifests keep advertising $($appCfg.Name) launcher v$LauncherVersion."
+        }
+    } elseif ($BuildOfflineInstaller) {
+        Resolve-PublishedLauncherForOfflineInstaller $recordedLauncher $launcherExe
     }
 
-    # 4. Stage version folder contents and create the online payload zip (versioned filename).
-    $stageDir = Join-Path $buildDir "_payload_stage_$($info.FolderTag)"
+    # 4. Stage version folder contents and create the online payload zip.
+    $stageDir = Join-Path $buildDir "_payload_stage_$($appCfg.Name)_$($info.FolderTag)"
     if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
     $tempDirs += $stageDir
     Copy-PayloadTree $stageDir
 
-    $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "JantarCore.dll") -Algorithm SHA256).Hash.ToLower()
-    $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "JantarExtension.exe") -Algorithm SHA256).Hash.ToLower()
+    $coreDllSha256 = (Get-FileHash (Join-Path $stageDir $appCfg.CoreDllName) -Algorithm SHA256).Hash.ToLower()
+    $workerExeSha256 = if ($appCfg.WorkerExeName) {
+        (Get-FileHash (Join-Path $stageDir $appCfg.WorkerExeName) -Algorithm SHA256).Hash.ToLower()
+    } else { "" }
 
     $payloadZipPath = Join-Path $buildDir $info.PayloadZipName
     New-ZipFromDirectory $stageDir $payloadZipPath
@@ -747,8 +968,8 @@ try {
     $zipSha256 = (Get-FileHash $payloadZipPath -Algorithm SHA256).Hash.ToLower()
     Write-Host "Wrote $payloadZipPath ($zipSize bytes)"
 
-    # 5. Write v2 manifest JSON + Ed448 114-byte .sig (ManifestSignTool.exe).
-    $manifestPath = Join-Path $buildDir "Jantar_release_details.json"
+    # 5. Write v2 manifest JSON (with persistent launcher block from launcher-release.json) + Ed448 .sig.
+    $manifestPath = Join-Path $buildDir $appCfg.ManifestName
     $sigPath = "$manifestPath.sig"
     Write-ManifestV2Json $info $zipSize $zipSha256 $coreDllSha256 $workerExeSha256 $manifestPath $launcherMeta
 
@@ -758,49 +979,57 @@ try {
         Write-Warning "No Ed448 manifest key/password; .sig skipped."
     }
 
-    # 6. Optionally build quarterly full-fat offline installer embedding frozen Jantar.exe
-    #    + OfflinePayload.zip (payload files + signed manifest + .sig).
+    # 6. Optionally build quarterly full-fat offline installer embedding the frozen launcher
+    #    + signed offline payload zip.
     $setupExePath = $null
     if ($BuildOfflineInstaller) {
         if (-not (Test-Path $launcherExe)) { throw "Missing $launcherExe for -BuildOfflineInstaller." }
-        Copy-Item $manifestPath (Join-Path $stageDir "Jantar_release_details.json") -Force
+        Copy-Item $manifestPath (Join-Path $stageDir $appCfg.ManifestName) -Force
         if (Test-Path $sigPath) {
-            Copy-Item $sigPath (Join-Path $stageDir "Jantar_release_details.json.sig") -Force
+            Copy-Item $sigPath (Join-Path $stageDir "$($appCfg.ManifestName).sig") -Force
         }
-        $offlineZipPath = Join-Path $buildDir "OfflinePayload.zip"
+        $offlineZipPath = Join-Path $buildDir $appCfg.OfflineZipName
         New-ZipFromDirectory $stageDir $offlineZipPath
         Write-Host "Wrote $offlineZipPath"
 
-        & $msbuild (Join-Path $repoRoot "code-core\JantarSetup.vcxproj") `
+        & $msbuild (Join-Path $repoRoot $appCfg.SetupProject) `
             "/p:Configuration=$Configuration" "/p:Platform=x64" `
             "/p:BuildProjectReferences=false" "/p:SkipOfflinePayloadGen=true" "/m"
-        if ($LASTEXITCODE -ne 0) { throw "JantarSetup.vcxproj build failed." }
+        if ($LASTEXITCODE -ne 0) { throw "$($appCfg.SetupProject) build failed." }
 
         $setupExePath = Join-Path $buildDir $info.SetupExeName
-        Copy-Item (Join-Path $buildDir "JantarSetup.exe") $setupExePath -Force
+        Copy-Item (Join-Path $buildDir $appCfg.SetupBuildExeName) $setupExePath -Force
         if ($signtool) { Invoke-AuthenticodeSign $signtool $setupExePath }
         Write-Host "Wrote $setupExePath"
     }
 
     # 7. Optionally publish to GitHub Releases (`stable` or `nightly`) in safe upload order:
-    #    binaries/zips first -> .sig -> manifest .json last, then prune old payload zips > 3.
+    #    binaries/zips first -> .sig -> manifest .json last, then prune old payload zips > 3 for THIS app only.
     if ($Publish) {
         if (-not (Test-Path $sigPath)) { throw "Refusing to publish without 114-byte Ed448 .sig." }
 
-        $assets = @($payloadZipPath)
-        if ($launcherAssetPath -and (Test-Path $launcherAssetPath)) { $assets += $launcherAssetPath }
-        if ($setupExePath -and (Test-Path $setupExePath))           { $assets += $setupExePath }
-        $assets += @($sigPath, $manifestPath)
-
-        $releaseTitle = if ($Channel -eq "BetaTest") { "Nightly BetaTest" } else { "Stable Release" }
-        $releaseNotes = if ($Channel -eq "BetaTest") {
-            "Latest BetaTest build ($($info.FolderTag), v$($info.Version))."
-        } else {
-            "Latest Stable release ($($info.FolderTag), v$($info.Version))."
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        gh auth status *> $null
+        $ghAuthed = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $savedEap
+        if (-not $ghAuthed) {
+            throw "GitHub CLI (gh) is not authenticated. Run 'gh auth login' to publish (signed artifacts remain in $buildDir)."
         }
 
-        # "release not found" is written to stderr, which Windows PowerShell 5.1 turns into a
-        # terminating NativeCommandError under $ErrorActionPreference = "Stop" even with *> $null.
+        # Upload in two strict phases because `gh release upload` uploads multiple files in parallel:
+        #   Phase 1: heavy binaries/zips first (wait until 100% live on GitHub).
+        #   Phase 2: tiny .sig + manifest .json AFTER binaries are live (so clients never see a
+        #            manifest pointing at a not-yet-uploaded .zip / .exe).
+        #   Phase 3: prune older payload zips (> 3) LAST.
+        $binaryAssets = @($payloadZipPath)
+        if ($launcherAssetPath -and (Test-Path $launcherAssetPath)) { $binaryAssets += $launcherAssetPath }
+        if ($setupExePath -and (Test-Path $setupExePath))           { $binaryAssets += $setupExePath }
+        $manifestAssets = @($sigPath, $manifestPath)
+
+        $releaseTitle = if ($Channel -eq "BetaTest") { "Nightly BetaTest" } else { "Stable Release" }
+        $releaseNotes = "Latest $Channel builds for Jantar and Mantar by Mission Vishwakarma (last updated: $($appCfg.Name) $($info.FolderTag), v$($info.Version))."
+
         $savedEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         gh release view $releaseTag *> $null
@@ -810,25 +1039,29 @@ try {
         if ($releaseExists) {
             git push origin "HEAD:refs/tags/$releaseTag" --force
             if ($LASTEXITCODE -ne 0) { throw "Failed updating git tag $releaseTag." }
-            gh release upload $releaseTag @assets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Failed uploading assets to $releaseTag." }
+            gh release upload $releaseTag @binaryAssets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed uploading binary/payload assets to $releaseTag." }
+            gh release upload $releaseTag @manifestAssets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
             $editArgs = @("release", "edit", $releaseTag, "--title", $releaseTitle, "--notes", $releaseNotes)
             if ($Channel -eq "BetaTest") { $editArgs += "--prerelease" }
             gh @editArgs
             if ($LASTEXITCODE -ne 0) { throw "Failed updating release metadata for $releaseTag." }
         } else {
-            $createArgs = @("release", "create", $releaseTag) + $assets + @(
+            $createArgs = @("release", "create", $releaseTag) + $binaryAssets + @(
                 "--title", $releaseTitle, "--notes", $releaseNotes
             )
             if ($Channel -eq "BetaTest") { $createArgs += "--prerelease" }
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { throw "Failed creating GitHub Release $releaseTag." }
+            gh release upload $releaseTag @manifestAssets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
         }
 
-        # Prune older versioned payload zips on the release, keeping the latest 3 so in-flight
-        # downloads never hit a 404.
+        # Prune older versioned payload zips for THIS app only (never touches the other app or launchers).
+        $zipPattern = "$($appCfg.PayloadPrefix)*.zip"
         $existingAssets = (gh release view $releaseTag --json assets | ConvertFrom-Json).assets |
-            Where-Object { $_.name -like "Jantar_payload_*.zip" } |
+            Where-Object { $_.name -like $zipPattern } |
             Sort-Object createdAt -Descending
         $toDelete = $existingAssets | Select-Object -Skip 3
         foreach ($old in $toDelete) {
@@ -837,7 +1070,7 @@ try {
         }
     }
 
-    Write-Host "Release packaging complete: channel=$Channel, folderTag=$($info.FolderTag), version=$($info.Version)"
+    Write-Host "Release packaging complete: app=$($appCfg.Name), channel=$Channel, folderTag=$($info.FolderTag), version=$($info.Version)"
 }
 finally {
     foreach ($d in $tempDirs) {
