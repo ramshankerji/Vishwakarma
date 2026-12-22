@@ -13,7 +13,7 @@
 //    ephemeral communications / forward secrecy with peers and server. The session public
 //    key is signed by the installation key so peers can verify the chain.
 // All primitives are wolfSSL/wolfCrypt, statically linked. This file is compiled into
-// both Vishwakarma.exe and VishwakarmaSetup.exe (installer only uses EnsureInstallationKey).
+// both Jantar.exe and JantarSetup.exe (installer only uses EnsureInstallationKey).
 namespace AccountManager {
 
 // Creates the installation key pair if InstallationKey.pem does not exist yet.

@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Version resource of VishwakarmaExtension.exe (the embedded-CPython extension worker).
+// Version resource of JantarExtension.exe (the embedded-CPython extension worker).
 // Macros come from VersionGenerated.h (GenerateVersionHeader.ps1, pre-build event).
 #include <windows.h>
 #include "VersionGenerated.h"
 
 // Icon with lowest ID value placed first to ensure application icon
-// remains consistent on all systems. Same icon as Vishwakarma.exe.
+// remains consistent on all systems. Same icon as Jantar.exe.
 1 ICON "..\\code-core\\logo.ico"
 
 VS_VERSION_INFO VERSIONINFO
@@ -23,12 +23,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Developer: Ram Shanker"
-            VALUE "FileDescription", "Vishwakarma Extension Worker (Embedded Python)"
+            VALUE "FileDescription", "Jantar Extension Worker (Embedded Python)"
             VALUE "FileVersion", VW_FILEVERSION_STR
-            VALUE "InternalName", "VishwakarmaExtension.exe"
+            VALUE "InternalName", "JantarExtension.exe"
             VALUE "LegalCopyright", "Copyright (C) 2024-2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
-            VALUE "OriginalFilename", "VishwakarmaExtension.exe"
-            VALUE "ProductName", "Vishwakarma"
+            VALUE "OriginalFilename", "JantarExtension.exe"
+            VALUE "ProductName", "Jantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR
             VALUE "Comments", VW_COMMENTS_STR
         END

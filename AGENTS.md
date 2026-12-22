@@ -6,7 +6,7 @@ All codes in code-core are our own source file. All codes in code-external are e
 VishwakarmaExternal project is Static Library Building for all our external dependencies. It needs to be compiled ONLY when external dependencies change. Not when only our project files changes.  
 Our website / documentation in .\website is hugo based, written like a book. Deployed at https://mv.ramshanker.in  
 Architecture notes and domain memory are in `.agents/memory/` (see `.agents/memory/MEMORY.md`).  
-Workflow skills (e.g. ribbon command pipeline, .yyy test harness) are in `.agents/skills/`.  
+Workflow skills (e.g. ribbon command pipeline, .bha test harness) are in `.agents/skills/`.  
 
 # CLAUDE.md
 

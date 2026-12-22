@@ -13,8 +13,8 @@ class DataStorage {
 public:
     static DataStorage& Instance();
 
-    bool SaveTabToYyy(DATASETTAB& tab, const std::wstring& filePath, std::string* errorMessage = nullptr);
-    bool LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath, std::string* errorMessage = nullptr);
+    bool SaveTabToBha(DATASETTAB& tab, const std::wstring& filePath, std::string* errorMessage = nullptr);
+    bool LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath, std::string* errorMessage = nullptr);
 
 private:
     DataStorage() = default;

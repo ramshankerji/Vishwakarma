@@ -213,12 +213,12 @@ rounds of 1,000 modifies put 9,000 holes in a 32,768-record page, and the next b
 holes back to zero, in 10.5 ms. Moving *every* line at once instead leaves full pages holding
 nothing alive, and those are handed back outright: `pages=+0/-3 packed=3/0`.
 
-Loading a `.yyy` was further improved in Step 3(B): `DataStorage::LoadYyyIntoTab` pre-commits
+Loading a `.bha` was further improved in Step 3(B): `DataStorage::LoadBhaIntoTab` pre-commits
 `ArenaPageType::World2D` pages up front, allocates each 2D object directly into the arena in
 monotonic `memoryID` order (appending straight to `storageObjects2D` with **0 ms copy-thread
 blocking**), resolves parent links in place, and hands the whole batch to the GPU copy queue once.
 Measured end-to-end on a 102,001-object file (100k lines + 1k polylines + 1k texts, Debug x64):
-**11.09 s** including app launch, DX12 initialisation, full arena load, GPU upload, and full `.yyy`
+**11.09 s** including app launch, DX12 initialisation, full arena load, GPU upload, and full `.bha`
 re-save.
 
 ### One known behaviour change
@@ -490,7 +490,7 @@ Three architectural properties make this fast and safe:
 
 1. **Direct per-object allocation + bulk `PrecommitPages`.** `राम` maintains a lock-free
    `activeChunks[MV_MAX_TABS][kArenaPageTypeCount]` fast-path table (no `unordered_map` on the hot
-   path). Bulk producers (`Cad2DGenerateBulkLines`, `.yyy` load, DXF import) call
+   path). Bulk producers (`Cad2DGenerateBulkLines`, `.bha` load, DXF import) call
    `cpu.PrecommitPages(tabNo, ArenaPageType::World2D, expectedBytes)` upfront so 1,000,000 objects
    bump-allocate in ~70 ms without page-allocation stalls or template pool wrappers.
 2. **Option A self-describing `DynamicBlob` headers (16 B).** Every `DynamicBlob` allocation is
@@ -600,9 +600,9 @@ delete/select, GPU-to-GPU compaction.
 ### Risks — retired / remaining
 
 - **Page2D surface area** — *RETIRED.* Both identity (3A) and residency/decoupling (3B) landed with
-  `validations/yyy_roundtrip` passing 5/5 throughout and 0 compiler warnings.
-- **Silent save/load corruption** — *RETIRED.* Verified by `validations/yyy_roundtrip` (5/5) plus a
-  102,001-object `.yyy` live round-trip benchmark.
+  `validations/bha_roundtrip` passing 5/5 throughout and 0 compiler warnings.
+- **Silent save/load corruption** — *RETIRED.* Verified by `validations/bha_roundtrip` (5/5) plus a
+  102,001-object `.bha` live round-trip benchmark.
 - **Bulk arena allocation throughput** — *RETIRED.* `PrecommitPages` + lock-free `activeChunks`
   allocates 1,000,000 2D lines in 70.3 ms (70.3 ns/obj) and reclaims them in 11.75 ms.
 - **Arena defragmentation at scale** — *OPEN (future work).* `DefragmentRAMChunks` is not yet

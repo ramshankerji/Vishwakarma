@@ -60,12 +60,12 @@ constexpr uint16_t kGeometry2DArcSchemaVersion = 2;     // v2: added rotation_ra
 constexpr uint16_t kAsset2DDefinitionSchemaVersion = 1;
 constexpr uint16_t kAsset2DInsertSchemaVersion = 2; // v2: added scale_x/scale_y/rotation_degrees.
 /* Persisted object id bounds. mv.ramshanker.in/software/id section 4.1 owns the band scheme;
-these two are the only parts of it the .yyy writer needs.
+these two are the only parts of it the .bha writer needs.
 
 kMaxLocalObjectId was (1ULL << 40) - 1 and the writer counted up from 1, which put every id ever
 written below MINIMUM_VALID_ID and left the truncation guard disarmed for user data. The ceiling is
 now the top of the usable space (top 16 bits reserved zero), and assignment starts in the LOCAL
-band, because a desktop client writing a .yyy has no authority to assign permanent ids - the server
+band, because a desktop client writing a .bha has no authority to assign permanent ids - the server
 re-assigns these on first sync. Mirrors LOCAL_ID_START / ID_UPPER_BOUND in ID.h, which this header
 deliberately does not include: it stays dependency-free apart from <cstdint>. */
 constexpr uint64_t kMinimumValidObjectId = 1ULL << 32;      // MINIMUM_VALID_ID - the truncation floor

@@ -6,21 +6,21 @@ weight: 100114
 
 VishwakarmaServer.exe is the 5th project of the solution, next to Vishwakarma (desktop client), VishwakarmaExternal (static library of external dependencies), VishwakarmaSetup (installer) and VishwakarmaExtension (CPython worker).
 
-It is the server-hosting counterpart of `.zzz` files. Per the storage design document (see *Storage of Data*), a `.zzz` file is administrative / project truth and **is opened only by the server**. The desktop client never opens a `.zzz` directly. VishwakarmaServer opens exactly one root `.zzz` project (which may mount child `.zzz` projects and many `.yyy` files) and becomes the single persistent authority for everything under it.
+It is the server-hosting counterpart of `.in` files. Per the storage design document (see *Storage of Data*), a `.in` file is administrative / project truth and **is opened only by the server**. The desktop client never opens a `.in` directly. VishwakarmaServer opens exactly one root `.in` project (which may mount child `.in` projects and many `.bha` files) and becomes the single persistent authority for everything under it.
 
 Division of responsibility, restated from the storage document:
 
-| | .yyy | .zzz |
+| | .bha | .in |
 |---|---|---|
 | Truth | Engineering truth | Administrative / project truth |
 | Contents | Objects, hierarchy, payloads, versions, tombstones, sync metadata | Project tree, mounts, principals, permissions, policy, project audit |
-| Opened by | Desktop client (local mode) or server (mounted under .zzz) | **Server only** |
+| Opened by | Desktop client (local mode) or server (mounted under .in) | **Server only** |
 | Permissions | None inside (single access level) | All real authorization lives here |
 | Graphics needed | For viewing/editing on client | **Never** — the server requires no rendering capability |
 
 VishwakarmaServer therefore does three things, and only three things:
 
-1. Opens/maintains the `.zzz` project database and the `.yyy` files it mounts.
+1. Opens/maintains the `.in` project database and the `.bha` files it mounts.
 2. Serves connected Vishwakarma.exe clients over a binary, compressed TCP protocol: hierarchy, object payloads, subscriptions, transaction commits, published deltas.
 3. Serves an embedded web-based **admin module** over HTTP(S) for project administration.
 
@@ -39,7 +39,7 @@ The correspondence between the desktop Application-Tab views and the server admi
 
 | Desktop tab-0 view | Server equivalent |
 |---|---|
-| Launcher | Dashboard: the open `.zzz` project and its mounted files |
+| Launcher | Dashboard: the open `.in` project and its mounted files |
 | Profile | Server identity: Ed25519 server key, TLS certificate |
 | Settings | Settings page: ports, proxy mode, paths, retention |
 | Stats | Dashboard metrics + Sessions page |
@@ -47,12 +47,12 @@ The correspondence between the desktop Application-Tab views and the server admi
 
 On the client side the connection lives in tab 0 too: the desktop **Launcher** view lists recent local files *and online servers* — a VishwakarmaServer entry there is what opens a server-hosted engineering tab.
 
-Consequence for code layout: any code that VishwakarmaServer consumes must live below the graphics boundary. The sync-protocol module, storage module and account module are platform-agnostic files compiled into **both** Vishwakarma.exe and VishwakarmaServer.exe — the same single-source-two-binaries pattern already used by `SoftwareUpdate.cpp` (compiled into both the app and the setup exe). The desktop client needs the same protocol code anyway for its local `.yyy` virtual-server mode (storage doc §3.2), so the protocol implementation is written once, hosted twice:
+Consequence for code layout: any code that VishwakarmaServer consumes must live below the graphics boundary. The sync-protocol module, storage module and account module are platform-agnostic files compiled into **both** Vishwakarma.exe and VishwakarmaServer.exe — the same single-source-two-binaries pattern already used by `SoftwareUpdate.cpp` (compiled into both the app and the setup exe). The desktop client needs the same protocol code anyway for its local `.bha` virtual-server mode (storage doc §3.2), so the protocol implementation is written once, hosted twice:
 
 | Binary | Role of the shared sync module |
 |---|---|
-| VishwakarmaServer.exe | Authority for server-hosted `.zzz` mode |
-| Vishwakarma.exe | Client side; also authority when acting as local `.yyy` virtual server |
+| VishwakarmaServer.exe | Authority for server-hosted `.in` mode |
+| Vishwakarma.exe | Client side; also authority when acting as local `.bha` virtual server |
 
 2. Process model
 
@@ -62,8 +62,8 @@ Consequence for code layout: any code that VishwakarmaServer consumes must live 
   * **Console mode** — launched from a terminal, logs to stdout + log file. Default when not installed as a service. Used for local hosting and development.
   * **Service mode** — Windows Service `VishwakarmaServer` (systemd unit on Linux later), auto-start, running as the per-service virtual account `NT SERVICE\VishwakarmaServer`. Activation (§8) grants that SID access to the server data directory.
 * Threading, phase 1: one accept thread per listener, one blocking I/O thread per client connection, **one commit thread** that owns all SQLite writes (server is the single writer; SQLite WAL mode). Sub-tab/OS-event machinery from the desktop app is not used. IOCP (Windows) / epoll (Linux) replace thread-per-connection only if telemetry shows connection counts demanding it — engineering offices are tens of clients, not thousands.
-* Server data directory (config, logs, certificates — not project data): `C:\ProgramData\Mission Vishwakarma\Server\` in service mode; overridable everywhere with `--config <path>`. Project `.zzz`/`.yyy` files live wherever the administrator mounts them from.
-* Server-local settings (ports, TLS, paths, retention overrides, admin bootstrap) live in `server_config.sqlite` in the data directory. Settings that are project truth stay in the `.zzz`; settings that are machine truth stay in `server_config.sqlite`. Nothing is stored in the registry.
+* Server data directory (config, logs, certificates — not project data): `C:\ProgramData\Mission Vishwakarma\Server\` in service mode; overridable everywhere with `--config <path>`. Project `.in`/`.bha` files live wherever the administrator mounts them from.
+* Server-local settings (ports, TLS, paths, retention overrides, admin bootstrap) live in `server_config.sqlite` in the data directory. Settings that are project truth stay in the `.in`; settings that are machine truth stay in `server_config.sqlite`. Nothing is stored in the registry.
 
 3. Client sync protocol (TCP)
 
@@ -103,8 +103,8 @@ Grouped by phase of a session. Each message is a FlatBuffers table; fields follo
 | 2 | AuthChallenge | S→C | 32-byte nonce |
 | 3 | AuthResponse | C→S | principal id + Ed25519 signature over (nonce ‖ session info) |
 | 4 | AuthResult | S→C | accepted / rejected / pending-approval + session id + effective permission summary |
-| 5 | ProjectTreeRequest / ProjectTree | C→S / S→C | `.zzz` folder tree, mounted `.yyy` / child `.zzz` entries the principal may view |
-| 6 | SubscribeRequest / SubscribeResult | C→S / S→C | subscribe: whole `.yyy` / folder subtree / object set (storage §10.4); result carries snapshot boundary change_seq |
+| 5 | ProjectTreeRequest / ProjectTree | C→S / S→C | `.in` folder tree, mounted `.bha` / child `.in` entries the principal may view |
+| 6 | SubscribeRequest / SubscribeResult | C→S / S→C | subscribe: whole `.bha` / folder subtree / object set (storage §10.4); result carries snapshot boundary change_seq |
 | 7 | SnapshotChunk | S→C | streamed initial state: object rows (id, type, version, parent, payload blob), 1–4 MB per frame, backpressure via TCP |
 | 8 | ProposeTransaction | C→S | client-proposed transaction: operations with object_id, base_object_version, operation_type, new_payload |
 | 9 | CommitResult | S→C | accept/reject per §10.3; on accept: transaction_id, transaction_seq, change_seq, assigned persistent IDs (temporary→persistent remap), new object versions |
@@ -114,11 +114,11 @@ Grouped by phase of a session. Each message is a FlatBuffers table; fields follo
 | 13 | Error | S→C | protocol / permission / validation error with stable error code |
 | 14 | Bye | both | orderly close |
 
-Authority rules enforced at the protocol layer, from storage doc §18.1: clients never receive write handles to files; a client session may not re-serve (no nested peers); every commit is validated against effective permissions before touching a `.yyy`.
+Authority rules enforced at the protocol layer, from storage doc §18.1: clients never receive write handles to files; a client session may not re-serve (no nested peers); every commit is validated against effective permissions before touching a `.bha`.
 
 3.4 Authentication
 
-Client identity is the existing AccountManager Ed25519 keypair. Challenge-response (never a password on this port). The signed identity is matched against the `principal` table of the `.zzz`. Unknown principals land in a **pending-approval queue** visible in the admin module; an administrator maps them to a principal (or rejects). This gives closed-project security with zero pre-provisioning friction.
+Client identity is the existing AccountManager Ed25519 keypair. Challenge-response (never a password on this port). The signed identity is matched against the `principal` table of the `.in`. Unknown principals land in a **pending-approval queue** visible in the admin module; an administrator maps them to a principal (or rejects). This gives closed-project security with zero pre-provisioning friction.
 
 4. Admin module (embedded web server)
 
@@ -149,7 +149,7 @@ Admin authentication: local admin account, created at activation with a one-time
 | Page | Content |
 |---|---|
 | Dashboard | server version, uptime, open project, mounted file states, live sessions, commit rate, staged update |
-| Project tree | `.zzz` folder hierarchy; create/rename/move folders; mount/unmount `.yyy` and child `.zzz`; mount state and load policy per entry |
+| Project tree | `.in` folder hierarchy; create/rename/move folders; mount/unmount `.bha` and child `.in`; mount state and load policy per entry |
 | Principals | users/groups/service accounts, group membership, pending-approval queue from §3.4 |
 | Permissions | permission_rule CRUD per folder / mounted file / child project; effective-permission preview for a chosen principal |
 | Sessions | connected clients: principal, address, subscriptions, traffic, last activity; force-disconnect |
@@ -157,12 +157,12 @@ Admin authentication: local admin account, created at activation with a one-time
 | Maintenance | checkpoints, log-retention settings (storage doc §11), integrity_issue review, backup trigger |
 | Settings | ports, TLS certificate upload, behindProxy, data paths, update channel |
 
-5. What the server does to .yyy and .zzz files
+5. What the server does to .bha and .in files
 
 Nothing in this project invents new storage semantics — it implements the server-side rules already fixed in the storage document:
 
-* Opens the `.zzz` with the §15 schema; enforces tree/DAG mounting (no cycles).
-* Mounts `.yyy` files per `mounted_yyy` load_policy; opens them with the §14 schema and recommended pragmas (`synchronous = FULL` for authoritative writes).
+* Opens the `.in` with the §15 schema; enforces tree/DAG mounting (no cycles).
+* Mounts `.bha` files per `mounted_bha` load_policy; opens them with the §14 schema and recommended pragmas (`synchronous = FULL` for authoritative writes).
 * Is the sole writer. Assigns persistent object IDs (40-bit local IDs), transaction_id/seq, change_seq, object_version, server_version. Never recycles IDs.
 * Conflict detection per §10.3 (`current_object_version == base_object_version`), no automatic property-level merge.
 * Computes effective permissions (§6.2), maintains `effective_permission_cache`, enforces at subscribe and commit time.
@@ -226,8 +226,8 @@ Each phase ends with a verifiable state; no phase begins before the previous one
 
 * **Phase 0 — scaffolding.** vcxproj + sln entry; `--version`; signed; embedded in setup. Verify: command-line build of all projects is warning-free; fresh install puts VishwakarmaServer.exe on disk, creates no shortcut/service/process.
 * **Phase 1 — config + admin skeleton.** server_config.sqlite; embedded-asset pipeline; cpp-httplib serving the dashboard on loopback; bootstrap admin auth. Verify: browser login on a machine with no graphics stack; all assets served from the exe with correct ETags; `--webroot` round-trip.
-* **Phase 2 — .zzz core.** Create/open `.zzz` (storage §15 schema); project-tree and mount CRUD from the admin UI; admin transaction log + audit. Verify: sqlite3 inspection matches the schema; every mutation produces an audit row.
-* **Phase 3 — sync read path.** TCP listener, hello/TLS/auth, pending-approval queue; client entry via the tab-0 Launcher view's online-servers list (opens a server-hosted engineering tab); ProjectTree, mount `.yyy`, SubscribeRequest + SnapshotChunk streaming. Verify: a client on another machine loads and renders a mounted model; Wireshark shows compressed frames, nothing readable.
+* **Phase 2 — .in core.** Create/open `.in` (storage §15 schema); project-tree and mount CRUD from the admin UI; admin transaction log + audit. Verify: sqlite3 inspection matches the schema; every mutation produces an audit row.
+* **Phase 3 — sync read path.** TCP listener, hello/TLS/auth, pending-approval queue; client entry via the tab-0 Launcher view's online-servers list (opens a server-hosted engineering tab); ProjectTree, mount `.bha`, SubscribeRequest + SnapshotChunk streaming. Verify: a client on another machine loads and renders a mounted model; Wireshark shows compressed frames, nothing readable.
 * **Phase 4 — commit authority.** ProposeTransaction → validate → commit → CommitResult + ID remap → DeltaPublish; Resync + FULL_RELOAD_REQUIRED. Verify: two clients see each other's edits live; base-version conflict is rejected cleanly; hard-killing the server mid-commit loses nothing (WAL recovery) and clients resync.
 * **Phase 5 — permissions.** Principals/groups/rules CRUD, effective-permission computation + cache, enforcement on subscribe and commit. Verify: a deny rule blocks exactly the denied subtree; the admin preview matches enforcement.
 * **Phase 6 — hardening.** TLS mandatory off-loopback + client pinning; service mode polish; staged-update-on-restart; metrics into the telemetry pipeline; load test with simulated clients. Verify: 30-day soak on a test project.
@@ -238,5 +238,5 @@ Each phase ends with a verifiable state; no phase begins before the previous one
 * FlatBuffers vendoring (§3.2) is a new submodule + generation script; final go/no-go before Phase 3.
 * Default sync port 17017 is a proposal; confirm before clients ship pinned defaults.
 * The JSON admin-plane exception (§4.4) — confirm or veto.
-* Remote child `.zzz` mounts (federation across two VishwakarmaServer instances) are explicitly out of scope for v1: child `.zzz` files must be local paths. The mount tables already carry `canonical_uri` for the future.
+* Remote child `.in` mounts (federation across two VishwakarmaServer instances) are explicitly out of scope for v1: child `.in` files must be local paths. The mount tables already carry `canonical_uri` for the future.
 * Linux packaging (systemd unit, port-binding capabilities, CMake) is acknowledged but deferred; nothing in this design is Windows-only except §8's concrete mechanics.

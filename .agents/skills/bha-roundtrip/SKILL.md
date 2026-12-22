@@ -1,12 +1,12 @@
 ---
-name: yyy-roundtrip
+name: bha-roundtrip
 description: >-
-  Use this skill when running, creating, or debugging .yyy save/load round-trip validation tests in Vishwakarma. Covers building the test harness, generating fixtures, expected transformations, and headless driver execution.
+  Use this skill when running, creating, or debugging .bha save/load round-trip validation tests in Vishwakarma. Covers building the test harness, generating fixtures, expected transformations, and headless driver execution.
 ---
 
-# `.yyy` Save/Load Round-Trip Validation Harness
+# `.bha` Save/Load Round-Trip Validation Harness
 
-The `.yyy` save/load test harness in `validations/yyy_roundtrip/` validates that SQLite schema and protobuf serialization/deserialization maintain data integrity across save/load cycles without silent data corruption.
+The `.bha` save/load test harness in `validations/bha_roundtrip/` validates that SQLite schema and protobuf serialization/deserialization maintain data integrity across save/load cycles without silent data corruption.
 
 ---
 
@@ -20,26 +20,26 @@ MSBuild code-core\Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:
 
 ### Step 2: Generate Test Fixtures
 ```bat
-python validations\yyy_roundtrip\make_fixtures.py
+python validations\bha_roundtrip\make_fixtures.py
 ```
 *Note:* Fixtures are output into gitignored `SampleFiles\`.
 
 ### Step 3: Run the Test Runner
 ```powershell
-powershell -ExecutionPolicy Bypass -File validations\yyy_roundtrip\RunRoundTrip.ps1
+powershell -ExecutionPolicy Bypass -File validations\bha_roundtrip\RunRoundTrip.ps1
 ```
 
 ### Useful CLI Flags for `RunRoundTrip.ps1`
-- `-Only 02_asset_instance.yyy`: Run a single fixture.
+- `-Only 02_asset_instance.bha`: Run a single fixture.
 - `-KeepOpen`: Keep the application running post-load to inspect the scene.
-- `-IncludeKnownDefects`: Include quarantined `90_*` defect reproducers (e.g. `90_known_defect_empty_text.yyy`).
+- `-IncludeKnownDefects`: Include quarantined `90_*` defect reproducers (e.g. `90_known_defect_empty_text.bha`).
 
 ---
 
 ## 2. Architecture & How it Works
 
 ```text
-make_fixtures.py  ->  SampleFiles\NN_name.yyy
+make_fixtures.py  ->  SampleFiles\NN_name.bha
                             |
                             v
        Vishwakarma.exe with VISHWAKARMA_ROUNDTRIP_IN / _OUT set

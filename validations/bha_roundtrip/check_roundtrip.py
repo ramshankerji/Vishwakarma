@@ -1,7 +1,7 @@
-"""Compare two .yyy files field by field, or dump one in a normalised form.
+"""Compare two .bha files field by field, or dump one in a normalised form.
 
-    python validations/yyy_roundtrip/check_roundtrip.py dump    SampleFiles/01_every_type.yyy
-    python validations/yyy_roundtrip/check_roundtrip.py compare BEFORE.yyy AFTER.yyy
+    python validations/bha_roundtrip/check_roundtrip.py dump    SampleFiles/01_every_type.bha
+    python validations/bha_roundtrip/check_roundtrip.py compare BEFORE.bha AFTER.bha
 
 `compare` is the round-trip oracle: BEFORE is a fixture, AFTER is what the application wrote when
 it loaded that fixture and saved it again. Exit code 0 means every surviving object came back with
@@ -34,7 +34,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import yyy   # noqa: E402
+import bha   # noqa: E402
 
 
 # (type, field) -> the value DataStorage.cpp's decoder substitutes for a non-positive one.
@@ -88,8 +88,8 @@ def dump_rows(rows, stream=sys.stdout):
 
 
 def compare(before_path, after_path, stream=sys.stdout):
-    before = yyy.read(before_path)
-    after = yyy.read(after_path)
+    before = bha.read(before_path)
+    after = bha.read(after_path)
 
     problems = []
     notes = []
@@ -157,7 +157,7 @@ def compare(before_path, after_path, stream=sys.stdout):
 
 def main(argv):
     if len(argv) >= 3 and argv[1] == "dump":
-        dump_rows(yyy.read(argv[2]))
+        dump_rows(bha.read(argv[2]))
         return 0
     if len(argv) >= 4 and argv[1] == "compare":
         return compare(argv[2], argv[3])

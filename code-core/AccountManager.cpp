@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Installation + session Ed448 identity keys. See AccountManager.h for the design.
-// Compiled into both Vishwakarma.exe and VishwakarmaSetup.exe (VISHWAKARMA_INSTALLER).
+// Compiled into both Jantar.exe and JantarSetup.exe (VISHWAKARMA_INSTALLER).
 
 #include "AccountManager.h"
 

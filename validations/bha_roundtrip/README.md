@@ -1,4 +1,4 @@
-# `.yyy` save/load round-trip test
+# `.bha` save/load round-trip test
 
 The oracle for [Internal IDs](https://mv.ramshanker.in/software/id) §8 **step 3** — moving the
 nine `Cad2D*RecordCPU` types onto `META_DATA` and, later, into the arena.
@@ -14,17 +14,17 @@ step of one.
 ## Running it
 
 ```bat
-python validations\yyy_roundtrip\make_fixtures.py
-powershell -ExecutionPolicy Bypass -File validations\yyy_roundtrip\RunRoundTrip.ps1
+python validations\bha_roundtrip\make_fixtures.py
+powershell -ExecutionPolicy Bypass -File validations\bha_roundtrip\RunRoundTrip.ps1
 ```
 
-Needs a Debug x64 build at `build\Debug\Vishwakarma.exe`:
+Needs a Debug x64 build at `build\Debug\Jantar.exe`:
 
 ```bat
-MSBuild code-core\Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
+MSBuild code-core\Jantar.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
 ```
 
-Useful flags: `-Only 02_asset_instance.yyy` for one fixture, `-KeepOpen` to leave the application
+Useful flags: `-Only 02_asset_instance.bha` for one fixture, `-KeepOpen` to leave the application
 running so you can look at what it loaded, `-IncludeKnownDefects` to also run the quarantined
 `90_*` reproducers.
 
@@ -34,10 +34,10 @@ committed. Outputs land in `SampleFiles\roundtrip-out\`.
 ## How it works
 
 ```text
-make_fixtures.py  ->  SampleFiles\NN_name.yyy
+make_fixtures.py  ->  SampleFiles\NN_name.bha
                             |
                             v
-       Vishwakarma.exe with VISHWAKARMA_ROUNDTRIP_IN / _OUT set
+       Jantar.exe with VISHWAKARMA_ROUNDTRIP_IN / _OUT set
        (Debug-only hook at the bottom of FileInputThread: load, wait
         for the 2D ingest to drain, save, write "<out>.status")
                             |
@@ -49,7 +49,7 @@ Three pieces:
 
 | File | What it is |
 |---|---|
-| `yyy.py` | Reads and writes `.yyy` — the SQLite schema plus a small protobuf codec. |
+| `bha.py` | Reads and writes `.bha` — the SQLite schema plus a small protobuf codec. |
 | `make_fixtures.py` | Builds the fixtures. Each one targets a field step 3 touches. |
 | `check_roundtrip.py` | `compare` (the oracle) and `dump` (normalised, for eyeballing). |
 | `RunRoundTrip.ps1` | Drives the application over every fixture and reports pass/fail. |
@@ -110,7 +110,7 @@ Things this harness found that were not previously recorded.
 
 ### An empty `Text2D` string makes a whole file unopenable
 
-`DecodeText2D` (`DataStorage.cpp`) ends `return !text.text.empty();`, and `LoadYyyIntoTab` treats a
+`DecodeText2D` (`DataStorage.cpp`) ends `return !text.text.empty();`, and `LoadBhaIntoTab` treats a
 false return as fatal — so **one** `Text2D` row carrying an empty string aborts the load of the
 entire project file, with "Could not decode Text2D protobuf payload."
 
@@ -119,7 +119,7 @@ The save path takes the opposite view about the same degenerate record: `BuildRo
 storage layer disagree.
 
 **Not reachable from this application's own save today**, precisely because the writer skips such
-rows. That is why the reproducer is quarantined as `90_known_defect_empty_text.yyy` rather than
+rows. That is why the reproducer is quarantined as `90_known_defect_empty_text.bha` rather than
 left failing in fixture 04. It is still worth keeping for two reasons: the response is
 disproportionate (one degenerate row costs the entire file rather than one object), and a
 third-party writer or a future import path could produce one. Making the loader skip the row, the
@@ -133,13 +133,13 @@ string.
 ## Baseline — 2026-08-26, PASSED 5 / 5
 
 ```text
-01_every_type.yyy      OK -  8 objects round-tripped with identical fields.
-02_asset_instance.yyy  OK -  8 objects round-tripped with identical fields.
-03_two_pages.yyy       OK -  7 objects round-tripped with identical fields.
-04_edge_values.yyy     OK - 10 objects round-tripped with identical fields.
+01_every_type.bha      OK -  8 objects round-tripped with identical fields.
+02_asset_instance.bha  OK -  8 objects round-tripped with identical fields.
+03_two_pages.bha       OK -  7 objects round-tripped with identical fields.
+04_edge_values.bha     OK - 10 objects round-tripped with identical fields.
                        note: #9 soft-deleted row absent (rule 1)
                        note: #2 line_weight 0.0 -> 0.25 (rule 2)
-05_mixed_2d_3d.yyy     OK -  6 objects round-tripped with identical fields.
+05_mixed_2d_3d.bha     OK -  6 objects round-tripped with identical fields.
 ```
 
 Debug x64, commit following "Page2D Documentation / Progress updates". **This is the line step 3

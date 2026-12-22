@@ -49,7 +49,7 @@ In this article we learned about importance and planning of IDs in Mission Vishw
 <strong>Update ( August 2026 ):</strong> Designing inter-object references — a pipe pointing at the nozzle it connects to, a member pointing at the catalogue profile it is made from — forced a second revisit. The numbered sections below are the current specification. Two things in the text above are now **superseded**, and are kept only because this page is a record of how the design got here:
 
 - **The 62nd-bit internal-vs-external flag is retired** ( July update point 4, and the paragraph above it ). Every reference field, in RAM and on disc, now holds a plain same-file id; a reference that leaves the file goes through a **ForeignReference proxy object** instead ( §5 ). No reference field is ever 128 bits, and no bit of an id carries meaning. Persisted ids lose only the sign bit, and remain capped at 2^48 by the top-16-reserved rule regardless.
-- **Foreign file references are not packed into the id.** An earlier design in `storage.md` §7.3 packed a 16-bit file alias and a 40-bit object id into one 64-bit word. That is withdrawn: a `.zzz` project may reference more than 2^32 files, and permanent ids are no longer constrained to 40 bits. §4.4 and §9 carry the detail.
+- **Foreign file references are not packed into the id.** An earlier design in `storage.md` §7.3 packed a 16-bit file alias and a 40-bit object id into one 64-bit word. That is withdrawn: a `.in` project may reference more than 2^32 files, and permanent ids are no longer constrained to 40 bits. §4.4 and §9 carry the detail.
 
 ## Scope of this page
 
@@ -70,7 +70,7 @@ Almost every confusion on this page came from letting one mechanism try to serve
 | | **memoryID** | **persistedId** |
 |---|---|---|
 | Lives | one process, one session | the file, forever |
-| Assigned by | `MemoryID::next()`, a global atomic | the authority — server, or the local `.yyy` virtual-server host |
+| Assigned by | `MemoryID::next()`, a global atomic | the authority — server, or the local `.bha` virtual-server host |
 | Unique against | every object loaded in this process | every object inside **one** file |
 | Assigned to | **every** loaded object, always | only objects that have been committed |
 | Banded | **never** ( §3.5 ) | yes ( §4 ) |
@@ -392,7 +392,7 @@ Uniqueness is **within one file**. Two files may hold the same persistedId for e
 objects — that is normal and expected, and it is precisely why memoryID exists ( §1, and the
 original essay's closing paragraphs ).
 
-**Implemented 2026-08-27, and it was not before.** Until then the `.yyy` writer assigned
+**Implemented 2026-08-27, and it was not before.** Until then the `.bha` writer assigned
 persistedIds by counting up from **1**, capped at 2^40 — so every id ever written sat below
 `MINIMUM_VALID_ID`, and the truncation guard the whole [0, 2^32) sacrifice was made to buy was
 **disarmed for user data**. `ID.h`'s floor was being enforced for catalogue ids only; the file
@@ -422,14 +422,14 @@ unrelated to the authority renumbering of §4.2.
 already exists — and SQLite enforces the constraint stored in the FILE, not the one in the
 source. Since the old ceiling was 2^40 and that is exactly `kFirstAssignableObjectId`, the first
 id assigned into such a file always fails, quoting a constraint no longer present anywhere in the
-code. A rebuild-on-save migration was built and then **removed**: every `.yyy` in existence was a
+code. A rebuild-on-save migration was built and then **removed**: every `.bha` in existence was a
 regenerable fixture, so the decision is to delete such files rather than carry code that repairs
 them. Decided 2026-08-27.
 
 ### 4.2 The local band and the renumbering dance — RETAINED
 
 Points 3 and 4 of the original essay stand: a client working offline assigns ids from the local
-band, and when the work reaches the authority — a central server, or the local `.yyy`
+band, and when the work reaches the authority — a central server, or the local `.bha`
 virtual-server host — the authority **assigns permanent ids and tells the client to update its
 memory**. Local-band ids may be duplicated across machines until that happens.
 
@@ -457,7 +457,7 @@ anything else the developers assign and version alongside the binary. Nothing el
 
 **A company's own catalog is not this.** Company-specific catalogue items — a firm's standard
 nozzle library, its own bolt tables, its internal component families — are **ordinary engineering
-objects in an ordinary `.yyy` file**, drawing ordinary ids from the local and permanent bands like
+objects in an ordinary `.bha` file**, drawing ordinary ids from the local and permanent bands like
 any 3D or 2D object. They are catalog-like in *use*, not in *identity*.
 
 Two consequences follow, and neither is a problem once §5 is in place:
@@ -476,8 +476,8 @@ Two consequences follow, and neither is a problem once §5 is in place:
 `storage.md` §7.3 specified a packed 64-bit reference: 8 bits reserved, 16 bits of file alias, 40
 bits of local object id. **Withdrawn, 2026-08-26.** Three independent reasons, any one sufficient:
 
-- **A `.zzz` project may reference more than 2^32 files**, so a 16-bit alias — and any fixed alias
-  width — is a ceiling that will be hit. The 65,534-external-files-per-`.yyy` limit is **lifted**.
+- **A `.in` project may reference more than 2^32 files**, so a 16-bit alias — and any fixed alias
+  width — is a ceiling that will be hit. The 65,534-external-files-per-`.bha` limit is **lifted**.
 - **Permanent ids are no longer constrained to 2^40.** The permanent band runs to 2^48, so 40 bits
   cannot hold one. `storage.md`'s `CHECK (object_id < 1099511627776)` constraints are superseded.
 - **Packing forces every schema to understand aliasing.** With the proxy, only one payload does.
@@ -651,7 +651,7 @@ transaction-scoped temporary reference that must never appear in a committed pay
 
 ### 5.5 Rules
 
-1. **A foreign reference may target a mounted catalog `.yyy`, never a sibling project.** Decided
+1. **A foreign reference may target a mounted catalog `.bha`, never a sibling project.** Decided
    2026-08-26. It keeps authority boundaries clean and means the server's permission model never has
    to answer for cross-project object visibility.
 2. **A foreign reference may only target a permanent id.** Creating a proxy that points at an object
@@ -671,7 +671,7 @@ transaction-scoped temporary reference that must never appear in a committed pay
 
 ### 5.6 Loading a shared catalog: one copy per tab now, a registry later
 
-Multiple projects may share one catalog `.yyy`, and the same catalog file may be needed by several
+Multiple projects may share one catalog `.bha`, and the same catalog file may be needed by several
 independently-opened tabs. Two options, and the sequence is decided:
 
 **(i) Each tab loads its own copy — do this first.** The catalog's objects are loaded into the
@@ -824,7 +824,7 @@ speculatively, but nothing may be designed that assumes a bool is enough.
 9. **The local band and the renumbering dance are retained** ( §4.2 ).
 10. **The application catalogue band is for application-shipped items only**; company catalogs are
     ordinary objects in ordinary files ( §4.3 ).
-11. **A foreign reference may target a mounted catalog `.yyy`, never a sibling project** ( §5.5 ).
+11. **A foreign reference may target a mounted catalog `.bha`, never a sibling project** ( §5.5 ).
 12. **Shared catalog: one copy per tab now, a `FileRegistry` later** ( §5.6 ).
 13. **A broken reference is promoted to a proxy and round-trips its original id. Never zeroed, never
     fatal** ( §6.2, §6.3 ).
@@ -872,7 +872,7 @@ speculatively, but nothing may be designed that assumes a bool is enough.
 - **`LINE_MEMBER::profileId` stays as it is.** It names a row in the compile-time embedded steel
   catalogue ( `SteelProfileCatalog.h` ), which is application-shipped data in the [2^32, 2^40) band
   ( §4.3 ), version-locked to the binary, and needs no file identity and no proxy. If catalogues
-  later become mountable `.yyy` files, it becomes an ordinary foreign reference through a proxy like
+  later become mountable `.bha` files, it becomes an ordinary foreign reference through a proxy like
   anything else — decided then, not now.
 - **The 62nd bit is not reclaimed** ( §4.5 ).
 - **Optional-property back-references are not built.** §3.6 chose the scan instead.

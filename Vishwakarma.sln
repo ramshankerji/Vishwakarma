@@ -3,26 +3,26 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.6.11806.211
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Vishwakarma", "code-core\Vishwakarma.vcxproj", "{15843AF6-EF3F-46D5-9321-BAB4770DB14C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Jantar", "code-core\Jantar.vcxproj", "{15843AF6-EF3F-46D5-9321-BAB4770DB14C}"
 	ProjectSection(ProjectDependencies) = postProject
 		{4AF7E5DE-34F4-4F63-B34B-02966188D3E1} = {4AF7E5DE-34F4-4F63-B34B-02966188D3E1}
 	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VishwakarmaExternal", "code-external\VishwakarmaExternal.vcxproj", "{4AF7E5DE-34F4-4F63-B34B-02966188D3E1}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VishwakarmaLauncher", "code-core\VishwakarmaLauncher.vcxproj", "{8C4F2A1E-6B3D-4E91-9A25-3F7C1D8E5B40}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "JantarLauncher", "code-core\JantarLauncher.vcxproj", "{8C4F2A1E-6B3D-4E91-9A25-3F7C1D8E5B40}"
 	ProjectSection(ProjectDependencies) = postProject
 		{15843AF6-EF3F-46D5-9321-BAB4770DB14C} = {15843AF6-EF3F-46D5-9321-BAB4770DB14C}
 	EndProjectSection
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VishwakarmaSetup", "code-core\VishwakarmaSetup.vcxproj", "{B7A61C57-2A9E-4B7D-9A66-3D4E8F2C1A90}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "JantarSetup", "code-core\JantarSetup.vcxproj", "{B7A61C57-2A9E-4B7D-9A66-3D4E8F2C1A90}"
 	ProjectSection(ProjectDependencies) = postProject
 		{8C4F2A1E-6B3D-4E91-9A25-3F7C1D8E5B40} = {8C4F2A1E-6B3D-4E91-9A25-3F7C1D8E5B40}
 		{15843AF6-EF3F-46D5-9321-BAB4770DB14C} = {15843AF6-EF3F-46D5-9321-BAB4770DB14C}
 		{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2} = {A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}
 	EndProjectSection
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VishwakarmaExtension", "code-core\VishwakarmaExtension.vcxproj", "{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "JantarExtension", "code-core\JantarExtension.vcxproj", "{A3D3E7C1-52B6-4E29-BB4F-7A9C63D1F5E2}"
 	ProjectSection(ProjectDependencies) = postProject
 		{15843AF6-EF3F-46D5-9321-BAB4770DB14C} = {15843AF6-EF3F-46D5-9321-BAB4770DB14C}
 	EndProjectSection
@@ -31,6 +31,10 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ManifestSignTool", "code-co
 	ProjectSection(ProjectDependencies) = postProject
 		{4AF7E5DE-34F4-4F63-B34B-02966188D3E1} = {4AF7E5DE-34F4-4F63-B34B-02966188D3E1}
 	EndProjectSection
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Mantar", "code-core\Mantar.vcxproj", "{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MantarSetup", "code-core\MantarSetup.vcxproj", "{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "code-miscellaneous", "code-miscellaneous", "{7E3F2B31-D7C2-49F7-8E40-8F8B7F8D56E6}"
 	ProjectSection(SolutionItems) = preProject
@@ -67,6 +71,14 @@ Global
 		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Debug|x64.Build.0 = Debug|x64
 		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Release|x64.ActiveCfg = Release|x64
 		{D8E21B93-4C5A-4F88-9B12-6E4C1A7F3051}.Release|x64.Build.0 = Release|x64
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Debug|x64.ActiveCfg = Debug|x64
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Debug|x64.Build.0 = Debug|x64
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Release|x64.ActiveCfg = Release|x64
+		{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}.Release|x64.Build.0 = Release|x64
+		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Debug|x64.ActiveCfg = Debug|x64
+		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Debug|x64.Build.0 = Debug|x64
+		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Release|x64.ActiveCfg = Release|x64
+		{F2C58B31-6DA2-404E-9C73-2EAB5D8F3C21}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -1,6 +1,6 @@
-"""Generate the .yyy fixtures the save/load round-trip test loads.
+"""Generate the .bha fixtures the save/load round-trip test loads.
 
-    python validations/yyy_roundtrip/make_fixtures.py
+    python validations/bha_roundtrip/make_fixtures.py
 
 Writes into SampleFiles/ (gitignored). Re-run any time; every file is rewritten from scratch and
 the content is deterministic, so a fixture regenerated on another machine is byte-comparable.
@@ -42,7 +42,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import yyy   # noqa: E402
+import bha   # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SAMPLE_DIR = os.path.join(REPO_ROOT, "SampleFiles")
@@ -208,7 +208,7 @@ def fixture_mixed_2d_3d():
 # 90 -- KNOWN DEFECT REPRODUCER, not part of the round-trip suite. See the README.
 #
 # DecodeText2D ends `return !text.text.empty();`, so ONE Text2D row carrying an empty string
-# makes LoadYyyIntoTab fail outright and the whole project file becomes unopenable. The save
+# makes LoadBhaIntoTab fail outright and the whole project file becomes unopenable. The save
 # path already takes the opposite view -- BuildRowsFromTab skips empty text rather than failing
 # -- so the two halves disagree about the same degenerate record.
 #
@@ -227,12 +227,12 @@ def fixture_empty_text():
 
 
 FIXTURES = [
-    ("01_every_type.yyy", fixture_every_type),
-    ("02_asset_instance.yyy", fixture_asset_instance),
-    ("03_two_pages.yyy", fixture_two_pages),
-    ("04_edge_values.yyy", fixture_edge_values),
-    ("05_mixed_2d_3d.yyy", fixture_mixed_2d_3d),
-    ("90_known_defect_empty_text.yyy", fixture_empty_text),
+    ("01_every_type.bha", fixture_every_type),
+    ("02_asset_instance.bha", fixture_asset_instance),
+    ("03_two_pages.bha", fixture_two_pages),
+    ("04_edge_values.bha", fixture_edge_values),
+    ("05_mixed_2d_3d.bha", fixture_mixed_2d_3d),
+    ("90_known_defect_empty_text.bha", fixture_empty_text),
 ]
 
 
@@ -242,8 +242,8 @@ def main():
     for name, build in FIXTURES:
         path = os.path.join(SAMPLE_DIR, name)
         rows = build()
-        yyy.write(path, rows)
-        readback = yyy.read(path)
+        bha.write(path, rows)
+        readback = bha.read(path)
         assert len(readback) == len(rows), "%s: wrote %d rows, read %d" % (
             name, len(rows), len(readback))
         live = sum(1 for row in readback.values() if row.lifecycle_state == 0)

@@ -282,7 +282,7 @@ Ortho and an explicit axis constraint are mutually exclusive; the last one the u
 
 The snap set is a **32-bit mask, one bit per snap kind** — cheap to store, cheap to publish, and 32 kinds is comfortably more than §6 needs. Bit *n* is `SnapKind` value *n*. The `AmbientGrid` bit is ignored (always on, decision 5), and `Ortho` appears in the enum only because `SnapKind` doubles as the marker-glyph selector — ortho and axis locks are keyboard state in `SnapContext`, not mask bits.
 
-**Storage.** File-global defaults go in the existing `file_info` key/value table of the `.yyy` SQLite (`DataStorage.cpp`) as key `snap_defaults` — no schema change, forward compatible. Per-container values are new fields on `PAGE2D` / `SCENE3D` (डेटा.h) and their protos, with `kLogicalElementSchemaVersion` bumped; v1 files decode as 0 and fall back to the file default. Propagation is exactly as specified: file default → copied into each Page2D / Scene3D on creation and on load → thereafter local and independently editable.
+**Storage.** File-global defaults go in the existing `file_info` key/value table of the `.bha` SQLite (`DataStorage.cpp`) as key `snap_defaults` — no schema change, forward compatible. Per-container values are new fields on `PAGE2D` / `SCENE3D` (डेटा.h) and their protos, with `kLogicalElementSchemaVersion` bumped; v1 files decode as 0 and fall back to the file default. Propagation is exactly as specified: file default → copied into each Page2D / Scene3D on creation and on load → thereafter local and independently editable.
 
 > One consequence worth accepting knowingly: storing snap settings in the document means opening a colleague's file changes your snapping. Most CAD packages keep them in the user profile instead. The file-scoped choice is deliberate — a drawing carries its drafting conventions with it — and a user-level override can be layered on later without changing this design.
 
@@ -335,7 +335,7 @@ Each stage is independently verifiable and independently useful.
 4. Ortho (F8) + SnapContext  -> DONE. a line from an existing point is exactly axis-aligned; the
                                 anchor comes from whichever tool is running.
 5. Settings + persistence    -> NOT BUILT. Settings live per TAB and per VIEW in memory (§12);
-                                nothing is written to the .yyy file yet.
+                                nothing is written to the .bha file yet.
 6. Ribbon toggles            -> DONE for the ribbon: Snap2D under 2D Basic and Snap3D under
    (+ palette)                  3D Basic, drawn latched while on. The right-click PALETTE is
                                 not built.

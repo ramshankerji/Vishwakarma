@@ -10,7 +10,7 @@
 #include "UserInputProcessing.h"
 #include "ExtensionCommunications.h"
 #include "RenderPage2D.h" // Cad2DFindTargetPage2DMemoryId for the DXF auto-import dev hook.
-#include "DataStorage.h" // SaveTabToYyy / LoadYyyIntoTab for the round-trip dev hook.
+#include "DataStorage.h" // SaveTabToBha / LoadBhaIntoTab for the round-trip dev hook.
 
 
 extern std::atomic<bool> shutdownSignal; // Global flag to signal all threads to shut down.
@@ -119,17 +119,17 @@ void FileInputThread() {
 
     /* Dev/testing hook (Debug only): the SAVE/LOAD ROUND-TRIP DRIVER.
 
-    VISHWAKARMA_ROUNDTRIP_IN  = a .yyy to load
+    VISHWAKARMA_ROUNDTRIP_IN  = a .bha to load
     VISHWAKARMA_ROUNDTRIP_OUT = where to save it straight back
 
     Load then save, with no GUI dialogs in between, so that
-    validations/yyy_roundtrip/check_roundtrip.py can compare the two files field by field. That
+    validations/bha_roundtrip/check_roundtrip.py can compare the two files field by field. That
     comparison is the oracle for the 2D object-model migration (2Drendering.md, "The 2D object
     model"): it runs through this exact path, where a defect corrupts user files silently rather
     than crashing. "It still draws correctly" is not evidence; this is.
 
-    It runs on the file thread rather than the engineering thread deliberately - SaveTabToYyy and
-    LoadYyyIntoTab both take the tab's own mutexes, so they are safe from here, and keeping the
+    It runs on the file thread rather than the engineering thread deliberately - SaveTabToBha and
+    LoadBhaIntoTab both take the tab's own mutexes, so they are safe from here, and keeping the
     driver out of the engineering loop means the measured path is the same one the Save and Open
     menu items use.
 
@@ -152,7 +152,7 @@ void FileInputThread() {
         std::string error;
         if (!roundTripTab) {
             status = "FAILED: no engineering tab appeared";
-        } else if (!DataStorage::Instance().LoadYyyIntoTab(*roundTripTab, roundTripIn, &error)) {
+        } else if (!DataStorage::Instance().LoadBhaIntoTab(*roundTripTab, roundTripIn, &error)) {
             status = "FAILED to load: " + error;
         } else {
             /* Let the copy thread drain before saving. The save reads the CPU records, not the
@@ -162,7 +162,7 @@ void FileInputThread() {
             for (int i = 0; i < 100 && HasPendingCad2DCopyCommands() && !shutdownSignal; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            status = DataStorage::Instance().SaveTabToYyy(*roundTripTab, roundTripOut, &error)
+            status = DataStorage::Instance().SaveTabToBha(*roundTripTab, roundTripOut, &error)
                 ? "OK"
                 : "FAILED to save: " + error;
         }

@@ -210,14 +210,14 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
                 "\\main.py (was the post-build extension deploy step run?)";
         return false;
     }
-    const std::wstring workerExe = ExecutableDirectory() + L"\\VishwakarmaExtension.exe";
+    const std::wstring workerExe = ExecutableDirectory() + L"\\JantarExtension.exe";
     if (!std::filesystem::exists(std::filesystem::path(workerExe))) {
         error = "Extension worker not found: " + Utf8FromWide(workerExe) +
-                " (build VishwakarmaExtension.vcxproj / re-run the installer)";
+                " (build JantarExtension.vcxproj / re-run the installer)";
         return false;
     }
 
-    // In installed (non-dev) builds, verify VishwakarmaExtension.exe SHA-256 against the
+    // In installed (non-dev) builds, verify JantarExtension.exe SHA-256 against the
     // Ed448-signed manifest's workerExeSha256 while holding a FILE_SHARE_READ handle across
     // CreateProcessW so the binary cannot be swapped between check and launch (TOCTOU).
     HANDLE workerLockHandle = INVALID_HANDLE_VALUE;
@@ -230,13 +230,13 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
         workerLockHandle = CreateFileW(workerExe.c_str(), GENERIC_READ, FILE_SHARE_READ,
             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (workerLockHandle == INVALID_HANDLE_VALUE) {
-            error = "Could not open VishwakarmaExtension.exe for integrity verification.";
+            error = "Could not open JantarExtension.exe for integrity verification.";
             return false;
         }
         const std::string actualHash = Sha256HexOfHandle(workerLockHandle);
         if (actualHash != expectedHash) {
             CloseHandle(workerLockHandle);
-            error = "VishwakarmaExtension.exe failed SHA-256 integrity verification.";
+            error = "JantarExtension.exe failed SHA-256 integrity verification.";
             return false;
         }
     }
@@ -274,7 +274,7 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
     startup.hStdOutput = stdoutWrite;
     startup.hStdError = (stderrLog != INVALID_HANDLE_VALUE) ? stderrLog : GetStdHandle(STD_ERROR_HANDLE);
 
-    // Self-contained frozen-CPython worker shipped next to Vishwakarma.exe: no Python
+    // Self-contained frozen-CPython worker shipped next to Jantar.exe: no Python
     // installation, no pip packages, no DLLs. Unbuffered pipes and the curated frozen
     // stdlib are built in. Still no AppContainer - that is the next hardening step.
     std::wstring commandLine = L"\"" + workerExe + L"\" main.py";
@@ -290,7 +290,7 @@ bool SpawnImportWorker(WorkerProcess& worker, const ImporterProfile& profile, st
     if (stderrLog != INVALID_HANDLE_VALUE) CloseHandle(stderrLog);
 
     if (!created) {
-        error = "Failed to launch VishwakarmaExtension.exe. Win32 error " +
+        error = "Failed to launch JantarExtension.exe. Win32 error " +
                 std::to_string(GetLastError());
         CloseHandle(stdinWrite);
         CloseHandle(stdoutRead);

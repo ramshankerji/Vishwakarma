@@ -16,7 +16,7 @@ message Cuboid {
   RESERVED rather than reused: protobuf merges a repeated field into a singular one by taking the
   last element, so reusing 1 would make a pre-change file decode SILENTLY as a zero-size box at its
   last corner. Reserving it drops the stale data instead of aliasing it. Files written before this
-  change are not migrated - the software is unreleased; delete stale .yyy files and remake them. */
+  change are not migrated - the software is unreleased; delete stale .bha files and remake them. */
   reserved 1;
 
   Color4F color = 2;

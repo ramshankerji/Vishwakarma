@@ -14,7 +14,7 @@
     <VCProjectVersion>16.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{15843AF6-EF3F-46D5-9321-BAB4770DB14C}</ProjectGuid>
-    <RootNamespace>Vishwakarma</RootNamespace>
+    <RootNamespace>Jantar</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -47,7 +47,7 @@
     <VishwakarmaRoot>$(MSBuildThisFileDirectory)..\</VishwakarmaRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <TargetName>VishwakarmaCore</TargetName>
+    <TargetName>JantarCore</TargetName>
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\Intermediate\</IntDir>
     <!-- protobuf/absl headers compile into our translation units and emit narrowing warnings
@@ -57,7 +57,7 @@
     <ExternalIncludePath>..\build\wolfssl-x64-debug;..\code-external\wolfssl;..\code-external\protobuf\src;..\code-external\protobuf\third_party\utf8_range;..\build\protobuf-x64-debug\_deps\absl-src;..\build\protobuf-x64-release\_deps\absl-src;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <TargetName>VishwakarmaCore</TargetName>
+    <TargetName>JantarCore</TargetName>
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\Intermediate\</IntDir>
     <ExternalIncludePath>..\build\wolfssl-x64-release;..\code-external\wolfssl;..\code-external\protobuf\src;..\code-external\protobuf\third_party\utf8_range;..\build\protobuf-x64-release\_deps\absl-src;..\build\protobuf-x64-debug\_deps\absl-src;$(ExternalIncludePath)</ExternalIncludePath>

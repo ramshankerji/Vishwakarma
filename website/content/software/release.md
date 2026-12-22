@@ -90,7 +90,7 @@ There is no locally-trusted `active.json` pointer file. Every version folder car
    - Once `VishwakarmaCore.dll` initializes DirectX 12 and creates the main window cleanly, it invokes `hostApi->MarkLaunchHealthy()`, which clears `pendingLaunchVersion = 0`, `pendingLaunchAttempts = 0`, records `lastSuccessfulLaunchVersion = version`, and triggers cleanup of older version folders (retaining at most 2 per channel).
    - If the app crashes before `MarkLaunchHealthy()`, `pendingLaunchVersion` remains set. After **2 consecutive failed launches** (`pendingLaunchAttempts >= 2`), `Vishwakarma.exe` records `lastRejectedBadVersion = pendingLaunchVersion`, clears the pending counter, and immediately boots the next-highest verified folder (the previous healthy version).
 7. **Clean restart-to-update:** When the user activates "Restart to Update", `VishwakarmaCore.dll` performs a normal clean shutdown and returns a dedicated exit code (`VW_EXIT_RESTART_FOR_UPDATE`). `Vishwakarma.exe` then spawns a fresh `Vishwakarma.exe` process and exits (avoiding fragile in-process DX12 / static-CRT DLL unloading).
-8. **Rare launcher self-update:** If a verified network manifest includes a `"launcher"` block with `launcherVersion > kBuiltInLauncherVersion`, the updater downloads the new CA-signed `Vishwakarma.exe`, verifies its SHA-256, and swaps it via the `.old` rename dance before applying payloads requiring `minLauncherVersion > kBuiltInLauncherVersion`.
+8. **Rare launcher self-update:** When a verified network manifest includes a `"launcher"` block whose `"version"` is greater than the running launcher's built-in `VW_LAUNCHER_VERSION`, `TrySelfUpdateLauncher()` downloads the new CA-signed `Vishwakarma.exe`, verifies its size and SHA-256 against the Ed448-signed manifest, and swaps it into place via the atomic `.new`/`.old` rename (the running process keeps executing the old image until next launch). That update happens *before* the `minLauncherVersion` check, so a payload requiring the new launcher (`minLauncherVersion > VW_LAUNCHER_VERSION`) can be installed in the same update cycle. If the manifest has no `"launcher"` block, or the download/verification fails, payloads requiring `minLauncherVersion > VW_LAUNCHER_VERSION` are skipped until a refreshed offline installer installs the new launcher.
 
 #### `VishwakarmaHostApi` (Plain-C Boundary)
 
@@ -165,6 +165,8 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
 
 *(Note: `"authenticodeRequired"` stays `false` for `BetaTest` always, and flips to `true` for `Stable` once a commercial Microsoft-trusted CA certificate replaces the self-signed `MV-CodeSigner-02` certificate.)*
 
+*(Note: the `"launcher"` block is optional and appears only when a launcher update is being published with `-IncludeLauncherUpdate`. Regular weekly and quarterly runs omit it, and clients then treat the manifest as carrying no launcher update.)*
+
 #### Persisted Client State (`%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json`)
 
 ```json
@@ -196,23 +198,62 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
 1. **Automated Per-Commit `BetaTest` Channel (`.github/workflows/nightly.yml`):**
    - Triggers on `push` to `main` (with `cancel-in-progress: true`).
    - Builds `Release` `VishwakarmaCore.dll` and `VishwakarmaExtension.exe`, runs validation checks, updates the LOC badge on the `ci` branch.
-   - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing the DLL, worker, `extensions\`, `OpenSourceLicenses\`, and the manifest + `.sig`).
+   - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing `VishwakarmaCore.dll`, `VishwakarmaExtension.exe`, `extensions\`, and `OpenSourceLicenses\`).
    - Signs `Vishwakarma_release_details.json` with Ed448 via `ManifestSignTool.exe` (`MANIFEST_SIGN_KEY_B64`). **No CA Authenticode signing** in CI.
-   - Publishes to the `nightly` GitHub Release (retaining the latest 2–3 versioned zips so in-flight client downloads never hit 404). Never touches `Stable` users.
-2. **Weekly Tuesday `Stable` Release (Local PowerShell Command — Flow 1):**
-   - Run locally on the developer workstation (where the physical YubiKey / SimplySign token is attached):
+   - Publishes the versioned zip + `.sig` + `.json` to the `nightly` GitHub Release (retaining the latest 3 versioned zips so in-flight client downloads never hit 404). Never touches `Stable` users.
+2. **Weekly Tuesday `Stable` Release & Quarterly Offline Installer (Local PowerShell Commands — Flow 1):**
+   - Run locally on the developer workstation (where the physical YubiKey / SimplySign token or PFX and `ManifestSigner-02.key` are available, and `gh auth login` is active):
+   - **Command 1 — One-time local `Release` protobuf prerequisite** (run once on a dev machine before the first local `Release` build; `build\protobuf-x64-release` is reused thereafter):
      ```powershell
-     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous/GenerateRelease.ps1 -Channel Stable -Publish
+     cmake -S code-external/protobuf -B build/protobuf-x64-release -Dprotobuf_BUILD_TESTS=OFF `
+       -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_BUILD_TYPE=Release `
+       -Dprotobuf_MSVC_STATIC_RUNTIME=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+       -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_FLAGS="/std:c++20"
+     cmake --build build/protobuf-x64-release --config Release -- /m /v:q /clp:ErrorsOnly
      ```
-   - Builds `Release` `VishwakarmaCore.dll` (+ `VishwakarmaExtension.exe`), CA Authenticode-signs them with RFC 3161 timestamp, builds `Vishwakarma_payload_<YYYYMMDD.Stable.hash8>_win_x64.zip`, Ed448-signs `Vishwakarma_release_details.json` (which is also placed inside the zip), and uploads the versioned zip + `.sig` + `.json` to the `stable` GitHub Release.
-3. **Quarterly Offline Installer Refresh (and Rare Launcher Update):**
-   - Run the same local script with `-BuildOfflineInstaller` (and `-BuildLauncher` when `Vishwakarma.exe` itself changed):
-     - Builds & CA-signs `Vishwakarma.exe` (launcher) and embeds it + the freshly signed `Stable` payload `.zip` into `Vishwakarma_UserSetup_win10_win11_x64.exe`, CA-signs the setup exe, and uploads it to the `stable` GitHub Release.
-   - Because this runs only quarterly (or on launcher/EULA updates), the website Download button keeps a constant URL and a long-lived SHA-256 hash.
-4. **Future Goal — Reproducible Builds (Local `Stable` ↔ CI `BetaTest` Hash Match):**
+   - **Command 2 — First v2 release / Quarterly offline installer refresh** (builds & CA-signs frozen `Vishwakarma.exe`, `VishwakarmaCore.dll`, `VishwakarmaExtension.exe`, and `Vishwakarma_UserSetup_win10_win11_x64.exe`, Ed448-signs `Vishwakarma_release_details.json`, and publishes to the `stable` GitHub Release):
+     ```powershell
+     # Using a PFX file:
+     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
+       -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned `
+       -PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>" `
+       -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
+
+     # Or using a CA hardware token / Windows certificate store (YubiKey / SimplySign):
+     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
+       -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned `
+       -CertThumbprint "<YOUR_CERT_SHA1_THUMBPRINT>" `
+       -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
+     ```
+     *(When `Vishwakarma.exe` itself changes, bump `VW_LAUNCHER_VERSION` in `code-core/LauncherHostApi.h` and add `-IncludeLauncherUpdate -LauncherVersion <N>` to this command: `GenerateRelease.ps1` rebuilds and CA-signs the launcher, publishes it as `Vishwakarma_launcher_v<N>_win_x64.exe`, and adds the `"launcher"` block to the signed manifest so existing installs self-update their launcher automatically on the next update check. `-BuildLauncher` is implied by `-IncludeLauncherUpdate`.)*
+   - **Command 3 — Regular weekly Tuesday `Stable` release** (leaves the frozen `Vishwakarma.exe` launcher and quarterly offline setup untouched — only builds, CA-signs, packages, Ed448-signs, and publishes the new Tuesday payload zip + manifest to `stable`):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
+       -Channel Stable -Publish -RequireSigned `
+       -CertThumbprint "<YOUR_CERT_SHA1_THUMBPRINT>" `
+       -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
+     ```
+     *(Replace `-CertThumbprint` with `-PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>"` if signing with a PFX; credentials can also be supplied via `RELEASE_SIGN_THUMBPRINT` / `RELEASE_SIGN_PFX_B64` / `RELEASE_SIGN_PASSWORD` / `MANIFEST_SIGN_KEY_PATH` / `MANIFEST_SIGN_PASSWORD` environment variables.)*
+   - Because Command 2 runs only quarterly (or on launcher/EULA updates), the website Download button (`https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_UserSetup_win10_win11_x64.exe`) keeps a constant URL and a long-lived SHA-256 hash.
+3. **Future Goal — Reproducible Builds (Local `Stable` ↔ CI `BetaTest` Hash Match):**
    - Goal: verify that Tuesday's locally-built `Stable` binary matches the exact binary built by GitHub Actions CI for the same commit before signing.
    - Planned MSVC/MSBuild switches when enabling reproducibility: `/Brepro` (linker) + `/experimental:deterministic` (compiler), `/PDBALTPATH:%_PDB%`, normalized `__FILE__` / path maps, and pinning identical Visual Studio toolset & Windows SDK versions between local and CI.
    - Because Authenticode embeds a signature inside the PE certificate table, reproducibility comparison compares the **pre-signing binary SHA-256** (or the PE Authenticode image digest) between the local `Stable` build and the `BetaTest` CI artifact of that commit.
+
+### Published Release Assets
+
+A GitHub Release holds payload zips, the signed manifest, the offline installer on quarterly refreshes, and — rarely — a launcher asset.
+
+| Asset | `stable` release | `nightly` release |
+| --- | --- | --- |
+| `Vishwakarma_payload_<FolderTag>_win_x64.zip` | New versioned zip each Tuesday; newest 3 retained | New versioned zip per commit; newest 3 retained |
+| `Vishwakarma_release_details.json` + `.sig` | Overwritten in place each run | Overwritten in place each run |
+| `Vishwakarma_UserSetup_win10_win11_x64.exe` | Only when `-BuildOfflineInstaller` is passed (quarterly) | Never |
+| `Vishwakarma_launcher_v<N>_win_x64.exe` | Only when `-IncludeLauncherUpdate` is passed (rare) | Never |
+
+**The launcher ships inside the installer, and is published as a standalone asset only when it changes.** Normally `Vishwakarma.exe` reaches a machine only through `Vishwakarma_UserSetup_win10_win11_x64.exe`, which embeds it together with the snapshot payload zip (carrying its own manifest + `.sig`), the EULA and the Privacy texts. The payload zip never contains the launcher, so a launcher change cannot ride a Tuesday payload upload. Instead, a launcher update is its own rare release step: bump `VW_LAUNCHER_VERSION` in `code-core/LauncherHostApi.h`, then run with `-BuildLauncher -IncludeLauncherUpdate -LauncherVersion <N>`. `GenerateRelease.ps1` publishes the CA-signed `Vishwakarma_launcher_v<N>_win_x64.exe` (versioned name, never pruned) and writes the manifest `"launcher"` block with its URL, size and SHA-256. Existing launchers whose built-in `VW_LAUNCHER_VERSION` is lower pick that asset up on their next update check, verify it against the Ed448-signed manifest, and swap `Vishwakarma.exe` via `.new`/`.old` (see item 8 above). A refreshed offline installer built from the same commit embeds the new launcher too.
+
+**Weekly runs leave the installer and launcher untouched.** Command 3 passes neither `-BuildOfflineInstaller` nor `-IncludeLauncherUpdate`, so neither the setup exe nor the launcher is added to the upload set, and the prune step only matches `Vishwakarma_payload_*.zip` (newest 3 kept). The published installer therefore survives Tuesday uploads byte-for-byte, and keeps working after the release-level manifest has moved on to newer payloads, because it carries its own copy of the payload zip, manifest and `.sig` inside the exe (`RCDATA` resource `202` in `VishwakarmaSetup.rc`). The one thing that changes the installer is a later run *with* `-BuildOfflineInstaller`: same filename, `--clobber`, no version suffix and no archive of the previous build.
 
 ## Philosophy
 
@@ -289,7 +330,7 @@ Phase 1 (v1) is currently implemented in `code-core/SoftwareUpdate.cpp` / `.h` (
 
 **Client does not verify Authenticode yet; SHA-256 + Ed448 are the security anchor.** Our current code signing certificate (`MV-CodeSigner-02`) chains to our own self-signed root, which is not in the Microsoft trust store, so `WinVerifyTrust` would fail on user machines. Binaries are Authenticode-signed (with RFC 3161 timestamp), while the updater trusts the Ed448 signature over the manifest plus SHA-256 hashes. `authenticodeRequired` is therefore `false` until a commercial Microsoft-trusted CA certificate is purchased (for `Stable`).
 
-**v1 update apply sequence (replaced in v2 by side-by-side folders).** In v1, the app stages a full setup exe and launches it with `--update` on restart, parking the running exe as `Vishwakarma.exe.old`. In v2, updates extract a plain `.zip` into `<YYYYMMDD>.<Channel>.<hash8>\` while the app runs; `--update` is no longer needed for normal updates, and `.old` swap is kept only for rare `Vishwakarma.exe` launcher self-updates.
+**v1 update apply sequence (replaced in v2 by side-by-side folders).** In v1, the app stages a full setup exe and launches it with `--update` on restart, parking the running exe as `Vishwakarma.exe.old`. In v2, updates extract a plain `.zip` into `<YYYYMMDD>.<Channel>.<hash8>\` while the app runs; `--update` is no longer needed for normal updates, and the `.new`/`.old` swap is kept only for rare `Vishwakarma.exe` launcher self-updates.
 
 **Desktop shortcut is created at install time only.** Updates never recreate a shortcut the user deliberately deleted.
 

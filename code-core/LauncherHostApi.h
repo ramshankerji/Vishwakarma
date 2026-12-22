@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
-// Stable C-ABI contract between the frozen launcher (Vishwakarma.exe) and the
-// dynamically loaded core application library (VishwakarmaCore.dll).
+// Stable C-ABI contract between the frozen launcher (Jantar.exe) and the
+// dynamically loaded core application library (JantarCore.dll).
 // Design: website/content/software/release.md
 
 #include <cstdint>
@@ -22,8 +22,8 @@ struct VishwakarmaHostApi {
     uint32_t launcherVersion;       // VW_LAUNCHER_VERSION
     uint32_t flags;                 // VW_HOST_FLAG_*
 
-    const wchar_t* launcherDir;     // Folder containing Vishwakarma.exe
-    const wchar_t* versionDir;      // Folder containing VishwakarmaCore.dll + worker + extensions
+    const wchar_t* launcherDir;     // Folder containing Jantar.exe
+    const wchar_t* versionDir;      // Folder containing JantarCore.dll + worker + extensions
     const char*    activeChannel;   // "Stable", "BetaTest", or "Debug"
     const char*    folderTag;       // e.g. "20260707.Stable.a1b2c3d4" (empty in dev mode)
     int64_t        installedVersion;// Signed manifest integer version (0 in dev mode)

@@ -11,7 +11,7 @@ The system must support:
 * large object count
 * multi-tab desktop editing
 * server-hosted collaboration
-* local .yyy virtual-server collaboration
+* local .bha virtual-server collaboration
 * read-only references
 * catalog files
 * vendor data integration
@@ -32,7 +32,7 @@ META_DATA separates temporary memoryID / memoryIDContainer from saved persistedI
 * GPU/render geometry     = derived runtime/cache data, not engineering truth
 
 2. File types
-.yyy file: engineering truth, .yyy file is an engineering data file. It stores:
+.bha file: engineering truth, .bha file is an engineering data file. It stores:
 * engineering objects
 * engineering hierarchy inside the file
 * object payloads
@@ -40,14 +40,14 @@ META_DATA separates temporary memoryID / memoryIDContainer from saved persistedI
 * object lifecycle state
 * object tombstones
 * object-level sync metadata
-* external .yyy reference alias table
+* external .bha reference alias table
 * file identity
 * file integrity metadata
 * schema/catalog compatibility metadata
 * short-term transaction/change logs
 * compact permanent audit summaries
 
-A .yyy file can be opened directly by the desktop application. A .yyy file has single access level: If a user/process has write access to the .yyy file/session, it can modify anything inside that .yyy file. No folder-level permission exists inside a .yyy. No per-object permission exists inside a .yyy. A .yyy file may reference other .yyy files as read-only references. A .yyy file can store project engineering data, reference/catalog/template data etc. No separate catalog only and data only files. It can also have reference read-only model data such as IFC, STEP etc. Some .yyy files are shipped with the application and serve as standard catalogs. All .yyy and .zzz file will have permanent / unremovable reference to these files. This is to ensure compact data representation for standardized items (ex: ISMB300).  A .yyy file may contain internal engineering containers such as: These are engineering objects, not filesystem folders.
+A .bha file can be opened directly by the desktop application. A .bha file has single access level: If a user/process has write access to the .bha file/session, it can modify anything inside that .bha file. No folder-level permission exists inside a .bha. No per-object permission exists inside a .bha. A .bha file may reference other .bha files as read-only references. A .bha file can store project engineering data, reference/catalog/template data etc. No separate catalog only and data only files. It can also have reference read-only model data such as IFC, STEP etc. Some .bha files are shipped with the application and serve as standard catalogs. All .bha and .in file will have permanent / unremovable reference to these files. This is to ensure compact data representation for standardized items (ex: ISMB300).  A .bha file may contain internal engineering containers such as: These are engineering objects, not filesystem folders.
 * FOLDER
 * STRUCTURE
 * VESSEL
@@ -61,11 +61,11 @@ A .yyy file can be opened directly by the desktop application. A .yyy file has s
 * PLATE
 * MEMBER
 
-A .zzz file is a project/server administrative file. A .zzz file is opened only by the server version or server-hosting mode of the application. A .zzz file does not store engineering object payloads directly. Engineering data remains in .yyy files. A .zzz file does not store engineering object payloads directly. A .zzz may mount child .zzz projects, but the project graph must remain a tree/DAG without cycles. No circular project mounting is allowed. Engineering data remains in .yyy files. A .zzz server does not require graphics rendering capability. It stores:  
+A .in file is a project/server administrative file. A .in file is opened only by the server version or server-hosting mode of the application. A .in file does not store engineering object payloads directly. Engineering data remains in .bha files. A .in file does not store engineering object payloads directly. A .in may mount child .in projects, but the project graph must remain a tree/DAG without cycles. No circular project mounting is allowed. Engineering data remains in .bha files. A .in server does not require graphics rendering capability. It stores:  
 * project tree
 * folder hierarchy
-* mounted .yyy files
-* mounted child .zzz projects
+* mounted .bha files
+* mounted child .in projects
 * folder-level permissions
 * file-level permissions
 * vendor package integration
@@ -77,25 +77,25 @@ A .zzz file is a project/server administrative file. A .zzz file is opened only 
 3. Hosting and authority modes  
 There are two collaboration modes.
 
-3.1 Server-hosted .zzz mode. In this mode: central model server opens .zzz. .zzz references/mounts many .yyy files. clients connect to server. clients do not write .yyy files directly. server is the only persistent authority. Rules:
+3.1 Server-hosted .in mode. In this mode: central model server opens .in. .in references/mounts many .bha files. clients connect to server. clients do not write .bha files directly. server is the only persistent authority. Rules:
 * AutoSave is enabled.
 * All accepted changes are committed by the server.
 * Client RAM state is transient.
 * No local saved engineering copy exists.
 * No child/nested peer connection from client is allowed.
 
-That last rule is important. If client opened model through server-hosted .zzz, that client may not act as a secondary server for other peers. This prevents authority ambiguity, permission bypass, and sync loops. So:
-* .zzz server → client Allowed.
-* .zzz server → client → peer client Not allowed.
+That last rule is important. If client opened model through server-hosted .in, that client may not act as a secondary server for other peers. This prevents authority ambiguity, permission bypass, and sync loops. So:
+* .in server → client Allowed.
+* .in server → client → peer client Not allowed.
 
-3.2 Local .yyy virtual-server mode. In this mode: desktop client opens local .yyy file from disk. that desktop process becomes the virtual server/host. other network peers may connect/subscribe. the host process owns persistent writes to that local .yyy. Rules:  
+3.2 Local .bha virtual-server mode. In this mode: desktop client opens local .bha file from disk. that desktop process becomes the virtual server/host. other network peers may connect/subscribe. the host process owns persistent writes to that local .bha. Rules:  
 * AutoSave is enabled.
 * Host process is the authority.
-* Peers do not write the .yyy file directly.
+* Peers do not write the .bha file directly.
 * Peers send proposed transactions to host.
 * Host validates, commits, and publishes deltas.
 
-This gives one collaboration code path: client proposes transaction, authority commits transaction, authority publishes accepted result. The authority may be: central .zzz server OR local .yyy virtual server. But there is always exactly one persistent writer.
+This gives one collaboration code path: client proposes transaction, authority commits transaction, authority publishes accepted result. The authority may be: central .in server OR local .bha virtual server. But there is always exactly one persistent writer.
 
 4. AutoSave behavior  
 AutoSave is always enabled during connected editable sessions. There is no user-facing “save” operation for normal collaborative editing. A change becomes engineering-truth only after authority commit. User edits become:
@@ -115,12 +115,12 @@ Recommended UI states:
 * READ ONLY
 * PERMISSION DENIED
 
-4.1 Incremental `.yyy` Persistence Options (S1–S3) — Avoiding Full-File Rewrites
+4.1 Incremental `.bha` Persistence Options (S1–S3) — Avoiding Full-File Rewrites
 
-Today's MVP writer (`DataStorage::SaveTabToYyy`) rewrites the entire `object_store` table on every save (`DELETE FROM object_store` + full re-insert). That is unacceptable once a `.yyy` file reaches 1.5 GB (~10M objects) or when 5-minute AutoSave runs. Three incremental persistence designs were weighed, all fed from the exact same `TransactionCommit` / `ExecuteUndo` / `ExecuteRedo` chokepoints (`undo-redo.md` §4–§5) so interactive undo stays decoupled from disk/network writes:
+Today's MVP writer (`DataStorage::SaveTabToBha`) rewrites the entire `object_store` table on every save (`DELETE FROM object_store` + full re-insert). That is unacceptable once a `.bha` file reaches 1.5 GB (~10M objects) or when 5-minute AutoSave runs. Three incremental persistence designs were weighed, all fed from the exact same `TransactionCommit` / `ExecuteUndo` / `ExecuteRedo` chokepoints (`undo-redo.md` §4–§5) so interactive undo stays decoupled from disk/network writes:
 
-* **Option S1 — Per-Tab Dirty ID Set (`dirtyObjectIds`) + SQLite WAL `UPSERT`:** Each commit/undo/redo adds touched `memoryID`s into `tab.dirtyObjectIds` (8 bytes/object, zero duplicate payload RAM, automatically coalescing repeated edits to the same object). On Save or 5-minute AutoSave against an already-opened `.yyy` (with `PRAGMA journal_mode = WAL`), only those `K` dirty objects are encoded via `DataStorageCodec` and written in one SQLite transaction (`INSERT ... ON CONFLICT(object_id) DO UPDATE`, or `UPDATE object_store SET lifecycle_state = 1 WHERE object_id = ?` for soft-deletes of already-persisted rows; `isDeleted && persistedId == 0` is skipped). Moving 3 objects in a 1.5 GB file writes ~12 KB in < 2 ms. "Save As" (new file path) remains a full export.
-* **Option S2 — Unified `outboxQueue` Serving Both Local `.yyy` Writer and Network Server:** One forward transaction queue (`outboxQueue`, `undo-redo.md` §8.0 Option N2) drains into an Authority Sink: either the local SQLite writer (writing incremental `UPSERT`s + `transaction_log` / `object_change_log` / `audit_summary` rows) or the network transport to a `.zzz` server / `.yyy` virtual-server host. Realizes §3.2's single collaboration code path and gives local files full audit logs, at the cost of wiring the full transaction/audit tables upfront.
+* **Option S1 — Per-Tab Dirty ID Set (`dirtyObjectIds`) + SQLite WAL `UPSERT`:** Each commit/undo/redo adds touched `memoryID`s into `tab.dirtyObjectIds` (8 bytes/object, zero duplicate payload RAM, automatically coalescing repeated edits to the same object). On Save or 5-minute AutoSave against an already-opened `.bha` (with `PRAGMA journal_mode = WAL`), only those `K` dirty objects are encoded via `DataStorageCodec` and written in one SQLite transaction (`INSERT ... ON CONFLICT(object_id) DO UPDATE`, or `UPDATE object_store SET lifecycle_state = 1 WHERE object_id = ?` for soft-deletes of already-persisted rows; `isDeleted && persistedId == 0` is skipped). Moving 3 objects in a 1.5 GB file writes ~12 KB in < 2 ms. "Save As" (new file path) remains a full export.
+* **Option S2 — Unified `outboxQueue` Serving Both Local `.bha` Writer and Network Server:** One forward transaction queue (`outboxQueue`, `undo-redo.md` §8.0 Option N2) drains into an Authority Sink: either the local SQLite writer (writing incremental `UPSERT`s + `transaction_log` / `object_change_log` / `audit_summary` rows) or the network transport to a `.in` server / `.bha` virtual-server host. Realizes §3.2's single collaboration code path and gives local files full audit logs, at the cost of wiring the full transaction/audit tables upfront.
 * **Option S3 *(Recommended Path — S1 first, S2 when collaboration/audit lands)*:** Keep `undoRing` strictly for local interactive Undo/Redo. Implement Option S1 (`dirtyObjectIds` + SQLite WAL `UPSERT`) as the next storage milestone so 1.5 GB local files and 5-minute AutoSave become sub-millisecond with zero extra RAM. When Phase 7 collaboration and `transaction_log` / `audit_summary` arrive, attach Option S2's `outboxQueue` to the exact same `TransactionCommit` / `ExecuteUndo` / `ExecuteRedo` chokepoints without reshaping `DataStorageCodec` or `TransactionLog`.
 
 Note on `lifecycle_state = 1` (`SoftDeleted`) in SQLite: under incremental persistence, deleting or undoing an object that already exists on disk (`persistedId != 0`) updates its row to `lifecycle_state = 1` rather than hard-deleting it — preserving foreign keys, tombstones (§9), and `persistedId` identity if later redone (`lifecycle_state = 0`). Objects created and undone before ever reaching disk (`persistedId == 0 && isDeleted`) are simply skipped.
@@ -130,9 +130,9 @@ For server-connected clients: RAM model remains open during short network interr
 Since different clients may be subscribed to different sub folder, both may make independent changes to different engineering hierarchy even when disconnected, and successfully syncing latter.
 
 6. Permission model
-6.1 .yyy permission rule: A .yyy has no internal permission hierarchy. No per-object permission. No internal folder permission. Only accidental modification lock flags may exist inside .yyy. These locks are implemented in application part of the code, not database layer.  
+6.1 .bha permission rule: A .bha has no internal permission hierarchy. No per-object permission. No internal folder permission. Only accidental modification lock flags may exist inside .bha. These locks are implemented in application part of the code, not database layer.  
 
-6.2 .zzz permission rule: All real authorization belongs to .zzz / model server. Permissions may be inherited and overridden. Effective permissions are calculated by the server. Child .zzz permissions may be overridden by parent .zzz, subject to project policy. No per-object permissions. Permissions exist at: project root / folder / mounted .yyy file / mounted child .zzz
+6.2 .in permission rule: All real authorization belongs to .in / model server. Permissions may be inherited and overridden. Effective permissions are calculated by the server. Child .in permissions may be overridden by parent .in, subject to project policy. No per-object permissions. Permissions exist at: project root / folder / mounted .bha file / mounted child .in
 
 7. Object identity system
 7.1 Runtime ID: Properties:
@@ -144,11 +144,11 @@ Since different clients may be subscribed to different sub folder, both may make
 
 The code already follows this pattern by assigning memoryID at object construction and using it in geometry data.
 
-7.2 Persistent local object ID: Persistent engineering identity inside one .yyy: local_object_id. Properties:
+7.2 Persistent local object ID: Persistent engineering identity inside one .bha: local_object_id. Properties:
 * stored as INTEGER / uint64_t
 * 0 is invalid/null, and **everything below 2^32 is invalid** — the truncation guard
-* unique inside one .yyy file
-* assigned only by authority: server or local .yyy virtual-server host
+* unique inside one .bha file
+* assigned only by authority: server or local .bha virtual-server host
 * monotonic within its band
 * not reused during active project life
 
@@ -163,7 +163,7 @@ The code already follows this pattern by assigning memoryID at object constructi
 | [2^42, 2^48) | permanent | the authority, sequentially |
 | ≥ 2^48 | reserved, top 16 bits zero | nobody |
 
-Two consequences for this document. **A 40-bit CHECK constraint cannot hold a permanent id** — see §14. And a **company's own catalog is not the catalogue band**: company catalogue items are ordinary engineering objects in an ordinary .yyy, drawing ordinary local and permanent ids. The catalogue band is application-shipped data only.
+Two consequences for this document. **A 40-bit CHECK constraint cannot hold a permanent id** — see §14. And a **company's own catalog is not the catalogue band**: company catalogue items are ordinary engineering objects in an ordinary .bha, drawing ordinary local and permanent ids. The catalogue band is application-shipped data only.
 
 Local-band ids are **provisional**. When the work reaches the authority it assigns permanent ids and the client updates its memory; references inside that file are rewritten in the same transaction. This is file-internal only, because nothing outside a file may name a provisional id (§7.3 rule below).
 
@@ -171,7 +171,7 @@ Local-band ids are **provisional**. When the work reaches the authority it assig
 
 Do not recycle object IDs during normal operation. Reason: Recycling IDs can make old external references resolve to a wrong new object. Wrong object resolution is worse than missing/deleted resolution.  
 
-7.3 Object references — NOT packed. Amended 2026-08-26. The earlier packed 64-bit reference (8 reserved bits, 16-bit file_alias, 40-bit local_object_id) is **withdrawn**. Three reasons, any one sufficient: a .zzz project may reference more than 2^32 files, so any fixed alias width is a ceiling that will be hit; permanent ids run to 2^48 and do not fit in 40 bits (§7.2); and packing forces every object schema to understand aliasing.
+7.3 Object references — NOT packed. Amended 2026-08-26. The earlier packed 64-bit reference (8 reserved bits, 16-bit file_alias, 40-bit local_object_id) is **withdrawn**. Three reasons, any one sufficient: a .in project may reference more than 2^32 files, so any fixed alias width is a ceiling that will be hit; permanent ids run to 2^48 and do not fit in 40 bits (§7.2); and packing forces every object schema to understand aliasing.
 
 What replaces it:
 
@@ -181,16 +181,16 @@ What replaces it:
 So **every reference field in every payload is one plain same-file id**, and only the proxy payload understands aliasing. Ten objects referring to the same foreign target share one proxy.
 
 Alias values keep only their two reserved meanings:
-file_alias = 0 :same .yyy file. On a proxy this means a **repair proxy** — a RAM-only stand-in the loader built for a same-file reference that failed to resolve, never written to disc (§14.4)
+file_alias = 0 :same .bha file. On a proxy this means a **repair proxy** — a RAM-only stand-in the loader built for a same-file reference that failed to resolve, never written to disc (§14.4)
 file_alias = 1 :temporary same-file reference, RAM/transaction only, forbidden in committed persistent payload
 file_alias >= 2 : external file alias, resolved through external_file table. **No upper bound.** These are the **authored** proxies, and the only kind that is persisted
 
-Rules: a foreign reference may target a **mounted catalog .yyy, never a sibling project**. A foreign reference may only target a **permanent** id — pointing a proxy at a provisional local-band id or an alias-1 temporary fossilizes a number that is about to change. One proxy per (fileAlias, targetObjectId) per file.
+Rules: a foreign reference may target a **mounted catalog .bha, never a sibling project**. A foreign reference may only target a **permanent** id — pointing a proxy at a provisional local-band id or an alias-1 temporary fossilizes a number that is about to change. One proxy per (fileAlias, targetObjectId) per file.
 
 Important distinction: object_store.object_id stores only local object ID. The alias belongs to the referencing file, not the target object. Full design: `id.md` §5.
 
 8. External file references
-A .yyy may refer to other .yyy files. External file aliases are local to each .yyy. Example: In file A, catalog file C may be alias 7. In file B, the same catalog file C may be alias 12. Therefore aliases are not global. External reference resolution result must support: 
+A .bha may refer to other .bha files. External file aliases are local to each .bha. Example: In file A, catalog file C may be alias 7. In file B, the same catalog file C may be alias 12. Therefore aliases are not global. External reference resolution result must support: 
 * resolved
 * missing
 * deleted
@@ -222,7 +222,7 @@ Authority assigns: persistent object IDs, transaction_id, transaction_seq, chang
 
 Do not initially implement automatic property-level merge for engineering objects unless the object type is known safe.
 
-10.4 Subscriptions. Clients may subscribe to: entire .yyy file / folder subtree/ object set / object type / viewport/spatial region, later
+10.4 Subscriptions. Clients may subscribe to: entire .bha file / folder subtree/ object set / object type / viewport/spatial region, later
 
 Authority publishes:
 * transaction_id
@@ -238,8 +238,8 @@ Authority publishes:
 THIS SECTION IS NOT STREAMLINED TO SUPPORT DIFFERENT CLIENTS EDITING DIFFERENT INDEPENDENT FOLDERS. TO BE IMPLEMENTED LATTER.
 Full transaction/change logs do not need to live forever.
 Recommended defaults:
-* local .yyy virtual-server mode:  object_change_log retained 30 days
-* server-hosted .zzz mode: object_change_log retained 30-90 days, configurable
+* local .bha virtual-server mode:  object_change_log retained 30 days
+* server-hosted .in mode: object_change_log retained 30-90 days, configurable
 * object_undo_log: 7-30 days, configurable
 * audit_summary: retained for project life or forever
 * tombstones: retained much longer than transaction logs
@@ -294,14 +294,20 @@ Optional64 is RAM-only; it supports fixed/dynamic optional properties with compa
 
 Use object_store, not DATA.
 
-14. .yyy SQLite schema
-Below is the proposed complete .yyy schema. This is schema specification, not implementation code.
+14. .bha SQLite schema
+Below is the proposed complete .bha schema. This is schema specification, not implementation code.
 
-14.1 Pragmas: Recommended when creating/opening .yyy:
+14.1 Pragmas: Recommended when creating/opening .bha:
 * PRAGMA foreign_keys = ON;
 * PRAGMA journal_mode = WAL;
 * PRAGMA synchronous = NORMAL;
 * PRAGMA temp_store = MEMORY;
+* PRAGMA application_id = 0x4D564248;
+
+The `.bha` file magic stays SQLite's standard 16-byte `SQLite format 3\0` header. The
+application_id at header offset 68 is `0x4D564248` — ASCII `MVBH` (Mission Vishwakarma BHA) —
+and identifies the file as a `.bha` engineering database. `.in` files use `0x4D56494E` (`MVIN`,
+§15).
 
 For server-authoritative writes requiring stronger durability, use:
 
@@ -332,9 +338,9 @@ Required keys:
 * compression_mode
 * retention_policy
 
-14.3 external_file: Maps local 16-bit file aliases to external .yyy files.
+14.3 external_file: Maps local 16-bit file aliases to external .bha files.
 
-Amended 2026-08-26: the alias upper bound is **lifted** (§7.3). A .zzz project may reference any number of files.
+Amended 2026-08-26: the alias upper bound is **lifted** (§7.3). A .in project may reference any number of files.
 
 CREATE TABLE external_file (
     external_file_alias INTEGER PRIMARY KEY
@@ -800,7 +806,7 @@ CREATE TABLE integrity_issue (
     resolution_note   TEXT
 );
 
-14.19 .yyy indexes
+14.19 .bha indexes
 CREATE INDEX idx_object_parent_live
 ON object_store(parent_id, object_id)
 WHERE lifecycle_state = 0;
@@ -846,10 +852,13 @@ ON reference_index(target_file_alias, target_object_id);
 CREATE INDEX idx_reference_source
 ON reference_index(source_object_id);
 
-15. .zzz SQLite schema
-A .zzz file stores administrative/project truth.
+15. .in SQLite schema
+A .in file stores administrative/project truth. Like .bha, it is an ordinary SQLite database
+identified in the SQLite header by `PRAGMA application_id = 0x4D56494E;` — ASCII `MVIN`
+(Mission Vishwakarma IN) — alongside the standard `SQLite format 3\0` file magic. Use the same
+pragmas as §14.1 with `MVIN` as `application_id`.
 
-15.1 .zzz project_info
+15.1 .in project_info
 CREATE TABLE project_info ( key   TEXT PRIMARY KEY, value BLOB NOT NULL);
 
 Required keys:
@@ -893,10 +902,10 @@ CREATE TABLE project_folder (
         REFERENCES project_folder(folder_id)
 );
 
-Rules: Folders in .zzz are administrative containers. They are not engineering objects. They hold mounted .yyy files and child .zzz projects.
+Rules: Folders in .in are administrative containers. They are not engineering objects. They hold mounted .bha files and child .in projects.
 
-15.3 mounted_yyy: Files mounted into the project.  
-CREATE TABLE mounted_yyy (
+15.3 mounted_bha: Files mounted into the project.  
+CREATE TABLE mounted_bha (
     mounted_file_id  INTEGER PRIMARY KEY AUTOINCREMENT,
 
     parent_folder_id INTEGER NOT NULL,
@@ -938,11 +947,11 @@ Suggested role:
 4 = reference_model
 5 = template
 6 = archive
-15.4 mounted_zzz
+15.4 mounted_in
 
 Child project/vendor package mount table.
 
-CREATE TABLE mounted_zzz (
+CREATE TABLE mounted_in (
     mounted_project_id INTEGER PRIMARY KEY AUTOINCREMENT,
 
     parent_folder_id   INTEGER NOT NULL,
@@ -973,7 +982,7 @@ CREATE TABLE mounted_zzz (
         REFERENCES project_folder(folder_id)
 );
 
-Rules: No circular mounting. Parent .zzz may inherit or override child permissions by policy. Child .zzz remains separately identifiable.
+Rules: No circular mounting. Parent .in may inherit or override child permissions by policy. Child .in remains separately identifiable.
 
 15.5 principal: Users, groups, services.  
 CREATE TABLE principal (
@@ -1045,8 +1054,8 @@ Suggested target_kind:
 
 1 = project_root
 2 = folder
-3 = mounted_yyy
-4 = mounted_zzz
+3 = mounted_bha
+4 = mounted_in
 
 Suggested rule_effect:
 
@@ -1118,21 +1127,21 @@ CREATE TABLE project_audit_summary (
     transaction_hash      BLOB
 );
 
-15.11 .zzz indexes
+15.11 .in indexes
 CREATE INDEX idx_project_folder_parent
 ON project_folder(parent_folder_id, display_order);
 
-CREATE INDEX idx_mounted_yyy_folder
-ON mounted_yyy(parent_folder_id, display_name);
+CREATE INDEX idx_mounted_bha_folder
+ON mounted_bha(parent_folder_id, display_name);
 
-CREATE INDEX idx_mounted_yyy_uuid
-ON mounted_yyy(file_uuid);
+CREATE INDEX idx_mounted_bha_uuid
+ON mounted_bha(file_uuid);
 
-CREATE INDEX idx_mounted_zzz_folder
-ON mounted_zzz(parent_folder_id, display_name);
+CREATE INDEX idx_mounted_in_folder
+ON mounted_in(parent_folder_id, display_name);
 
-CREATE INDEX idx_mounted_zzz_uuid
-ON mounted_zzz(child_project_uuid);
+CREATE INDEX idx_mounted_in_uuid
+ON mounted_in(child_project_uuid);
 
 CREATE INDEX idx_permission_principal
 ON permission_rule(principal_id);
@@ -1201,10 +1210,10 @@ schema_unsupported
 corrupt_payload
 
 18. Server/client restriction summary
-18.1 Server-hosted .zzz
+18.1 Server-hosted .in
 Allowed: 
-* server opens .zzz
-* server opens/mounts .yyy files
+* server opens .in
+* server opens/mounts .bha files
 * client connects to server
 * client edits through AutoSave transactions
 * server persists
@@ -1214,36 +1223,36 @@ Forbidden:
 * client saving local authoritative copy
 * client acting as child server
 * peer connecting through client
-* client writing .yyy directly
-* client bypassing .zzz permissions
+* client writing .bha directly
+* client bypassing .in permissions
 
-18.2 Local .yyy virtual server
+18.2 Local .bha virtual server
 Allowed:
-* desktop opens local .yyy
+* desktop opens local .bha
 * desktop becomes authority
 * network peers connect to it
-* AutoSave commits to local .yyy through host
+* AutoSave commits to local .bha through host
 * host publishes deltas
 
 Forbidden:  
-* peers writing .yyy file directly
-* multiple independent writers to same .yyy
+* peers writing .bha file directly
+* multiple independent writers to same .bha
 * per-object permission
 * nested server chain beyond local host policy
 
 19. Current finalized rules
 These are the strongest finalized rules so far:  
-* .yyy is engineering truth.
-* .zzz is administrative/project truth.
+* .bha is engineering truth.
+* .in is administrative/project truth.
 * Protobuf is persistent object payload.
 * FlatBuffers is sync/transport.
 * Optional64 is RAM-only.
 * AutoSave is always enabled in editable connected sessions.
-* Server-hosted .zzz clients cannot host child peer sessions.
-* Local .yyy opened from disk may act as virtual server.
+* Server-hosted .in clients cannot host child peer sessions.
+* Local .bha opened from disk may act as virtual server.
 * No per-object permission.
-* No folder permission inside .yyy.
-* Permissions live in .zzz only.
+* No folder permission inside .bha.
+* Permissions live in .in only.
 * Persistent object IDs are server/host assigned.
 * Client temporary IDs are RAM/transaction-only.
 * Object IDs are not recycled during active project life.

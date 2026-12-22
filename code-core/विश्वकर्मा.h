@@ -154,7 +154,7 @@ struct DATASETTAB {
     float color[4] = {};
     float colorHue = 0;
 
-    // Each opened dataSet is considered / shown as a TAB. It could consist of multiple .yyy & .zzz file.
+    // Each opened dataSet is considered / shown as a TAB. It could consist of multiple .bha & .in file.
     // It could either load from local disc attached to OS OR loaded from remote network share OR loaded from same application running on other computer on network.
     // Network share is different because we don't want to submit overburden remote shared server with design calculation transient files.
     
@@ -554,7 +554,7 @@ CreateEngineeringTab, and wWinMain's direct spawn of the startup tab - demo obje
 tab being round-tripped and are then written into the output file, where the comparison correctly
 reports objects that appeared from nowhere.
 Always false in Release; the environment is not consulted there.
-See validations/yyy_roundtrip/README.md. */
+See validations/bha_roundtrip/README.md. */
 inline bool RoundTripModeRequested() {
 #ifdef _DEBUG
     wchar_t buffer[MAX_PATH] = {};

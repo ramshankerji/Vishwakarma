@@ -485,14 +485,14 @@ This document is the base specification for `PropertyID` band assignments (mirro
   - *Pros:* Compile-time `static_assert` against protoc-generated constants; 1-byte wire tags.
   - *Cons:* Protobuf field numbers are per-message local (`Line2D.line_weight = 5` vs
     `Circle2D.line_weight = 4` vs `Polygon2D.line_weight = 6`), so they **cannot** identify shared
-    properties across mixed types during multi-selection. Also forced breaking all existing `.yyy`
+    properties across mixed types during multi-selection. Also forced breaking all existing `.bha`
     files and collided with the `Placement = 20` convention on types like `Tee`.
 - **Option P3 — Global `PropertyID` Also Used as `.proto` Wire Tag (*Rejected*):**
   - *Idea:* Use the global `PropertyID` enum values directly as `.proto` field numbers in every
     message (e.g., `float line_weight = 5;` or `double radius = 1050;`).
   - *Pros:* One single integer across RAM descriptors, UI, Undo, `.proto`, and Sync.
   - *Cons:* Protobuf tags `>= 16` cost 2 bytes on wire (`>= 2048` cost 3 bytes) instead of 1 byte,
-    inflating persisted BLOBs across 10M–1B objects; breaks all existing `.yyy` files; and still
+    inflating persisted BLOBs across 10M–1B objects; breaks all existing `.bha` files; and still
     forces unrolling composite `Point3F`/`Color4F` messages.
 
 ### 2. Multi-Selection & Mixed-Type UI — Option U2 (LOCKED)
@@ -574,7 +574,7 @@ When multiple objects are selected (e.g., 1 `Line2D` + 1 `Circle2D`, or 500 Line
 
 | Step | Deliverable | Status |
 |---|---|---|
-| **0** | Retire `void*` → `META_DATA*`; apply **Placement C** (move 2D codecs into `डेटा-सामान्य-2D.cpp` and move all property descriptor tables to per-domain `.cpp` files) | **SHIPPED** — Debug x64 0 warnings, `.yyy` round-trip 5/5 PASS |
+| **0** | Retire `void*` → `META_DATA*`; apply **Placement C** (move 2D codecs into `डेटा-सामान्य-2D.cpp` and move all property descriptor tables to per-domain `.cpp` files) | **SHIPPED** — Debug x64 0 warnings, `.bha` round-trip 5/5 PASS |
 | **1** | Add `PropertyID` (`enum class PropertyID : uint32_t` in `PropertyID.h`), O(1) `FindPropertyTable`, inclusive `[minValue, maxValue]` bounds, and migrate all tables & edit protocol to `PropertyID` | **SHIPPED** |
 | **2** | Add `PropertyFieldKind` (`Real`, `Float`, `Int`, `Uint`, `Bool`, `Enum`, `ColorABGR`, `Utf8String`), `PropertyEnumOption`, `getString`/`setString`; expose full editable 2D tables (`Line2D`, `Polyline2D`, `Polygon2D`, `Circle2D`, `Ellipse2D`, `Arc2D`, `Text2D`) with live `LineWeight`/`LineWeightMode`/`Color` + Undo/Redo + `Cad2DBuildGpuCommandForObject` / `Cad2DRebuildContainerTextForGpu` upserts | **SHIPPED** |
 | **3** | Implement **T2** `PropertyPaneSnapshotChannel` on `DATASETTAB` (engineering thread publishes double-buffered `PropertyPaneSnapshot`; render thread reads lock-free in steady state, never touching `storageObjectsMutex`; `Cad2DReadPaneSelection` retired) + vertical mouse-wheel scrolling and scrollbar thumb | **SHIPPED** |

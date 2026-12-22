@@ -352,7 +352,7 @@ public:
     compacted without scanning the tab. Caller keeps size <= LARGE_ALLOC_THRESHOLD - 16. */
     std::byte* AllocateDynamicBlob(uint32_t size, uint32_t memoryGroupNo,
         uint64_t ownerMemoryID, DynamicBlobSlotKind slotKind, uint16_t slotSubIndex = 0);
-    /* Pre-commits enough 4 MB chunks for an upcoming bulk allocation (e.g. DXF import, .yyy load,
+    /* Pre-commits enough 4 MB chunks for an upcoming bulk allocation (e.g. DXF import, .bha load,
     1M-line stress) under one global lock hold, avoiding repeated OS commits mid-loop. */
     void PrecommitPages(uint32_t memoryGroupNo, ArenaPageType pageType, uint64_t expectedBytes);
     void Free(std::byte* userPtr);//Free the memory allocated at the pointer.

@@ -13,7 +13,7 @@ build/
 AGENTS.override.md
 GEMINI.local.md
 CLAUDE.local.md
-# Round-trip test fixtures and their outputs (validations/yyy_roundtrip regenerates them).
+# Round-trip test fixtures and their outputs (validations/bha_roundtrip regenerates them).
 SampleFiles/
 
 ################################################################################

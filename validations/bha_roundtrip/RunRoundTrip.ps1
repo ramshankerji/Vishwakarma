@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Save/load round-trip test for .yyy project files.
+    Save/load round-trip test for .bha project files.
 
 .DESCRIPTION
     For every fixture in SampleFiles\, launches the Debug build with VISHWAKARMA_ROUNDTRIP_IN /
@@ -16,11 +16,11 @@
     process. That is why the hook communicates through "<out>.status" instead.
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File validations\yyy_roundtrip\RunRoundTrip.ps1
+    powershell -ExecutionPolicy Bypass -File validations\bha_roundtrip\RunRoundTrip.ps1
 
 .EXAMPLE
     # One fixture, and leave the application open afterwards to look at what it loaded.
-    ... -File validations\yyy_roundtrip\RunRoundTrip.ps1 -Only 02_asset_instance.yyy -KeepOpen
+    ... -File validations\bha_roundtrip\RunRoundTrip.ps1 -Only 02_asset_instance.bha -KeepOpen
 #>
 [CmdletBinding()]
 param(
@@ -38,19 +38,19 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot   = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $sampleDir  = Join-Path $repoRoot 'SampleFiles'
-$exePath    = Join-Path $repoRoot 'build\Debug\Vishwakarma.exe'
+$exePath    = Join-Path $repoRoot 'build\Debug\Jantar.exe'
 $checker    = Join-Path $PSScriptRoot 'check_roundtrip.py'
 $outDir     = Join-Path $sampleDir 'roundtrip-out'
 
 if (-not (Test-Path $exePath)) {
-    throw "Debug build not found at $exePath. Build it first: MSBuild code-core\Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false"
+    throw "Debug build not found at $exePath. Build it first: MSBuild code-core\Jantar.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false"
 }
 if (-not (Test-Path $sampleDir)) {
-    throw "No SampleFiles directory. Run: python validations\yyy_roundtrip\make_fixtures.py"
+    throw "No SampleFiles directory. Run: python validations\bha_roundtrip\make_fixtures.py"
 }
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 
-$fixtures = Get-ChildItem -Path $sampleDir -Filter '*.yyy' | Where-Object { -not $_.PSIsContainer }
+$fixtures = Get-ChildItem -Path $sampleDir -Filter '*.bha' | Where-Object { -not $_.PSIsContainer }
 if ($Only) {
     $fixtures = $fixtures | Where-Object { $_.Name -eq $Only }
 } elseif (-not $IncludeKnownDefects) {

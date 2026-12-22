@@ -1,6 +1,6 @@
 ---
 name: asset2d-system
-description: "Asset2D non-parametric assets DONE: parent-linkage model, hidden masters (container 0), two-phase .yyy load, reusable BuildUIDropdown + Insert Asset pane; MVP limitations list"
+description: "Asset2D non-parametric assets DONE: parent-linkage model, hidden masters (container 0), two-phase .bha load, reusable BuildUIDropdown + Insert Asset pane; MVP limitations list"
 metadata: 
   node_type: memory
   type: project
@@ -28,7 +28,7 @@ clicking an instance member selects the whole instance via parentObjectId scan.
 - **Gotcha 1**: FK is checked per INSERT statement → definition/insert rows must be pushed into
   `rows` BEFORE the geometry rows referencing them (done in BuildRowsFromTab).
 - **Gotcha 2**: member rows can have LOWER object_ids than their owning insert (originals predate
-  asset creation) → LoadYyyIntoTab buffers all 2D geometry and appends in a second phase after the
+  asset creation) → LoadBhaIntoTab buffers all 2D geometry and appends in a second phase after the
   full scan (`resolve2DGeometryParent`); never revert to inline appends or late copy-thread
   upserts will clobber corrected containers.
 - schema_catalog_version bumped 7→8.

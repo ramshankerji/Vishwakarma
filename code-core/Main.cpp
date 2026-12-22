@@ -165,46 +165,46 @@ DATASETTAB* GetActiveTabForUIAction() {
 std::wstring FileNameFromPath(const std::wstring& path) {
     try {
         std::wstring fileName = std::filesystem::path(path).filename().wstring();
-        return fileName.empty() ? L"Untitled.yyy" : fileName;
+        return fileName.empty() ? L"Untitled.bha" : fileName;
     } catch (...) {
-        return L"Untitled.yyy";
+        return L"Untitled.bha";
     }
 }
 
-std::wstring ShowSaveYyyDialog(const DATASETTAB& tab) {
+std::wstring ShowSaveBhaDialog(const DATASETTAB& tab) {
     wchar_t fileName[MAX_PATH] = {};
     std::wstring initialName = tab.storageFilePath.empty()
-        ? (tab.fileName.empty() ? L"Untitled.yyy" : tab.fileName)
+        ? (tab.fileName.empty() ? L"Untitled.bha" : tab.fileName)
         : tab.storageFilePath;
 
     if (std::filesystem::path(initialName).extension().empty()) {
-        initialName += L".yyy";
+        initialName += L".bha";
     }
     wcsncpy_s(fileName, MAX_PATH, initialName.c_str(), _TRUNCATE);
 
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = FirstActiveWindowHandle();
-    ofn.lpstrFilter = L"Vishwakarma files (*.yyy)\0*.yyy\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Vishwakarma files (*.bha)\0*.bha\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = fileName;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"yyy";
+    ofn.lpstrDefExt = L"bha";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
     if (!GetSaveFileNameW(&ofn)) return {};
     return fileName;
 }
 
-std::wstring ShowOpenYyyDialog() {
+std::wstring ShowOpenBhaDialog() {
     wchar_t fileName[MAX_PATH] = {};
 
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = FirstActiveWindowHandle();
-    ofn.lpstrFilter = L"Vishwakarma files (*.yyy)\0*.yyy\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Vishwakarma files (*.bha)\0*.bha\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = fileName;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"yyy";
+    ofn.lpstrDefExt = L"bha";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
     if (!GetOpenFileNameW(&ofn)) return {};
@@ -410,11 +410,11 @@ void SaveActiveTabToStorage() {
     if (!tab) return;
 
     std::wstring path = tab->storageFilePath;
-    if (path.empty()) path = ShowSaveYyyDialog(*tab);
+    if (path.empty()) path = ShowSaveBhaDialog(*tab);
     if (path.empty()) return;
 
     std::string error;
-    if (!DataStorage::Instance().SaveTabToYyy(*tab, path, &error)) {
+    if (!DataStorage::Instance().SaveTabToBha(*tab, path, &error)) {
         MessageBoxA(FirstActiveWindowHandle(), error.c_str(), "Save failed", MB_OK | MB_ICONERROR);
         return;
     }
@@ -425,14 +425,14 @@ void SaveActiveTabToStorage() {
 }
 
 void OpenStorageFileInNewTab() {
-    std::wstring path = ShowOpenYyyDialog();
+    std::wstring path = ShowOpenBhaDialog();
     if (path.empty()) return;
 
     DATASETTAB* tab = CreateEngineeringTab(FileNameFromPath(path), path, false);
     if (!tab) return;
 
     std::string error;
-    if (!DataStorage::Instance().LoadYyyIntoTab(*tab, path, &error)) {
+    if (!DataStorage::Instance().LoadBhaIntoTab(*tab, path, &error)) {
         MessageBoxA(FirstActiveWindowHandle(), error.c_str(), "Open failed", MB_OK | MB_ICONERROR);
     }
 }
@@ -846,7 +846,7 @@ LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);// Forward declarations of 
 
 float GetTopRibbonHeightPxForWindow(const SingleUIWindow* window);
 
-// Entry point exported from VishwakarmaCore.dll and invoked by the frozen Vishwakarma.exe launcher.
+// Entry point exported from JantarCore.dll and invoked by the frozen Jantar.exe launcher.
 extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
     HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow, const VishwakarmaHostApi* hostApi)
 {
@@ -1037,7 +1037,7 @@ extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
         exactly one Scene3D to every fixture that did not already contain one - which the
         comparison correctly reported as an object that appeared from nowhere. File > Open never
         hits this because CreateEngineeringTab records the path; this makes the driver match.
-        Debug-only, and false in every ordinary run; see validations/yyy_roundtrip/README.md. */
+        Debug-only, and false in every ordinary run; see validations/bha_roundtrip/README.md. */
         if (RoundTripModeRequested()) {
             allTabs[1].autoGenerateRandomGeometry = false;
             wchar_t roundTripSource[MAX_PATH] = {};

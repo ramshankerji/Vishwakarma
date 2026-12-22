@@ -20,11 +20,11 @@ re-derive their content into memory — this file holds only what the repo does 
   - `DATASETTAB::storageObjects2D` (sorted by `memoryID`, guarded under `_DEBUG`, searched in `O(log N)` by `FindGeometryObject2D` & `ResolveObject`) replaced all 9 vectors and `recordIndex`.
   - `RenderPage2D-DirectX12` is fully decoupled from `डेटा-सामान्य-2D.h` with **zero mutexes** in the 2D copy/render pipelines; live tool preview publishes via lock-free RCU (`activePreview` retired behind `gSafeRetireFence`).
   - Application Tab **Stats** view reports live per-`ArenaPageType` 4 MB chunk counts (verified returning to 0 on tab close).
-  - **One small deferred item:** `LoadYyyIntoTab` into an already-populated live tab clears `storageObjects*` and GPU pages (`EnqueueCad2DClearTab`) but leaves old arena chunks committed until tab close (cannot safely call `notifyTabClosed` while the tab's engineering thread is live without a quiesce barrier).
+  - **One small deferred item:** `LoadBhaIntoTab` into an already-populated live tab clears `storageObjects*` and GPU pages (`EnqueueCad2DClearTab`) but leaves old arena chunks committed until tab close (cannot safely call `notifyTabClosed` while the tab's engineering thread is live without a quiesce barrier).
 
 ## The migration technique that worked — reusable
 
-1. **Build the oracle first** ([[yyy-roundtrip-harness]]), before touching anything.
+1. **Build the oracle first** ([[bha-roundtrip-harness]]), before touching anything.
 2. **Pilot ONE type end to end**, then do the rest. The pilot is what reveals the shape.
 3. **A phased migration needs an accessor bridge.** Generic code (lambdas taking `auto&`) can name
    neither spelling while types are half-migrated. Getters/setters overloaded on `const META_DATA&`
@@ -60,7 +60,7 @@ re-derive their content into memory — this file holds only what the repo does 
   `राम::id2MemoryMap`, `MemoryIDMap` and `ReferenceID` are three dead mechanisms for that same job.
   This is exactly what the next session builds.
 - **`storageObjects3D` is sorted by memoryId** (append-only + monotonic ids), guarded by a `_DEBUG`
-  `[3d][warn]` at the append sites. The `.yyy`-load site has still never executed.
+  `[3d][warn]` at the append sites. The `.bha`-load site has still never executed.
 - **A third append site exists**, `FlushGeneratedGeometryBatch`, with no sortedness check.
 - **2D's render layer structurally depends on the 2D object model** because CommandToCopyThread2D
   carries records and the copy thread generates geometry; 3D's carries pre-baked vertices. That
@@ -77,5 +77,5 @@ re-derive their content into memory — this file holds only what the repo does 
 - **The app hangs during GPU/UI init when only ONE monitor is present** (never reaches "Hello....").
   Cost a whole debugging session. See [[dev-machine-monitors]].
 
-Related: [[yyy-roundtrip-harness]], [[properties-pane-plan]], [[undo-redo-design]],
-[[snapping-ambient-grid]], [[yyy-file-inspection]], [[commandline-build]], [[user-working-style]].
+Related: [[bha-roundtrip-harness]], [[properties-pane-plan]], [[undo-redo-design]],
+[[snapping-ambient-grid]], [[bha-file-inspection]], [[commandline-build]], [[user-working-style]].

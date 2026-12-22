@@ -1,6 +1,6 @@
-"""Read, write and normalise Vishwakarma `.yyy` project files.
+"""Read, write and normalise Vishwakarma `.bha` project files.
 
-A `.yyy` is a SQLite database whose `object_store` table holds one row per engineering object,
+A `.bha` is a SQLite database whose `object_store` table holds one row per engineering object,
 with the object's fields in a per-type protobuf blob. This module knows both halves, so a file can
 be compared to another file FIELD BY FIELD rather than byte by byte -- which is what a save/load
 round-trip test needs, since two encoders may lay the same values out differently.
@@ -10,7 +10,7 @@ compiled for LITE_RUNTIME C++ only, and generating Python bindings would put a p
 and a build step between this harness and the thing it is testing. The wire format used here is
 just varints, fixed32, fixed64 and length-delimited bytes; the whole codec is under 80 lines.
 
-Read `validations/yyy_roundtrip/README.md` before changing anything here.
+Read `validations/bha_roundtrip/README.md` before changing anything here.
 """
 
 import sqlite3
@@ -228,6 +228,8 @@ def encode(values, message_name):
 # The file itself
 # ---------------------------------------------------------------------------------------------
 
+APPLICATION_ID_BHA = 0x4D564248   # ASCII "MVBH" — SQLite header offset 68
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS file_info (
   key TEXT PRIMARY KEY,
@@ -274,7 +276,7 @@ class Row(object):
 
 
 def read(path):
-    """Read a .yyy into {object_id: Row}, payloads decoded. Reads every lifecycle state.
+    """Read a .bha into {object_id: Row}, payloads decoded. Reads every lifecycle state.
 
     The application's loader only selects `lifecycle_state = 0`, but a round-trip check wants to
     see soft-deleted rows too: silently dropping or resurrecting a tombstone is exactly the kind
@@ -322,7 +324,7 @@ def rebase_id(value):
 
 
 def write(path, rows, object_counter_next=None):
-    """Write a .yyy from an ordered list of (object_id, parent_id, type_name, fields) tuples.
+    """Write a .bha from an ordered list of (object_id, parent_id, type_name, fields) tuples.
 
     Rows are inserted in the order given, and the order MATTERS: `PRAGMA foreign_keys = ON` is set
     by the application, so a child inserted before its parent is rejected per statement. Emit
@@ -363,13 +365,14 @@ def write(path, rows, object_counter_next=None):
             highest = max(highest, object_id)
 
         for key, value in (
-                ("file_format_version", "yyy-mvp-3"),
-                ("file_kind", "yyy"),
+                ("file_format_version", "bha-mvp-3"),
+                ("file_kind", "bha"),
                 ("last_saved_by_application", "Vishwakarma"),
                 ("schema_catalog_version", "8"),
                 ("object_counter_next", str(object_counter_next or highest + 1))):
             connection.execute("INSERT OR REPLACE INTO file_info(key, value) VALUES(?, ?);",
                                (key, value.encode("utf-8")))
+        connection.execute("PRAGMA application_id = %d;" % APPLICATION_ID_BHA)
         connection.commit()
     finally:
         connection.close()

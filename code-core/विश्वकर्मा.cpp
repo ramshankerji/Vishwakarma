@@ -2715,7 +2715,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
         OpenInitialLogicalContainerSubTabs(myTab);
     }
 
-    // Generate initial random geometry only for unsaved/dev tabs. Loaded .yyy tabs keep their stored contents.
+    // Generate initial random geometry only for unsaved/dev tabs. Loaded .bha tabs keep their stored contents.
     if (myTab->autoGenerateRandomGeometry) {
         for (int k = 0; k < 10; ++k) addRandomGeometryElement(myTab);
     }

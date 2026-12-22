@@ -59,7 +59,7 @@ house diagnostic, flagged to him as a deviation from his literal wording. The re
 **Verification.** He wants changes actually exercised, not just compiled — standalone driver scripts
 for workers, env-var auto-import hooks for the GUI, screenshot+click for UI. He is not a fan of
 unnecessary standalone unit test suites checked into the repo; verify through the existing harnesses
-(e.g. `.yyy` round-trip) and real app runs, and he does the final in-app confirmation himself and
+(e.g. `.bha` round-trip) and real app runs, and he does the final in-app confirmation himself and
 reports back.
 
 **Design docs: don't close doors he hasn't closed.** When he hasn't settled a modality, he wants it

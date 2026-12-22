@@ -97,12 +97,16 @@ int64_t CurrentUnixTimeSeconds() {
     return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
 }
 
+// SQLite header application_id at offset 68: ASCII "MVBH" (Mission Vishwakarma BHA).
+constexpr int kSqliteApplicationIdBha = 0x4D564248;
+
 bool EnsureSchema(sqlite3* db, std::string* errorMessage) {
     const char* schemaSql =
         "PRAGMA foreign_keys = ON;"
         "PRAGMA journal_mode = WAL;"
         "PRAGMA synchronous = NORMAL;"
         "PRAGMA temp_store = MEMORY;"
+        "PRAGMA application_id = 0x4D564248;" // "MVBH" — kSqliteApplicationIdBha
         "CREATE TABLE IF NOT EXISTS file_info ("
         "  key TEXT PRIMARY KEY,"
         "  value BLOB NOT NULL"
@@ -182,8 +186,8 @@ bool EnsureFileInfo(sqlite3* db, uint64_t objectCounterNext, std::string* errorM
     }
 
     const std::string now = std::to_string(CurrentUnixTimeSeconds());
-    return UpsertFileInfoText(db, "file_format_version", "yyy-mvp-3", errorMessage) &&
-        UpsertFileInfoText(db, "file_kind", "yyy", errorMessage) &&
+    return UpsertFileInfoText(db, "file_format_version", "bha-mvp-3", errorMessage) &&
+        UpsertFileInfoText(db, "file_kind", "bha", errorMessage) &&
         UpsertFileInfoText(db, "last_saved_by_application", "Vishwakarma", errorMessage) &&
         UpsertFileInfoText(db, "last_saved_time_utc", now, errorMessage) &&
         UpsertFileInfoText(db, "schema_catalog_hash",
@@ -1259,12 +1263,12 @@ DataStorage& DataStorage::Instance() {
     return instance;
 }
 
-bool DataStorage::SaveTabToYyy(DATASETTAB& tab, const std::wstring& filePath,
+bool DataStorage::SaveTabToBha(DATASETTAB& tab, const std::wstring& filePath,
     std::string* errorMessage) {
     SQLiteDatabase database;
     int rc = sqlite3_open16(filePath.c_str(), &database.db);
     if (rc != SQLITE_OK || !database.db) {
-        SetError(errorMessage, SqliteError(database.db, "Could not open .yyy file for saving"));
+        SetError(errorMessage, SqliteError(database.db, "Could not open .bha file for saving"));
         return false;
     }
 
@@ -1295,7 +1299,7 @@ bool DataStorage::SaveTabToYyy(DATASETTAB& tab, const std::wstring& filePath,
     return true;
 }
 
-bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
+bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
     std::string* errorMessage) {
     // Timed because the second phase below is where the nine Append*2DToTab calls happen, and it
     // is the half that used to be O(N^2).
@@ -1303,8 +1307,22 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
     SQLiteDatabase database;
     int rc = sqlite3_open16(filePath.c_str(), &database.db);
     if (rc != SQLITE_OK || !database.db) {
-        SetError(errorMessage, SqliteError(database.db, "Could not open .yyy file for loading"));
+        SetError(errorMessage, SqliteError(database.db, "Could not open .bha file for loading"));
         return false;
+    }
+
+    {
+        SQLiteStatement applicationIdStatement;
+        if (sqlite3_prepare_v2(database.db, "PRAGMA application_id;", -1,
+                &applicationIdStatement.stmt, nullptr) != SQLITE_OK ||
+            sqlite3_step(applicationIdStatement.stmt) != SQLITE_ROW) {
+            SetError(errorMessage, SqliteError(database.db, "Could not read SQLite application_id"));
+            return false;
+        }
+        if (sqlite3_column_int(applicationIdStatement.stmt, 0) != kSqliteApplicationIdBha) {
+            SetError(errorMessage, "Not a Vishwakarma .bha file (SQLite application_id is not MVBH).");
+            return false;
+        }
     }
 
     SQLiteStatement statement;
@@ -1398,7 +1416,7 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
 
         ObjectType objectType = ObjectType::Unknown;
         if (!ObjectTypeFromNumber(objectTypeNumber, objectType)) {
-            SetError(errorMessage, "Unsupported object_type in .yyy file: " + std::to_string(objectTypeNumber));
+            SetError(errorMessage, "Unsupported object_type in .bha file: " + std::to_string(objectTypeNumber));
             return false;
         }
 
@@ -1419,7 +1437,7 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             case ObjectType::Arc2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();      break;
             case ObjectType::Text2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();     break;
             default:
-                SetError(errorMessage, "Unsupported 2D object_type in .yyy file: " + std::to_string(objectTypeNumber));
+                SetError(errorMessage, "Unsupported 2D object_type in .bha file: " + std::to_string(objectTypeNumber));
                 return false;
             }
             if (!DecodeObjectPayload(objectType, payload, obj2D)) {
@@ -1504,7 +1522,7 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
                 return false;
             }
         } else {
-            SetError(errorMessage, "Unsupported object_type in .yyy file: " + std::to_string(objectTypeNumber));
+            SetError(errorMessage, "Unsupported object_type in .bha file: " + std::to_string(objectTypeNumber));
             return false;
         }
 
@@ -1562,7 +1580,7 @@ bool DataStorage::LoadYyyIntoTab(DATASETTAB& tab, const std::wstring& filePath,
     const auto loadEnd = std::chrono::steady_clock::now();
     const double enqueueMs =
         std::chrono::duration_cast<std::chrono::microseconds>(loadEnd - gpuEnqueueStart).count() / 1000.0;
-    std::cout << "[yyy][perf] loaded " << pending2DGeometry.size() << " 2D records: GPU enqueue "
+    std::cout << "[bha][perf] loaded " << pending2DGeometry.size() << " 2D records: GPU enqueue "
         << enqueueMs << " ms (0 ms copy-thread block), whole load "
         << std::chrono::duration_cast<std::chrono::microseconds>(loadEnd - loadStart).count() / 1000.0
         << " ms" << std::endl;
