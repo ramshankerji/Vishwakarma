@@ -1,6 +1,6 @@
 ---
-name: yyy-roundtrip-harness
-description: "The .yyy save/load round-trip test in validations/yyy_roundtrip - GREEN 5/5 baseline for id.md step 3, how to drive the app headlessly, and the model facts the fixtures had to learn"
+name: bha-roundtrip-harness
+description: "The .bha save/load round-trip test in validations/bha_roundtrip - GREEN 5/5 baseline for id.md step 3, how to drive the app headlessly, and the model facts the fixtures had to learn"
 metadata:
   node_type: memory
   type: project
@@ -9,7 +9,7 @@ metadata:
 **Built 2026-08-26 as Phase 0 of id.md step 3** (the 2D object-model migration; the sequencing is
 id.md §7 after the 2026-08-26 renumber). Its risks section demands a
 save/load oracle BEFORE that migration starts, because a defect there corrupts files silently.
-Everything lives in `validations/yyy_roundtrip/` (tracked) and `SampleFiles/` (gitignored, added
+Everything lives in `validations/bha_roundtrip/` (tracked) and `SampleFiles/` (gitignored, added
 to .gitignore this session). **Read its README.md first** - the design rationale is all there and
 should not be re-derived here.
 
@@ -30,9 +30,9 @@ that one cost a full debug cycle to find. Note also that the CREATEPYRAMID handl
 
 **Two storage-layer findings, both recorded in the harness README:**
 1. `DecodeText2D` ends `return !text.text.empty();` and the loader treats false as fatal, so ONE
-   empty-string Text2D row makes the WHOLE .yyy unopenable. `BuildRowsFromTab` takes the opposite
+   empty-string Text2D row makes the WHOLE .bha unopenable. `BuildRowsFromTab` takes the opposite
    view and SKIPS such rows, so the two halves disagree. Not reachable from the app's own save
-   (the writer skips it), hence quarantined as fixture `90_known_defect_empty_text.yyy`, which
+   (the writer skips it), hence quarantined as fixture `90_known_defect_empty_text.bha`, which
    RunRoundTrip.ps1 skips unless `-IncludeKnownDefects`. A one-line loader fix would close it.
 2. Every `Decode*` sanitises non-positive presentation values (`line_weight`->0.25,
    `text_height_cu`->3.5, `width_mm`->841, `height_mm`->594), so a stored zero CANNOT round-trip.
@@ -41,7 +41,7 @@ that one cost a full debug cycle to find. Note also that the CREATEPYRAMID handl
 **Format facts worth not re-deriving:** object ids SURVIVE a round trip (`row.objectId =
 persistedId`, and persistedId is assigned only when 0), which is what makes a by-id comparison
 possible. Load reads only `lifecycle_state = 0` and save rewrites the table, so **saving a loaded
-file PURGES tombstones**. `file_info` is not validated on load at all - a synthetic .yyy needs only
+file PURGES tombstones**. `file_info` is not validated on load at all - a synthetic .bha needs only
 a valid `object_store`. Rows must be inserted parent-first (`PRAGMA foreign_keys = ON`).
 
 **STATUS: GREEN, AND IT EARNED ITS KEEP.** Baseline `PASSED 5 / 5` on 2026-08-26, then re-run
@@ -69,5 +69,5 @@ Worth knowing before trusting a red result during step 3:
 The runner closes the app with CloseMainWindow before force-killing; repeatedly terminating a
 D3D12 process mid-frame is worth avoiding regardless of whether it caused the hang.
 
-Related: [[object-model-unification]], [[yyy-file-inspection]], [[commandline-build]],
+Related: [[object-model-unification]], [[bha-file-inspection]], [[commandline-build]],
 [[dev-machine-monitors]].

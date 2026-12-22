@@ -11,7 +11,7 @@ Design doc at `website/content/software/undo-redo.md` (Hugo weight 100111), with
 `website/content/software/undo-redo-memory-layout.svg` and `undo-redo-lifecycle-network.svg`,
 plus incremental SQLite persistence options S1–S3 in `website/content/software/storage.md` §4.1.
 
-**Status (2026-12-04): Phases 0–6 SHIPPED & verified** (Debug x64 0 warnings, `.yyy` round-trip
+**Status (2026-12-04): Phases 0–6 SHIPPED & verified** (Debug x64 0 warnings, `.bha` round-trip
 5/5 PASS, manual in-app testing confirmed excellent by Ram). **Phase 7** (collaboration
 `outboxQueue`, live remote deltas, conflict policy) is deferred until the network layer lands.
 
@@ -40,12 +40,12 @@ As-built architecture & locked invariants:
     **unselected**), 2D Move/Rotate/Copy/Offset/Mirror, 2D creates (Option A deferred 1-tx commit
     for `Polyline2D` & `Text2D`), `Cad2DCreateAssetFromSelection` (`dataVersion++`),
     `Cad2DInstantiateAsset`, and `ImportSYNCFileIntoTab` / `ImportDxfFileIntoTab` (1 tx each).
-  - `.yyy` save skips `isDeleted && persistedId == 0`; load calls `ClearTransactionLog`. All
+  - `.bha` save skips `isDeleted && persistedId == 0`; load calls `ClearTransactionLog`. All
     audited 3D/UI/2D readers filter `isDeleted`.
 - **Remaining / OPEN (Phase 7 & future):**
   - Phase 7 network collaboration (`outboxQueue`, remote deltas, `sessionEditable` gates).
   - OPEN §8.1 conflict cursor policy (skip-past vs stop-at-barrier).
   - OPEN §8.3 authority rejection conflict resolution (future per-entity-type, per-property merge).
   - OPEN §13 ForeignReference proxy orphan handling (once reference fields exist).
-  - Future incremental `.yyy` persistence (`storage.md` §4.1 Option S1 `dirtyObjectIds` + WAL
+  - Future incremental `.bha` persistence (`storage.md` §4.1 Option S1 `dirtyObjectIds` + WAL
     `UPSERT` → S2 unified sink with Phase 7) and Option M3 compact transform/property deltas.

@@ -127,7 +127,7 @@ static std::string Sha256Hex(const std::string& data) {
 static long long InstalledAppVersion() {
     int64_t v = CoreInstalledVersion();
     if (v > 0) return v;
-    fs::path jsonPath = fs::path(CoreVersionDir()) / L"Vishwakarma_release_details.json";
+    fs::path jsonPath = fs::path(CoreVersionDir()) / L"Jantar_release_details.json";
     std::ifstream f(jsonPath, std::ios::binary);
     if (!f) return 0;
     std::string json((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

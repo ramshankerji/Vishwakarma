@@ -26,7 +26,7 @@ undo/redo of property edits, 3D placement moves, in-place 2D transforms, object 
 completed multi-click `Polyline2D` and `Text2D`), object deletion, and bulk imports; the ribbon
 buttons (1st tab group, with minimalist SVG icons) and Ctrl+Z / Ctrl+Y / Delete routing.
 
-Out of scope, deliberately: persisting the undo log to the `.yyy` file (the `object_undo_log` table
+Out of scope, deliberately: persisting the undo log to the `.bha` file (the `object_undo_log` table
 specified in `storage.md` §14.10 is **not** implemented by this work), and the network `outboxQueue`
 transport itself (which stays `nullptr` until Phase 7). The undo history is born when a tab opens
 and dies when it closes. Saving a file (manual or future 5-minute AutoSave) does not clear it. The
@@ -68,10 +68,10 @@ Every 3D geometry struct exposes public `encode()` / `decode()` members beside i
 logical codecs (`Folder`/`Page2D`/`Scene3D`) and 9 2D codecs (`Line2D`..`Asset2DInsert`) were
 lifted out of `DataStorage.cpp` into `DataStorageCodec.h/.cpp`, exposing one uniform
 `VishwakarmaStorageCodec::EncodeObjectPayload` / `DecodeObjectPayload` dispatcher shared by both
-`.yyy` persistence and `TransactionLog.cpp`.
+`.bha` persistence and `TransactionLog.cpp`.
 
 One important boundary in those codecs: **`memoryIDContainer` and `memoryIDGenerator` are NOT
-stored inside the protobuf payload** (in `.yyy`, they live in `object_store` columns rather than
+stored inside the protobuf payload** (in `.bha`, they live in `object_store` columns rather than
 the blob). Because `Cad2DCreateAssetFromSelection` mutates `memoryIDGenerator` when re-parenting
 selected shapes onto an `Asset2DInsert`, `OBJECT_CHANGE_RECORD` captures `generatorIdBefore` /
 `generatorIdAfter` explicitly (§3).
@@ -136,7 +136,7 @@ Application Tab.
    inventing a second conflict model.
 4. **Protobuf payloads now (M3a); compact deltas later (M3b).** Before/after state is captured as
    protobuf bytes using the existing object codecs (§1.3). One byte format for the undo log, the
-   `.yyy` file, and future network transport. Schema-versioned for free. Compact per-property /
+   `.bha` file, and future network transport. Schema-versioned for free. Compact per-property /
    transform deltas (Option M3) are a planned future optimization once profiling justifies them.
 5. **RAM only, per tab, CRT heap contiguous slabs — explicitly OUT of `राम` (Option M2).** The undo
    transaction log lives **outside the `राम` arena** on the CRT heap. Each `TRANSACTION_RECORD` owns
@@ -162,7 +162,7 @@ Application Tab.
    other authors are applied to local state (via `todoCPUQueue` on the engineering thread) but are
    not undoable here. Ctrl+Z operates on *my* gestures only; another author's change can only be
    reversed by editing it, which creates a new transaction of mine (§8).
-10. **`.yyy` Save & 5-minute AutoSave rule for soft-deleted objects.** On local `.yyy` save (and
+10. **`.bha` Save & 5-minute AutoSave rule for soft-deleted objects.** On local `.bha` save (and
     future 5-minute AutoSave), an object with `isDeleted == true && persistedId == 0` is **skipped**
     — an object created and undone before ever reaching disk must not waste an ID or write a junk
     row. Once Save / AutoSave has written a live object and assigned it a `persistedId != 0`, a
@@ -601,13 +601,13 @@ Network packets carry **persistent IDs** (`persistedId`, permanent band `[2^42, 
 
 ### 8.3 Operating as a network child: when undo is NOT valid
 
-In `storage.md` §3, a **network child** is a client connected to a central `.zzz` model server or
-subscribed to a local `.yyy` virtual-server host (never acting as a secondary server). Because a
+In `storage.md` §3, a **network child** is a client connected to a central `.in` model server or
+subscribed to a local `.bha` virtual-server host (never acting as a secondary server). Because a
 network child is never authoritative, an undo is always an **optimistic proposal of a forward
 inverse transaction**, and may be invalid for four reasons:
 
 1. **Read-only / Permission denied (`storage.md` §4, §6.2):** If the user lacks write permission
-   on the mounted `.yyy` / folder — or permissions are revoked mid-session by the `.zzz` server —
+   on the mounted `.bha` / folder — or permissions are revoked mid-session by the `.in` server —
    undo is invalid because even an undo requires writing a new forward transaction to the
    authority. `tab.sessionEditable` flips to `false`, `canUndo` / `canRedo` grey out, and any
    queued undo is refused with a clear reason.
@@ -700,15 +700,15 @@ network transactions.
 ## 10. Implementation phases
 
 Each phase is independently buildable and verifiable. **Phases 0–6 shipped and passed Debug x64
-(0 warnings), `.yyy` round-trip (5/5), and manual in-app verification on 2026-12-04.**
+(0 warnings), `.bha` round-trip (5/5), and manual in-app verification on 2026-12-04.**
 
 | Phase | Status | Work | Verify |
 | --- | :---: | --- | --- |
-| **0** | **SHIPPED** | Lifted the 3 Logical + 9 2D `Encode*`/`Decode*` codecs out of `DataStorage.cpp`'s anonymous namespace into `DataStorageCodec.h/.cpp` with unified `EncodeObjectPayload` / `DecodeObjectPayload` across all 3D, 2D, and Logical types. Zero behaviour change. | Debug x64 0 warnings; `validations/yyy_roundtrip/RunRoundTrip.ps1` **5/5 PASS**. |
-| **1** | **SHIPPED** | `TransactionLog.h/.cpp`: Option M2 `OBJECT_CHANGE_RECORD` (**64 B = 1 cache line**, `static_assert`ed, slab offsets, `generatorIdBefore`/`After`), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), dynamically growable RAM-governed ring (`TransactionLogState undoLog`) + `canUndo`/`canRedo`/`sessionEditable` + `outboxQueue = nullptr` on `DATASETTAB`, chokepoint API, `ExecuteUndo`/`ExecuteRedo`, RAM-budget eviction + redo-discard logic, tab-close & `.yyy`-load cleanup. | Verified via Debug x64 build + ring/eviction/leak stress verification (0 leaks) + full in-app testing. |
+| **0** | **SHIPPED** | Lifted the 3 Logical + 9 2D `Encode*`/`Decode*` codecs out of `DataStorage.cpp`'s anonymous namespace into `DataStorageCodec.h/.cpp` with unified `EncodeObjectPayload` / `DecodeObjectPayload` across all 3D, 2D, and Logical types. Zero behaviour change. | Debug x64 0 warnings; `validations/bha_roundtrip/RunRoundTrip.ps1` **5/5 PASS**. |
+| **1** | **SHIPPED** | `TransactionLog.h/.cpp`: Option M2 `OBJECT_CHANGE_RECORD` (**64 B = 1 cache line**, `static_assert`ed, slab offsets, `generatorIdBefore`/`After`), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), dynamically growable RAM-governed ring (`TransactionLogState undoLog`) + `canUndo`/`canRedo`/`sessionEditable` + `outboxQueue = nullptr` on `DATASETTAB`, chokepoint API, `ExecuteUndo`/`ExecuteRedo`, RAM-budget eviction + redo-discard logic, tab-close & `.bha`-load cleanup. | Verified via Debug x64 build + ring/eviction/leak stress verification (0 leaks) + full in-app testing. |
 | **2** | **SHIPPED** | Wired `ModifyObjectProperty` and `TranslateSelectedSceneObjects`. Added `Commands::EDIT_UNDO` / `EDIT_REDO`, `ACTION_TYPE::UNDO = 30039` / `REDO = 30040`, ribbon buttons in the **1st tab group** + minimalist SVG icons + `ControlRuntimeEnabled` hook, and Ctrl+Z / Ctrl+Y in engineering-thread `KEYDOWN` with modal-tool cancel-first guard. | Manual in-app verification passed (3D property edit, move, greying at history ends, text-field suppression). |
 | **3** | **SHIPPED** | Wired 2D in-place transforms (`Move` and `Rotate`) in `ApplyTransform2DToSelection` with batched GPU re-enqueue (`Upsert*` / `RebuildContainerText`). | Manual in-app verification passed (mixed 2D Move/Rotate undo & redo in 1 step). |
-| **4** | **SHIPPED** | Delete + restore (§6): `Commands::EDIT_DELETE`, `ACTION_TYPE::DELETE_SELECTED = 30041`, ribbon button (1st tab group) + minimalist SVG icon + Delete-key mapping, `DeleteSelectedObjects` (`DeleteSelected3DObjects` + `Cad2DDeleteSelectedObjects` with Asset2D insert+members cascade), selection cleanup (restored objects remain **unselected**), skip `isDeleted && persistedId == 0` on `.yyy` save (`DataStorage.cpp`), and `isDeleted` filters across all audited 3D/UI readers. | Manual in-app verification passed + `.yyy` round-trip **5/5 PASS**. |
+| **4** | **SHIPPED** | Delete + restore (§6): `Commands::EDIT_DELETE`, `ACTION_TYPE::DELETE_SELECTED = 30041`, ribbon button (1st tab group) + minimalist SVG icon + Delete-key mapping, `DeleteSelectedObjects` (`DeleteSelected3DObjects` + `Cad2DDeleteSelectedObjects` with Asset2D insert+members cascade), selection cleanup (restored objects remain **unselected**), skip `isDeleted && persistedId == 0` on `.bha` save (`DataStorage.cpp`), and `isDeleted` filters across all audited 3D/UI readers. | Manual in-app verification passed + `.bha` round-trip **5/5 PASS**. |
 | **5** | **SHIPPED** | Create transactions: interactive 3D primitives (`CreatePrimitiveGeometryElement` / `RegisterGeneratedGeometryElement`), user `CREATE_LOGICAL_OBJECT`, 2D interactive creation (`Cad2DHandleInput`, with completed `Polyline2D`/`Text2D` committing as 1 `insert` transaction on tool finish — Option A), 2D `Copy`/`Offset`/`Mirror`, `Cad2DInstantiateAsset`, `Cad2DCreateAssetFromSelection` (inserts + `generatorIdBefore`/`After` updates + `dataVersion++`). | Manual in-app verification passed (all 3D & 2D creates, multi-vertex Polyline, Text2D, Asset2D create/instantiate). |
 | **6** | **SHIPPED** | Bulk import as one transaction (§6.5): wrapped `ImportSYNCFileIntoTab` and `ImportDxfFileIntoTab` in `TransactionBegin` / `TransactionCommit` (with `Cad2DInstantiateAsset` & `Cad2DCreateAssetDefinitionFromImported` joining the open import tx). | Manual in-app verification passed (single Ctrl+Z undoes whole import; Ctrl+Y restores). |
 | **7** | **DEFERRED** | Collaboration gates (deferred until network layer): attach separate `outboxQueue` (Option N2, with optional future on-disk spillover), live `guardVersion` refusal UX, synthesised undo publication to `outboxQueue`, remote-delta `persistedId ↔ memoryID` apply path, `sessionEditable` read-only / permission / 24h-expiry gating, and authority-rejection conflict policy (OPEN — §8.3). | Two-client conflict, read-only refusal, and authority-rejection conflict tests. |
@@ -729,7 +729,7 @@ concurrent edits in v1 (deferred to Phase 7 per-entity-type conflict design).
 | File | Phase | Role |
 | --- | --- | --- |
 | `code-core/DataStorageCodec.h` / `.cpp` | 0 | Shared `VishwakarmaStorageCodec::EncodeObjectPayload` / `DecodeObjectPayload` across all 15 3D, 3 Logical, and 9 2D types, plus `EncodeAsset2DInsert` / `DecodeAsset2DInsert` and `ClampedPolygonLineSegmentCount`. |
-| `code-core/DataStorage.cpp` | 0, 1, 4 | Calls `DataStorageCodec.h` (~600 lines & 26 `.pb.h` includes removed); calls `ClearTransactionLog` on `.yyy` load; skips `isDeleted && persistedId == 0` rows (`shouldSkipUnsavedDeleted`) in `BuildRowsFromTab`. |
+| `code-core/DataStorage.cpp` | 0, 1, 4 | Calls `DataStorageCodec.h` (~600 lines & 26 `.pb.h` includes removed); calls `ClearTransactionLog` on `.bha` load; skips `isDeleted && persistedId == 0` rows (`shouldSkipUnsavedDeleted`) in `BuildRowsFromTab`. |
 | `code-core/TransactionLog.h` / `.cpp` | 1 | Option M2 `OBJECT_CHANGE_RECORD` (64 B = 1 cache line, `static_assert`ed), `TRANSACTION_RECORD` (`changes[]` + `beforeSlab[]` + `afterSlab[]`), `TransactionLogState` (dynamically growable RAM-governed ring + `outboxQueue = nullptr`), chokepoint API, atomic `ExecuteUndo` / `ExecuteRedo` with `guardVersion` check & re-stamp, RAM-budget eviction & redo-branch discard. |
 | `code-core/ConstantsApplication.h` | 1 | `MV_UNDO_INITIAL_RING_CAPACITY = 64`, `MV_UNDO_RAM_BUDGET_MIN_BYTES = 256 MB`, `MV_UNDO_RAM_BUDGET_MAX_BYTES = 2 GB`, `MV_UNDO_RAM_BUDGET_PERCENT = 10`. |
 | `code-core/विश्वकर्मा.h` | 1 | `DATASETTAB` embeds `TransactionLogState undoLog` + `canUndo` / `canRedo` / `sessionEditable` atomics. |

@@ -239,7 +239,7 @@ struct META_DATA {
     uint64_t persistedId = 0;      // This is the unique ID within the saved file.
     uint64_t persistedParentId = 0;// This is the unique ID within the saved file.
 
-    // For each loaded yyy/zzz file, we will have an index. To assist with saving things to disc.
+    // For each loaded bha/in file, we will have an index. To assist with saving things to disc.
     // This way we can handle a total of 4 Billion loaded files. This is our SYSTEM limit.
     uint32_t xxxFileIndex = 0;
     uint16_t dataType = 0; // Each unique class type. Derived class will set this value. To assist with linear scan etc. 

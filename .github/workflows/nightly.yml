@@ -73,7 +73,7 @@ jobs:
         # The /verbosity:minimal flag reduces the amount of output in the logs.
         cmake --build build/protobuf-x64-release --config Release -- /m /v:q /clp:ErrorsOnly
 
-    # Static CPython for VishwakarmaExtension.exe (the extension worker): pythoncore as a
+    # Static CPython for JantarExtension.exe (the extension worker): pythoncore as a
     # /MT static library plus the curated frozen stdlib + google.protobuf runtime. Like
     # VishwakarmaExternal.lib it only changes when external dependencies change, so it is
     # cached. Needs protoc from the protobuf build step above.
@@ -181,8 +181,8 @@ jobs:
     - name: Install Pip Packages (MSDF atlas generation)
       run: pip install fonttools pillow
 
-    # Builds Release VishwakarmaCore.dll + VishwakarmaExtension.exe, packages the versioned
-    # BetaTest payload zip (YYYYMMDD.BetaTest.<hash8>), and writes Vishwakarma_release_details.json
+    # Builds Release JantarCore.dll + JantarExtension.exe, packages the versioned
+    # BetaTest payload zip (YYYYMMDD.BetaTest.<hash8>), and writes Jantar_release_details.json
     # + 114-byte Ed448 .sig via ManifestSignTool.exe (no CA Authenticode on BetaTest).
     - name: Build, Sign and Package BetaTest Payload
       env:
@@ -195,9 +195,9 @@ jobs:
     - name: Verify Release Files Exist
       shell: pwsh
       run: |
-        $payload = Get-ChildItem "build/Release/Vishwakarma_payload_*.BetaTest.*_win_x64.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
-        $manifest = Get-Item "build/Release/Vishwakarma_release_details.json" -ErrorAction SilentlyContinue
-        $sig = Get-Item "build/Release/Vishwakarma_release_details.json.sig" -ErrorAction SilentlyContinue
+        $payload = Get-ChildItem "build/Release/Jantar_payload_*.BetaTest.*_win_x64.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $manifest = Get-Item "build/Release/Jantar_release_details.json" -ErrorAction SilentlyContinue
+        $sig = Get-Item "build/Release/Jantar_release_details.json.sig" -ErrorAction SilentlyContinue
         if ($payload -and $manifest -and $sig -and $sig.Length -eq 114) {
             Write-Host "BetaTest files found: $($payload.Name) ($($payload.Length) bytes), $($manifest.Name), $($sig.Name) ($($sig.Length) bytes)"
         } else {
@@ -279,11 +279,11 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       shell: pwsh
       run: |
-        $payload = Get-ChildItem "build/Release/Vishwakarma_payload_*.BetaTest.*_win_x64.zip" | Select-Object -First 1
+        $payload = Get-ChildItem "build/Release/Jantar_payload_*.BetaTest.*_win_x64.zip" | Select-Object -First 1
         $assets = @(
           $payload.FullName,
-          "build/Release/Vishwakarma_release_details.json.sig",
-          "build/Release/Vishwakarma_release_details.json"
+          "build/Release/Jantar_release_details.json.sig",
+          "build/Release/Jantar_release_details.json"
         )
         gh release view nightly *> $null
         if ($LASTEXITCODE -eq 0) {
@@ -307,7 +307,7 @@ jobs:
         }
         # Retain latest 3 versioned payload zips so in-flight client downloads never 404.
         $oldZips = (gh release view nightly --json assets | ConvertFrom-Json).assets |
-          Where-Object { $_.name -like "Vishwakarma_payload_*.zip" } |
+          Where-Object { $_.name -like "Jantar_payload_*.zip" } |
           Sort-Object createdAt -Descending |
           Select-Object -Skip 3
         foreach ($old in $oldZips) {

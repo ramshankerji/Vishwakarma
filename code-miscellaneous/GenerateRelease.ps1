@@ -1,6 +1,6 @@
-# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+﻿# Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Release packaging of Vishwakarma (v2 Chrome-style launcher + flat version folders).
+# Release packaging of Jantar by Mission Vishwakarma (v2 Chrome-style launcher + flat version folders).
 # Design: website/content/software/release.md
 #
 # Common commands:
@@ -8,11 +8,11 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -Channel Stable -Publish -RequireSigned
 #
-#   # Quarterly refresh (also rebuilds & publishes Vishwakarma_UserSetup_win10_win11_x64.exe):
+#   # Quarterly refresh (also rebuilds & publishes Jantar_UserSetup_win10_win11_x64.exe):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -Channel Stable -BuildOfflineInstaller -Publish -RequireSigned
 #
-#   # Rare launcher update (also rebuilds, signs, and advertises Vishwakarma.exe in manifest):
+#   # Rare launcher update (also rebuilds, signs, and advertises Jantar.exe in manifest):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -Channel Stable -BuildLauncher -IncludeLauncherUpdate -BuildOfflineInstaller -Publish -RequireSigned
 #
@@ -59,35 +59,298 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$buildDir = Join-Path $repoRoot "build\$Configuration"
-$releaseTag = if ($Channel -eq "BetaTest") { "nightly" } else { "stable" }
-$downloadBase = "https://github.com/ramshankerji/Vishwakarma/releases/download/$releaseTag"
-
-if (-not $PfxPassword)      { $PfxPassword      = $env:RELEASE_SIGN_PASSWORD }
-if (-not $CertThumbprint)   { $CertThumbprint   = $env:RELEASE_SIGN_THUMBPRINT }
-if (-not $ManifestPassword) { $ManifestPassword = $env:MANIFEST_SIGN_PASSWORD }
-if (-not $ManifestKeyPath)  { $ManifestKeyPath  = $env:MANIFEST_SIGN_KEY_PATH }
-
 $tempSecrets = @()
 $tempDirs = @()
 
-if (-not $PfxPath) {
-    $localPfx = Join-Path $repoRoot "code-miscellaneous\MV-CodeSigner-02.pfx"
-    if (Test-Path $localPfx) { $PfxPath = $localPfx }
-}
-if ((-not $PfxPath -or -not (Test-Path $PfxPath)) -and $env:RELEASE_SIGN_PFX_B64) {
-    $PfxPath = Join-Path $repoRoot "build\MV-CodeSigner-02.pfx"
-    New-Item -ItemType Directory -Force -Path (Split-Path $PfxPath) | Out-Null
-    [System.IO.File]::WriteAllBytes($PfxPath, [Convert]::FromBase64String($env:RELEASE_SIGN_PFX_B64))
-    $tempSecrets += $PfxPath
+function Show-Capabilities {
+    Write-Host ""
+    Write-Host "================================================================"
+    Write-Host "  Jantar Release Tool  (Mission Vishwakarma)"
+    Write-Host "================================================================"
+    Write-Host "Capabilities:"
+    Write-Host "  - Modes    : Package (full release) | OfflinePayload (VS stage)"
+    Write-Host "  - Channels : Stable (Authenticode + Ed448 -> 'stable')"
+    Write-Host "               BetaTest (Ed448-only -> 'nightly' prerelease)"
+    Write-Host "  - Builds   : JantarCore.dll, JantarExtension.exe, optional"
+    Write-Host "               Jantar.exe launcher & JantarSetup.exe installer"
+    Write-Host "  - Outputs  : Jantar_payload_<tag>_win_x64.zip,"
+    Write-Host "               Jantar_release_details.json (.sig),"
+    Write-Host "               optional Jantar_UserSetup_win10_win11_x64.exe"
+    Write-Host "  - Publish  : Uploads zip/exes -> .sig -> manifest (keeps last 3)"
+    Write-Host "  - Usage    : Pass CLI flags for CI, or run with no args for menu"
+    Write-Host "================================================================"
+    Write-Host ""
 }
 
-if ((-not $ManifestKeyPath -or -not (Test-Path $ManifestKeyPath)) -and $env:MANIFEST_SIGN_KEY_B64) {
-    $ManifestKeyPath = Join-Path $repoRoot "build\ManifestSigner-02.key"
-    New-Item -ItemType Directory -Force -Path (Split-Path $ManifestKeyPath) | Out-Null
-    [System.IO.File]::WriteAllBytes($ManifestKeyPath, [Convert]::FromBase64String($env:MANIFEST_SIGN_KEY_B64))
-    $tempSecrets += $ManifestKeyPath
+function Read-YesNo([string]$prompt, [bool]$default = $true) {
+    $suffix = if ($default) { "[Y/n]" } else { "[y/N]" }
+    while ($true) {
+        $ans = (Read-Host "$prompt $suffix").Trim()
+        if ($ans -eq "") { return $default }
+        if ($ans -match '^(y|yes)$') { return $true }
+        if ($ans -match '^(n|no)$')  { return $false }
+        Write-Host "Please answer y or n."
+    }
 }
+
+function Read-IntDefault([string]$prompt, [int]$default) {
+    while ($true) {
+        $ans = (Read-Host "$prompt [$default]").Trim()
+        if ($ans -eq "") { return $default }
+        $parsed = 0
+        if ([int]::TryParse($ans, [ref]$parsed) -and $parsed -ge 1) { return $parsed }
+        Write-Host "Please enter a positive integer."
+    }
+}
+
+function Read-SecretPlainText([string]$prompt) {
+    $secure = Read-Host $prompt -AsSecureString
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        return [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+    }
+    finally {
+        if ($bstr -ne [IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+}
+
+function Resolve-CredentialInputs {
+    if (-not $script:PfxPassword)      { $script:PfxPassword      = $env:RELEASE_SIGN_PASSWORD }
+    if (-not $script:CertThumbprint)   { $script:CertThumbprint   = $env:RELEASE_SIGN_THUMBPRINT }
+    if (-not $script:ManifestPassword) { $script:ManifestPassword = $env:MANIFEST_SIGN_PASSWORD }
+    if (-not $script:ManifestKeyPath)  { $script:ManifestKeyPath  = $env:MANIFEST_SIGN_KEY_PATH }
+
+    $rootKeysDir = Join-Path (Split-Path -Parent $repoRoot) "RootKeys"
+
+    if (-not $script:PfxPath) {
+        $defaultPfx = Join-Path $rootKeysDir "MV-CodeSigner-02.pfx"
+        $localPfx = Join-Path $repoRoot "code-miscellaneous\MV-CodeSigner-02.pfx"
+        if (Test-Path -LiteralPath $defaultPfx -PathType Leaf) {
+            $script:PfxPath = $defaultPfx
+        } elseif (Test-Path -LiteralPath $localPfx -PathType Leaf) {
+            $script:PfxPath = $localPfx
+        }
+    }
+    if ((-not $script:PfxPath -or -not (Test-Path -LiteralPath $script:PfxPath -PathType Leaf)) -and $env:RELEASE_SIGN_PFX_B64) {
+        $script:PfxPath = Join-Path $repoRoot "build\MV-CodeSigner-02.pfx"
+        New-Item -ItemType Directory -Force -Path (Split-Path $script:PfxPath) | Out-Null
+        [System.IO.File]::WriteAllBytes($script:PfxPath, [Convert]::FromBase64String($env:RELEASE_SIGN_PFX_B64))
+        $script:tempSecrets += $script:PfxPath
+    }
+
+    if (-not $script:ManifestKeyPath) {
+        $defaultKey = Join-Path $rootKeysDir "ManifestSigner-02.key"
+        if (Test-Path -LiteralPath $defaultKey -PathType Leaf) {
+            $script:ManifestKeyPath = $defaultKey
+        }
+    }
+    if ((-not $script:ManifestKeyPath -or -not (Test-Path -LiteralPath $script:ManifestKeyPath -PathType Leaf)) -and $env:MANIFEST_SIGN_KEY_B64) {
+        $script:ManifestKeyPath = Join-Path $repoRoot "build\ManifestSigner-02.key"
+        New-Item -ItemType Directory -Force -Path (Split-Path $script:ManifestKeyPath) | Out-Null
+        [System.IO.File]::WriteAllBytes($script:ManifestKeyPath, [Convert]::FromBase64String($env:MANIFEST_SIGN_KEY_B64))
+        $script:tempSecrets += $script:ManifestKeyPath
+    }
+}
+
+function Invoke-InteractiveSetup {
+    Write-Host "No command-line parameters provided. Starting interactive mode."
+    Write-Host ""
+    Write-Host "Select a release preset:"
+    Write-Host "  1) Weekly Stable release        (Stable, Release, Publish, RequireSigned)"
+    Write-Host "  2) Quarterly Stable + Setup exe (Stable, Release, BuildOfflineInstaller, Publish, RequireSigned)"
+    Write-Host "  3) Rare Launcher Update + Setup (Stable, Release, BuildLauncher, IncludeLauncherUpdate, Setup, Publish)"
+    Write-Host "  4) BetaTest / Nightly payload   (BetaTest, Release, RequireSigned)"
+    Write-Host "  5) OfflinePayload only          (stage OfflinePayload.zip for Visual Studio)"
+    Write-Host "  6) Custom"
+    Write-Host "  0) Cancel"
+    Write-Host ""
+
+    $choice = ""
+    while ($choice -notmatch '^[0-6]$') {
+        $choice = (Read-Host "Enter choice [1-6, or 0 to cancel]").Trim()
+    }
+    if ($choice -eq "0") {
+        Write-Host "Cancelled."
+        exit 0
+    }
+
+    switch ($choice) {
+        "1" {
+            $script:Mode = "Package"
+            $script:Channel = "Stable"
+            $script:Configuration = "Release"
+            $script:BuildLauncher = $false
+            $script:IncludeLauncherUpdate = $false
+            $script:BuildOfflineInstaller = $false
+            $script:Publish = $true
+            $script:RequireSigned = $true
+        }
+        "2" {
+            $script:Mode = "Package"
+            $script:Channel = "Stable"
+            $script:Configuration = "Release"
+            $script:BuildLauncher = $false
+            $script:IncludeLauncherUpdate = $false
+            $script:BuildOfflineInstaller = $true
+            $script:Publish = $true
+            $script:RequireSigned = $true
+        }
+        "3" {
+            $script:Mode = "Package"
+            $script:Channel = "Stable"
+            $script:Configuration = "Release"
+            $script:BuildLauncher = $true
+            $script:IncludeLauncherUpdate = $true
+            $script:BuildOfflineInstaller = $true
+            $script:Publish = $true
+            $script:RequireSigned = $true
+            $script:LauncherVersion = Read-IntDefault "New LauncherVersion" $script:LauncherVersion
+            $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion required by payload" $script:MinLauncherVersion
+        }
+        "4" {
+            $script:Mode = "Package"
+            $script:Channel = "BetaTest"
+            $script:Configuration = "Release"
+            $script:BuildLauncher = $false
+            $script:IncludeLauncherUpdate = $false
+            $script:BuildOfflineInstaller = $false
+            $script:RequireSigned = $true
+            $script:Publish = Read-YesNo "Publish to GitHub 'nightly' prerelease?" $false
+        }
+        "5" {
+            $script:Mode = "OfflinePayload"
+            $script:Channel = "Stable"
+            $cfgAns = (Read-Host "Configuration [Release/Debug] (default Release)").Trim()
+            if ($cfgAns -match '^(?i)debug$') { $script:Configuration = "Debug" } else { $script:Configuration = "Release" }
+            $script:BuildLauncher = $false
+            $script:IncludeLauncherUpdate = $false
+            $script:BuildOfflineInstaller = $false
+            $script:Publish = $false
+            $script:RequireSigned = $false
+        }
+        "6" {
+            $modeAns = (Read-Host "Mode [Package/OfflinePayload] (default Package)").Trim()
+            $script:Mode = if ($modeAns -match '^(?i)offlinepayload$') { "OfflinePayload" } else { "Package" }
+
+            $chAns = (Read-Host "Channel [Stable/BetaTest] (default Stable)").Trim()
+            $script:Channel = if ($chAns -match '^(?i)betatest$') { "BetaTest" } else { "Stable" }
+
+            $cfgAns = (Read-Host "Configuration [Release/Debug] (default Release)").Trim()
+            $script:Configuration = if ($cfgAns -match '^(?i)debug$') { "Debug" } else { "Release" }
+
+            if ($script:Mode -eq "Package") {
+                $script:BuildLauncher = Read-YesNo "Rebuild Jantar.exe launcher?" $false
+                $script:IncludeLauncherUpdate = Read-YesNo "Advertise launcher update in manifest (-IncludeLauncherUpdate)?" $false
+                $script:BuildOfflineInstaller = Read-YesNo "Build Jantar_UserSetup_win10_win11_x64.exe (-BuildOfflineInstaller)?" $false
+                if ($script:IncludeLauncherUpdate) {
+                    $script:LauncherVersion = Read-IntDefault "LauncherVersion" $script:LauncherVersion
+                }
+                $script:MinLauncherVersion = Read-IntDefault "MinLauncherVersion" $script:MinLauncherVersion
+                $script:RequireSigned = Read-YesNo "Require valid signatures (-RequireSigned)?" $true
+                $script:Publish = Read-YesNo "Publish to GitHub Releases (-Publish)?" $false
+            } else {
+                $script:BuildLauncher = $false
+                $script:IncludeLauncherUpdate = $false
+                $script:BuildOfflineInstaller = $false
+                $script:Publish = $false
+                $script:RequireSigned = $false
+            }
+        }
+    }
+
+    # Resolve env vars / auto-detected files first, then prompt securely only for missing items.
+    Resolve-CredentialInputs
+
+    if ($script:Mode -eq "Package") {
+        # Ed448 manifest signing (Stable & BetaTest).
+        if (-not $script:ManifestKeyPath -or -not (Test-Path -LiteralPath $script:ManifestKeyPath -PathType Leaf)) {
+            $keyPrompt = Read-Host "Ed448 manifest key path (.key) [leave empty to skip]"
+            if ($keyPrompt -and $keyPrompt.Trim() -ne "") {
+                $script:ManifestKeyPath = $keyPrompt.Trim().Trim('"')
+            }
+        }
+        if ($script:ManifestKeyPath -and (Test-Path -LiteralPath $script:ManifestKeyPath -PathType Leaf) -and -not $script:ManifestPassword) {
+            $script:ManifestPassword = Read-SecretPlainText "Enter Ed448 manifest key password"
+        }
+
+        # Authenticode signing (Stable only).
+        if ($script:Channel -eq "Stable") {
+            if (-not $script:CertThumbprint -and (-not $script:PfxPath -or -not (Test-Path -LiteralPath $script:PfxPath -PathType Leaf))) {
+                $authAns = (Read-Host "Authenticode source: [1] PFX file, [2] Cert thumbprint, [Enter] skip").Trim()
+                if ($authAns -eq "1") {
+                    $p = (Read-Host "PFX file path").Trim().Trim('"')
+                    if ($p) { $script:PfxPath = $p }
+                } elseif ($authAns -eq "2") {
+                    $t = (Read-Host "Certificate SHA-1 thumbprint").Trim()
+                    if ($t) { $script:CertThumbprint = $t }
+                }
+            }
+            if (-not $script:CertThumbprint -and $script:PfxPath -and (Test-Path -LiteralPath $script:PfxPath -PathType Leaf) -and -not $script:PfxPassword) {
+                $script:PfxPassword = Read-SecretPlainText "Enter Authenticode PFX password"
+            }
+        }
+    }
+
+    # Summary & confirmation (never prints passwords).
+    $authDesc = if ($script:Channel -ne "Stable") {
+        "N/A (BetaTest is Ed448-only)"
+    } elseif ($script:CertThumbprint) {
+        "Cert thumbprint ($($script:CertThumbprint))"
+    } elseif ($script:PfxPath -and (Test-Path $script:PfxPath)) {
+        "PFX ($($script:PfxPath))" + $(if ($script:PfxPassword) { " [password set]" } else { " [NO password]" })
+    } else {
+        "Not configured"
+    }
+    $ed448Desc = if ($script:ManifestKeyPath -and (Test-Path $script:ManifestKeyPath)) {
+        "$($script:ManifestKeyPath)" + $(if ($script:ManifestPassword) { " [password set]" } else { " [NO password]" })
+    } else {
+        "Not configured"
+    }
+
+    Write-Host ""
+    Write-Host "--- Release Summary ---"
+    Write-Host "  Mode                  : $($script:Mode)"
+    Write-Host "  Channel               : $($script:Channel)"
+    Write-Host "  Configuration         : $($script:Configuration)"
+    Write-Host "  BuildLauncher         : $($script:BuildLauncher)"
+    Write-Host "  IncludeLauncherUpdate : $($script:IncludeLauncherUpdate)"
+    Write-Host "  BuildOfflineInstaller : $($script:BuildOfflineInstaller)"
+    Write-Host "  LauncherVersion       : $($script:LauncherVersion) (min: $($script:MinLauncherVersion))"
+    Write-Host "  RequireSigned         : $($script:RequireSigned)"
+    Write-Host "  Publish               : $($script:Publish)"
+    Write-Host "  Authenticode          : $authDesc"
+    Write-Host "  Ed448 Manifest Key    : $ed448Desc"
+    Write-Host "-----------------------"
+
+    $equiv = "code-miscellaneous\GenerateRelease.ps1 -Mode $($script:Mode) -Channel $($script:Channel) -Configuration $($script:Configuration)"
+    if ($script:BuildLauncher)         { $equiv += " -BuildLauncher" }
+    if ($script:IncludeLauncherUpdate) { $equiv += " -IncludeLauncherUpdate -LauncherVersion $($script:LauncherVersion)" }
+    if ($script:MinLauncherVersion -gt 1) { $equiv += " -MinLauncherVersion $($script:MinLauncherVersion)" }
+    if ($script:BuildOfflineInstaller) { $equiv += " -BuildOfflineInstaller" }
+    if ($script:Publish)               { $equiv += " -Publish" }
+    if ($script:RequireSigned)         { $equiv += " -RequireSigned" }
+    Write-Host "Equivalent CLI: $equiv"
+    Write-Host ""
+
+    if (-not (Read-YesNo "Proceed with these settings?" $true)) {
+        Write-Host "Cancelled."
+        exit 0
+    }
+}
+
+Show-Capabilities
+
+if ($PSBoundParameters.Count -eq 0) {
+    Invoke-InteractiveSetup
+} else {
+    Resolve-CredentialInputs
+}
+
+$buildDir = Join-Path $repoRoot "build\$Configuration"
+$releaseTag = if ($Channel -eq "BetaTest") { "nightly" } else { "stable" }
+$downloadBase = "https://github.com/ramshankerji/Vishwakarma/releases/download/$releaseTag"
 
 function Find-MSBuild {
     $cmd = Get-Command "msbuild" -ErrorAction SilentlyContinue
@@ -114,6 +377,78 @@ function Find-SignTool {
     return $null
 }
 
+function Test-AuthenticodeCredentials {
+    if ($CertThumbprint) {
+        $thumb = $CertThumbprint.Replace(" ", "").ToUpperInvariant()
+        $cert = Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $thumb } | Select-Object -First 1
+        if (-not $cert) {
+            throw "Authenticode pre-flight failed: certificate thumbprint '$CertThumbprint' not found in CurrentUser\My or LocalMachine\My."
+        }
+        if (-not $cert.HasPrivateKey) {
+            throw "Authenticode pre-flight failed: certificate '$CertThumbprint' has no private key."
+        }
+        if ($cert.NotAfter -lt (Get-Date)) {
+            throw "Authenticode pre-flight failed: certificate '$CertThumbprint' expired on $($cert.NotAfter)."
+        }
+        Write-Host "Pre-flight OK: Authenticode cert '$($cert.Subject)' (expires $($cert.NotAfter.ToString('yyyy-MM-dd')))."
+        return
+    }
+
+    if (-not (Test-Path -LiteralPath $PfxPath -PathType Leaf)) {
+        throw "Authenticode pre-flight failed: PFX path '$PfxPath' does not exist or is not a file."
+    }
+
+    # Verify the PFX file is readable and the password unlocks its private key BEFORE building.
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($PfxPath)
+    } catch {
+        throw "Authenticode pre-flight failed: cannot read PFX file '$PfxPath' ($($_.Exception.Message)). Check file permissions / antivirus."
+    }
+
+    $certObj = $null
+    try {
+        $certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
+            $bytes,
+            $PfxPassword,
+            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+        )
+    } catch [System.Security.Cryptography.CryptographicException] {
+        throw "Authenticode pre-flight failed: could not open PFX '$PfxPath' ($($_.Exception.Message)). Verify the PFX password and file integrity."
+    }
+    try {
+        if (-not $certObj.HasPrivateKey) {
+            throw "Authenticode pre-flight failed: PFX '$PfxPath' does not contain a private key."
+        }
+        if ($certObj.NotAfter -lt (Get-Date)) {
+            throw "Authenticode pre-flight failed: PFX certificate expired on $($certObj.NotAfter)."
+        }
+        Write-Host "Pre-flight OK: Authenticode PFX '$($certObj.Subject)' (expires $($certObj.NotAfter.ToString('yyyy-MM-dd')))."
+    } finally {
+        if ($certObj) { $certObj.Dispose() }
+    }
+}
+
+function Test-Ed448Credentials([string]$msbuild) {
+    if (-not (Test-Path -LiteralPath $ManifestKeyPath -PathType Leaf)) {
+        throw "Ed448 pre-flight failed: manifest key path '$ManifestKeyPath' does not exist or is not a file."
+    }
+    $probeDir = Join-Path $buildDir "_ed448_preflight"
+    New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+    $script:tempDirs += $probeDir
+    $probeIn = Join-Path $probeDir "probe.txt"
+    $probeSig = Join-Path $probeDir "probe.sig"
+    [System.IO.File]::WriteAllText($probeIn, "preflight", (New-Object System.Text.UTF8Encoding $false))
+    try {
+        Invoke-Ed448Sign $msbuild $probeIn $probeSig
+        Write-Host "Pre-flight OK: Ed448 manifest key and password verified."
+    } catch {
+        throw "Ed448 pre-flight failed: could not sign test payload with '$ManifestKeyPath' ($($_.Exception.Message)). Check the key file and password."
+    } finally {
+        Remove-Item -Recurse -Force $probeDir -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-AuthenticodeSign([string]$signtool, [string]$file) {
     $authArgs = @()
     if ($CertThumbprint) {
@@ -125,7 +460,9 @@ function Invoke-AuthenticodeSign([string]$signtool, [string]$file) {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Timestamped signing failed for $file, retrying without timestamp."
         & $signtool sign @authArgs /fd SHA256 $file
-        if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file" }
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool failed for $file (hint: 0x80070005 / Store IsDiskFile() means access denied reading the PFX or writing the target binary — check permissions, lock, or antivirus)."
+        }
     }
     Write-Host "Authenticode-signed $file"
 }
@@ -149,9 +486,9 @@ function Get-VersionInfo {
             UtcNow          = $utcNow
             Sequence        = $utcNow.ToString("yyyyMMdd-HHmmss") + "-" + $hash
             FolderTag       = $folderTag
-            PayloadZipName  = "Vishwakarma_payload_${folderTag}_win_x64.zip"
-            SetupExeName    = "Vishwakarma_UserSetup_win10_win11_x64.exe"
-            LauncherExeName = "Vishwakarma_launcher_v${LauncherVersion}_win_x64.exe"
+            PayloadZipName  = "Jantar_payload_${folderTag}_win_x64.zip"
+            SetupExeName    = "Jantar_UserSetup_win10_win11_x64.exe"
+            LauncherExeName = "Jantar_launcher_v${LauncherVersion}_win_x64.exe"
         }
     }
     finally { Pop-Location }
@@ -160,13 +497,13 @@ function Get-VersionInfo {
 function Copy-PayloadTree([string]$stageDir) {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    $coreDll = Join-Path $buildDir "VishwakarmaCore.dll"
-    $workerExe = Join-Path $buildDir "VishwakarmaExtension.exe"
-    if (-not (Test-Path $coreDll))   { throw "Missing $coreDll (build Vishwakarma.vcxproj first)." }
-    if (-not (Test-Path $workerExe)) { throw "Missing $workerExe (build VishwakarmaExtension.vcxproj first)." }
+    $coreDll = Join-Path $buildDir "JantarCore.dll"
+    $workerExe = Join-Path $buildDir "JantarExtension.exe"
+    if (-not (Test-Path $coreDll))   { throw "Missing $coreDll (build Jantar.vcxproj first)." }
+    if (-not (Test-Path $workerExe)) { throw "Missing $workerExe (build JantarExtension.vcxproj first)." }
 
-    Copy-Item $coreDll   (Join-Path $stageDir "VishwakarmaCore.dll") -Force
-    Copy-Item $workerExe (Join-Path $stageDir "VishwakarmaExtension.exe") -Force
+    Copy-Item $coreDll   (Join-Path $stageDir "JantarCore.dll") -Force
+    Copy-Item $workerExe (Join-Path $stageDir "JantarExtension.exe") -Force
 
     foreach ($extName in @("Interoperability-STD", "Interoperability-DXF")) {
         $srcExt = Join-Path $buildDir "extensions\$extName"
@@ -229,7 +566,7 @@ function Write-ManifestV2Json(
   "signingKeyId": "ManifestSigner-02",
   "releases": [
     {
-      "name": "Vishwakarma",
+      "name": "Jantar",
       "channel": "$Channel",
       "platform": "windows",
       "osMinVersion": "10.0",
@@ -284,7 +621,7 @@ try {
     if ($info.Version -le 0) { $info.Version = 1 }
 
     # ------------------------------------------------------------------ Mode OfflinePayload
-    # Used by VishwakarmaSetup.vcxproj when building the installer directly from Visual Studio.
+    # Used by JantarSetup.vcxproj when building the installer directly from Visual Studio.
     if ($Mode -eq "OfflinePayload") {
         New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
         $stageDir = Join-Path $buildDir "_offline_payload_stage"
@@ -292,8 +629,8 @@ try {
         $tempDirs += $stageDir
 
         Copy-PayloadTree $stageDir
-        $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "VishwakarmaCore.dll") -Algorithm SHA256).Hash.ToLower()
-        $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "VishwakarmaExtension.exe") -Algorithm SHA256).Hash.ToLower()
+        $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "JantarCore.dll") -Algorithm SHA256).Hash.ToLower()
+        $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "JantarExtension.exe") -Algorithm SHA256).Hash.ToLower()
 
         # Build an initial zip without manifest to compute payload hash/size, then embed manifest (+ .sig if available).
         $tempZip = Join-Path $buildDir "_offline_payload_nosig.zip"
@@ -302,7 +639,7 @@ try {
         $zipSha256 = (Get-FileHash $tempZip -Algorithm SHA256).Hash.ToLower()
         Remove-Item -Force $tempZip -ErrorAction SilentlyContinue
 
-        $manifestPath = Join-Path $stageDir "Vishwakarma_release_details.json"
+        $manifestPath = Join-Path $stageDir "Jantar_release_details.json"
         Write-ManifestV2Json $info $zipSize $zipSha256 $coreDllSha256 $workerExeSha256 $manifestPath
 
         $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path $ManifestKeyPath))
@@ -339,40 +676,48 @@ try {
         }
     }
 
-    $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path $ManifestKeyPath))
+    $canSignManifest = [bool]($ManifestPassword -and $ManifestKeyPath -and (Test-Path -LiteralPath $ManifestKeyPath -PathType Leaf))
     if ($RequireSigned -and -not $canSignManifest) {
         throw "No Ed448 manifest key/password (MANIFEST_SIGN_KEY_B64 + MANIFEST_SIGN_PASSWORD); required by -RequireSigned."
     }
 
-    # 1. Build VishwakarmaCore.dll (and deploy extensions via post-build event).
+    # Pre-flight credential verification BEFORE running slow builds (fails fast in seconds).
+    if ($signtool) {
+        Test-AuthenticodeCredentials
+    }
+    if ($canSignManifest) {
+        Test-Ed448Credentials $msbuild
+    }
+
+    # 1. Build JantarCore.dll (and deploy extensions via post-build event).
     $coreBuildArgs = @(
-        (Join-Path $repoRoot "code-core\Vishwakarma.vcxproj"),
+        (Join-Path $repoRoot "code-core\Jantar.vcxproj"),
         "/p:Configuration=$Configuration", "/p:Platform=x64", "/m"
     )
     if (Test-Path (Join-Path $buildDir "External\VishwakarmaExternal.lib")) {
         $coreBuildArgs += "/p:BuildProjectReferences=false"
     }
     & $msbuild @coreBuildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Vishwakarma.vcxproj (VishwakarmaCore.dll) build failed." }
+    if ($LASTEXITCODE -ne 0) { throw "Jantar.vcxproj (JantarCore.dll) build failed." }
 
-    $coreDll = Join-Path $buildDir "VishwakarmaCore.dll"
+    $coreDll = Join-Path $buildDir "JantarCore.dll"
     if ($signtool) { Invoke-AuthenticodeSign $signtool $coreDll }
 
-    # 2. Build VishwakarmaExtension.exe (embedded-CPython worker).
-    & $msbuild (Join-Path $repoRoot "code-core\VishwakarmaExtension.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
-    if ($LASTEXITCODE -ne 0) { throw "VishwakarmaExtension.vcxproj build failed." }
+    # 2. Build JantarExtension.exe (embedded-CPython worker).
+    & $msbuild (Join-Path $repoRoot "code-core\JantarExtension.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
+    if ($LASTEXITCODE -ne 0) { throw "JantarExtension.vcxproj build failed." }
 
-    $workerExe = Join-Path $buildDir "VishwakarmaExtension.exe"
+    $workerExe = Join-Path $buildDir "JantarExtension.exe"
     if ($signtool) { Invoke-AuthenticodeSign $signtool $workerExe }
 
-    # 3. Optionally build & sign frozen launcher Vishwakarma.exe (rarely updated; also needed
+    # 3. Optionally build & sign frozen launcher Jantar.exe (rarely updated; also needed
     #    for the quarterly offline installer if not already present in build\<Config>\).
-    $launcherExe = Join-Path $buildDir "Vishwakarma.exe"
+    $launcherExe = Join-Path $buildDir "Jantar.exe"
     $launcherMeta = $null
     $launcherAssetPath = $null
     if ($BuildLauncher -or $IncludeLauncherUpdate -or ($BuildOfflineInstaller -and -not (Test-Path $launcherExe))) {
-        & $msbuild (Join-Path $repoRoot "code-core\VishwakarmaLauncher.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
-        if ($LASTEXITCODE -ne 0) { throw "VishwakarmaLauncher.vcxproj build failed." }
+        & $msbuild (Join-Path $repoRoot "code-core\JantarLauncher.vcxproj") "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:BuildProjectReferences=false" "/m"
+        if ($LASTEXITCODE -ne 0) { throw "JantarLauncher.vcxproj build failed." }
         if ($signtool) { Invoke-AuthenticodeSign $signtool $launcherExe }
     }
     if ($IncludeLauncherUpdate) {
@@ -393,8 +738,8 @@ try {
     $tempDirs += $stageDir
     Copy-PayloadTree $stageDir
 
-    $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "VishwakarmaCore.dll") -Algorithm SHA256).Hash.ToLower()
-    $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "VishwakarmaExtension.exe") -Algorithm SHA256).Hash.ToLower()
+    $coreDllSha256   = (Get-FileHash (Join-Path $stageDir "JantarCore.dll") -Algorithm SHA256).Hash.ToLower()
+    $workerExeSha256 = (Get-FileHash (Join-Path $stageDir "JantarExtension.exe") -Algorithm SHA256).Hash.ToLower()
 
     $payloadZipPath = Join-Path $buildDir $info.PayloadZipName
     New-ZipFromDirectory $stageDir $payloadZipPath
@@ -403,7 +748,7 @@ try {
     Write-Host "Wrote $payloadZipPath ($zipSize bytes)"
 
     # 5. Write v2 manifest JSON + Ed448 114-byte .sig (ManifestSignTool.exe).
-    $manifestPath = Join-Path $buildDir "Vishwakarma_release_details.json"
+    $manifestPath = Join-Path $buildDir "Jantar_release_details.json"
     $sigPath = "$manifestPath.sig"
     Write-ManifestV2Json $info $zipSize $zipSha256 $coreDllSha256 $workerExeSha256 $manifestPath $launcherMeta
 
@@ -413,26 +758,26 @@ try {
         Write-Warning "No Ed448 manifest key/password; .sig skipped."
     }
 
-    # 6. Optionally build quarterly full-fat offline installer embedding frozen Vishwakarma.exe
+    # 6. Optionally build quarterly full-fat offline installer embedding frozen Jantar.exe
     #    + OfflinePayload.zip (payload files + signed manifest + .sig).
     $setupExePath = $null
     if ($BuildOfflineInstaller) {
         if (-not (Test-Path $launcherExe)) { throw "Missing $launcherExe for -BuildOfflineInstaller." }
-        Copy-Item $manifestPath (Join-Path $stageDir "Vishwakarma_release_details.json") -Force
+        Copy-Item $manifestPath (Join-Path $stageDir "Jantar_release_details.json") -Force
         if (Test-Path $sigPath) {
-            Copy-Item $sigPath (Join-Path $stageDir "Vishwakarma_release_details.json.sig") -Force
+            Copy-Item $sigPath (Join-Path $stageDir "Jantar_release_details.json.sig") -Force
         }
         $offlineZipPath = Join-Path $buildDir "OfflinePayload.zip"
         New-ZipFromDirectory $stageDir $offlineZipPath
         Write-Host "Wrote $offlineZipPath"
 
-        & $msbuild (Join-Path $repoRoot "code-core\VishwakarmaSetup.vcxproj") `
+        & $msbuild (Join-Path $repoRoot "code-core\JantarSetup.vcxproj") `
             "/p:Configuration=$Configuration" "/p:Platform=x64" `
             "/p:BuildProjectReferences=false" "/p:SkipOfflinePayloadGen=true" "/m"
-        if ($LASTEXITCODE -ne 0) { throw "VishwakarmaSetup.vcxproj build failed." }
+        if ($LASTEXITCODE -ne 0) { throw "JantarSetup.vcxproj build failed." }
 
         $setupExePath = Join-Path $buildDir $info.SetupExeName
-        Copy-Item (Join-Path $buildDir "VishwakarmaSetup.exe") $setupExePath -Force
+        Copy-Item (Join-Path $buildDir "JantarSetup.exe") $setupExePath -Force
         if ($signtool) { Invoke-AuthenticodeSign $signtool $setupExePath }
         Write-Host "Wrote $setupExePath"
     }
@@ -454,8 +799,15 @@ try {
             "Latest Stable release ($($info.FolderTag), v$($info.Version))."
         }
 
+        # "release not found" is written to stderr, which Windows PowerShell 5.1 turns into a
+        # terminating NativeCommandError under $ErrorActionPreference = "Stop" even with *> $null.
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         gh release view $releaseTag *> $null
-        if ($LASTEXITCODE -eq 0) {
+        $releaseExists = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $savedEap
+
+        if ($releaseExists) {
             git push origin "HEAD:refs/tags/$releaseTag" --force
             if ($LASTEXITCODE -ne 0) { throw "Failed updating git tag $releaseTag." }
             gh release upload $releaseTag @assets --clobber
@@ -476,7 +828,7 @@ try {
         # Prune older versioned payload zips on the release, keeping the latest 3 so in-flight
         # downloads never hit a 404.
         $existingAssets = (gh release view $releaseTag --json assets | ConvertFrom-Json).assets |
-            Where-Object { $_.name -like "Vishwakarma_payload_*.zip" } |
+            Where-Object { $_.name -like "Jantar_payload_*.zip" } |
             Sort-Object createdAt -Descending
         $toDelete = $existingAssets | Select-Object -Skip 3
         foreach ($old in $toDelete) {

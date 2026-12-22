@@ -740,7 +740,7 @@ The new cylinder was first written the intuitive way, outward-wound, and the sym
 
 Cuboid was called "nearly free" while the mesh was the only thing being considered. The *mesh* is free; the *transform* was not, because the type stored **eight free corner vertices** with nothing enforcing that they formed a box, and a unit cube maps onto eight arbitrary points only if those points are an affine image of a cube. Instancing was impossible until the storage said "box" rather than "eight points".
 
-So the storage changed, and stored `.yyy` files broke — no migration and no version gate, because the software is unreleased. `CUBOID` now holds:
+So the storage changed, and stored `.bha` files broke — no migration and no version gate, because the software is unreleased. `CUBOID` now holds:
 
 ```cpp
 XMFLOAT3 center;       // authored centre

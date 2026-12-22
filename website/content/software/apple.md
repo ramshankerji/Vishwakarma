@@ -69,7 +69,7 @@ These files represent portable engineering, UI, or storage logic, but currently 
 | `OptionalProperties.h` | Bottom benchmark section (`#include <immintrin.h>` and `generateFlagsToByte_AVX2_Refined`, unused). | Guard `#include <immintrin.h>` to end of file with `#if defined(__AVX2__) ... #endif` so ARM64 (`arm64` macOS/iOS) builds cleanly. |
 | `विश्वकर्मा.h` | Line 11: `#include "RenderPage2D-DirectX12.h"`; `SingleUIWindow` holds `HWND hWnd`, `RECT tabBandRect`, `RECT viewBandRect`, `RECT contentRect`, `ApplyFramelessFrame()`; `DATASETTAB` holds `TabGeometryStorage geometry` (from `MemoryManagerGPU-DirectX12.h`), `SelectionState selection` (from `Selection3D-DirectX12.h`), and `std::unique_ptr<TabCad2DStorage> cad2d` (from `RenderPage2D-DirectX12.h`). | Replace `#include "RenderPage2D-DirectX12.h"` with `#include "RenderPage2D.h"` and `#include "Selection3D.h"` once `TabCad2DStorage`'s D3D12 buffers sit behind an opaque `TabCad2DGpuState*`. Replace `HWND` with opaque `void* nativeWindowHandle` and `RECT` with portable `IntRect { int32_t left, top, right, bottom; }`. Move `ApplyFramelessFrame()` to the windowing backend. |
 | `विश्वकर्मा.cpp` | Calls `GetTickCount64()`, checks Win32 `VK_*` (`VK_ESCAPE`, `VK_RETURN`, `VK_BACK`, `VK_DELETE`, `VK_F3`, `VK_F7`, `VK_F8`, `VK_SHIFT`, `VK_CONTROL`) and `WHEEL_DELTA`, and calls `MessageBoxA` / `MessageBoxW` in `ImportSYNCFileIntoTab` & `ImportDxfFileIntoTab`. | Replace `GetTickCount64()` with portable `SteadyClockMs()`; replace `VK_*` / `WHEEL_DELTA` with portable `MV_KEY_*` / `MV_WHEEL_DELTA` constants in `UserInputProcessing.h`; replace `MessageBoxA`/`W` with a platform dialog callback `PlatformShowAlert()`. |
-| `DataStorage.h` & `DataStorage.cpp` | `DataStorage.cpp` line 51: `#include "MemoryManagerGPU-DirectX12.h"`; `SaveTabToYyy` / `LoadYyyIntoTab` pass `std::wstring::c_str()` to `sqlite3_open16()`. | Replace `#include "MemoryManagerGPU-DirectX12.h"` with `#include "RenderScene3D.h"` (which already declares `toCopyThreadMutex`, `commandToCopyThreadQueue`, `toCopyThreadCV`). Change `sqlite3_open16(wstring)` to `sqlite3_open_v2(utf8Path, ..., SQLITE_OPEN_READWRITE \| SQLITE_OPEN_CREATE, nullptr)` because `wchar_t` is 32-bit UTF-32 on macOS/iOS while `sqlite3_open16` requires 16-bit UTF-16! |
+| `DataStorage.h` & `DataStorage.cpp` | `DataStorage.cpp` line 51: `#include "MemoryManagerGPU-DirectX12.h"`; `SaveTabToBha` / `LoadBhaIntoTab` pass `std::wstring::c_str()` to `sqlite3_open16()`. | Replace `#include "MemoryManagerGPU-DirectX12.h"` with `#include "RenderScene3D.h"` (which already declares `toCopyThreadMutex`, `commandToCopyThreadQueue`, `toCopyThreadCV`). Change `sqlite3_open16(wstring)` to `sqlite3_open_v2(utf8Path, ..., SQLITE_OPEN_READWRITE \| SQLITE_OPEN_CREATE, nullptr)` because `wchar_t` is 32-bit UTF-32 on macOS/iOS while `sqlite3_open16` requires 16-bit UTF-16! |
 | `TransactionLog.cpp` | Calls `GlobalMemoryStatusEx` (in `ComputeDefaultUndoRamBudgetBytes()`) and `GetTickCount64()` (for `commitTimeMs`); includes `विश्वकर्मा.h`. | Replace `GetTickCount64()` with `SteadyClockMs()` and add `#elif defined(__APPLE__)` physical RAM query (`sysctl` `HW_MEMSIZE`) matching `MemoryManagerCPU.h`. |
 | `RenderPage2D.cpp` | Includes `RenderPage2D-DirectX12.h` (for `TabCad2DStorage`'s tool/preview fields) and uses `GetTickCount64()`, `WHEEL_DELTA`, and `VK_*`. | Move the portable tool/selection/RCU-preview fields of `TabCad2DStorage` into `RenderPage2D.h` (keeping D3D12 buffers inside an opaque `TabCad2DGpuState`) so `RenderPage2D.cpp` includes only `RenderPage2D.h`. Replace `GetTickCount64()`, `WHEEL_DELTA`, and `VK_*` with `SteadyClockMs()`, `MV_WHEEL_DELTA`, and `MV_KEY_*`. |
 | `UserInterface.cpp` | Uses `GetTickCount64()` and `VK_BACK`, `VK_DELETE`, `VK_LEFT`, `VK_RIGHT`, `VK_HOME`, `VK_END`, `VK_RETURN`, `VK_ESCAPE`, `VK_PRIOR`, `VK_NEXT`, `VK_CONTROL`, `VK_SHIFT`. | Replace with `SteadyClockMs()` and `MV_KEY_*`. |
@@ -103,7 +103,7 @@ Before writing a single line of Metal or Objective-C++, we must sever all compil
 flowchart TD
     subgraph Engineering["Pure C++20 Engineering & CAD Core (Zero OS / GPU Headers)"]
         Data["डेटा*.h / .cpp\n(3D & 2D Arena Domain Models)"]
-        Storage["DataStorage.h / .cpp\n(SQLite + Protobuf .yyy)"]
+        Storage["DataStorage.h / .cpp\n(SQLite + Protobuf .bha)"]
         AppState["विश्वकर्मा.h / .cpp\n(DATASETTAB, Tool State, Undo/Redo)"]
         UICore["UserInterface.h / .cpp\nPropertyPane / DataTreeView / Snap"]
         Cad2DCPU["RenderPage2D.h / .cpp\n(2D Tools, Parametric GPU Builder, RCU Preview)"]
@@ -425,16 +425,16 @@ Currently, `FontManager.cpp` loads the primary UI font from a Win32 `.rc` resour
   1. Bundle `NotoSans-Regular.ttf` and `NotoSansDevanagari-Regular.ttf` inside `Vishwakarma.app/Contents/Resources/Fonts/` on macOS (and `Vishwakarma.app/Fonts/` on iOS), or embed the primary font via a generated C++ byte array (`EmbeddedMainFont.h`) so `FontManager::Initialize()` works identically across Windows, macOS, iOS, and headless CLI tests without OS resource APIs.
   2. For system script fallbacks on Apple platforms (`ResolveSystemFallbackFontPath`), query `/System/Library/Fonts/Supplemental/` and `/System/Library/Fonts/` (e.g., `Kohinoor.ttc` / `ITFDevanagari.ttc` for Devanagari, `SFNS.ttf` / `HelveticaNeue.ttc` for Latin, `PingFang.ttc` for CJK, `AppleSymbols.ttf` for CAD/math symbols), or resolve dynamically by Unicode codepoint via CoreText `CTFontCreateForString` + `CTFontCopyAttribute(..., kCTFontURLAttribute)`.
 
-### 8.3 `.yyy` File Storage & Native File Pickers (`DataStorage.h / .cpp`)
+### 8.3 `.bha` File Storage & Native File Pickers (`DataStorage.h / .cpp`)
 
 1. **Critical UTF-16 vs. UTF-32 Bug in `DataStorage.cpp`**:
-   - Currently, `SaveTabToYyy(const DATASETTAB&, const std::wstring& filePath)` and `LoadYyyIntoTab(DATASETTAB&, const std::wstring& filePath)` call `sqlite3_open16(filePath.c_str(), &database.db)`.
+   - Currently, `SaveTabToBha(const DATASETTAB&, const std::wstring& filePath)` and `LoadBhaIntoTab(DATASETTAB&, const std::wstring& filePath)` call `sqlite3_open16(filePath.c_str(), &database.db)`.
    - On Windows, `sizeof(wchar_t) == 2` (UTF-16LE), which matches `sqlite3_open16`.
    - On macOS and iOS, `sizeof(wchar_t) == 4` (UTF-32LE), so passing `std::wstring::c_str()` to `sqlite3_open16` reads the first 2 bytes of the first character followed by `0x0000` (null terminator), truncating every path to a 1-character filename!
    - **Fix**: Change `filePath` parameter to `const std::filesystem::path&` (or convert `std::wstring` → UTF-8 `std::string` via `std::filesystem::path(filePath).u8string()`) and call `sqlite3_open_v2(utf8Path.c_str(), &database.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI, nullptr)`. This works identically on Windows, macOS, iOS, and Linux, and preserves full Devanagari/Unicode path support.
 2. **File Open / Save Dialogs**:
-   - **macOS (`Main-Mac.mm`)**: `NSOpenPanel` and `NSSavePanel` filtered by `UTType` for `.yyy`, `.std`, and `.dxf`.
-   - **iOS / iPadOS (`Main-iOS.mm`)**: `UIDocumentPickerViewController` (with `asCopy:NO` + `startAccessingSecurityScopedResource` for in-place `.yyy` editing in the Files app / iCloud Drive). Register the `in.ramshanker.vishwakarma.yyy` Imported/Exported `UTType` in `Info.plist`.
+   - **macOS (`Main-Mac.mm`)**: `NSOpenPanel` and `NSSavePanel` filtered by `UTType` for `.bha`, `.std`, and `.dxf`.
+   - **iOS / iPadOS (`Main-iOS.mm`)**: `UIDocumentPickerViewController` (with `asCopy:NO` + `startAccessingSecurityScopedResource` for in-place `.bha` editing in the Files app / iCloud Drive). Register the `in.ramshanker.vishwakarma.bha` Imported/Exported `UTType` in `Info.plist`.
 
 ### 8.4 Authentication, Telemetry, and Software Updates
 
@@ -470,14 +470,14 @@ Currently, `code-external/VishwakarmaExternal.vcxproj` compiles the stable third
 
 | Library in `code-external/` | Role | Apple (`clang++` / `clang`) Compatibility & Required Flags |
 |---|---|---|
-| **SQLite 3** (`sqlite/sqlite3.c`) | `.yyy` storage container | Compiles out-of-the-box on macOS & iOS with `-DSQLITE_THREADSAFE=1 -DSQLITE_DEFAULT_MEMSTATUS=0`. |
+| **SQLite 3** (`sqlite/sqlite3.c`) | `.bha` storage container | Compiles out-of-the-box on macOS & iOS with `-DSQLITE_THREADSAFE=1 -DSQLITE_DEFAULT_MEMSTATUS=0`. |
 | **zlib + libpng** (`zlib/`, `libpng-code/`) | Image I/O & MSDF atlas pipeline | 100% portable C; seed `libpng-code/pnglibconf.h` from `scripts/pnglibconf.h.prebuilt`. |
 | **FreeType 2** (`freetype/`) | Font loading & metrics | Replace Windows `ftsystem.c`/`ftdebug.c` with `src/base/ftsystem.c` and `src/base/ftdebug.c` (`-DFT2_BUILD_LIBRARY`). |
 | **msdf-atlas-gen / msdfgen** (`msdf-atlas-gen/`) | Build-time MSDF font atlas generator | Host-only build tool (`arm64`/`x86_64` macOS); generates `NotoSansMSDF_Compiled.h`. |
 | **LunaSVG + PlutoVG** (`lunasvg/`) | Ribbon SVG icon rasterization | 100% portable C/C++ (`-DLUNASVG_BUILD_STATIC -DPLUTOVG_BUILD_STATIC`). Zero changes needed. |
 | **fast_float** (`fast_float/` + `fast_float_wrapper.cpp`) | Fast decimal parsing (`PropertyPane`) | Header-only C++20; compiles cleanly on Clang (`arm64` & `x86_64`). |
 | **OpenSSL 4** (`openssl/`) | Ed25519 manifest signing & TLS | Configure with `darwin64-arm64-cc` / `darwin64-x86_64-cc` / `ios64-cross` (`no-shared no-asm`), or use Apple Security/CryptoKit on Apple platforms. |
-| **Protobuf + Abseil** (`protobuf/`) | `.yyy` payloads & extension IPC | Build via CMake (`-Dprotobuf_BUILD_TESTS=OFF -DCMAKE_CXX_STANDARD=20`). Abseil & Protobuf natively support Darwin (`__APPLE__`). |
+| **Protobuf + Abseil** (`protobuf/`) | `.bha` payloads & extension IPC | Build via CMake (`-Dprotobuf_BUILD_TESTS=OFF -DCMAKE_CXX_STANDARD=20`). Abseil & Protobuf natively support Darwin (`__APPLE__`). |
 | **PocketPy** (`pocketpy/pocketpy.c`) | Sandboxed in-process scripting (`PK_ENABLE_OS=0`, `PK_ENABLE_THREADS=0`) | Single-file C17 amalgamation; compiles cleanly on Clang (`arm64` & `x86_64`), ideal for iOS in-process worker. |
 | **CPython** (`cpython/`) | Static extension worker (`VishwakarmaExtension.exe`) | macOS subprocess helper (`Contents/Helpers/`); replaced by PocketPy or native C++ on iOS due to `posix_spawn` ban. |
 
@@ -523,7 +523,7 @@ When implementation begins in future sessions, execute the work in the following
    - Extract `SelectionState` and `PickPurpose` into `code-core/Selection3D.h`.
    - Move the remaining portable tool/selection/preview fields of `TabCad2DStorage` into `RenderPage2D.h` and hide D3D12 buffers behind `std::unique_ptr<TabCad2DGpuState> gpu`.
    - Replace `#include "MemoryManagerGPU-DirectX12.h"` in `DataStorage.cpp` with `#include "RenderScene3D.h"`, and switch `sqlite3_open16` to `sqlite3_open_v2` (UTF-8).
-   - **Verification Gate 0**: Build `Vishwakarma.sln` on Windows (`Debug` & `Release`), run the `.yyy` round-trip test suite (`yyy-roundtrip` skill), and verify zero compile warnings and 100% test pass rate. Verify via `grep` that zero files outside `*-DirectX12.*` and `Main-Windows.cpp` include `<d3d12.h>` or `<windows.h>`.
+   - **Verification Gate 0**: Build `Vishwakarma.sln` on Windows (`Debug` & `Release`), run the `.bha` round-trip test suite (`bha-roundtrip` skill), and verify zero compile warnings and 100% test pass rate. Verify via `grep` that zero files outside `*-DirectX12.*` and `Main-Windows.cpp` include `<d3d12.h>` or `<windows.h>`.
 
 ### Phase 1 — External Static Library (`libVishwakarmaExternal.a`) & Headless Core on macOS/iOS
 *Goal: Compile `code-external/` and all portable engineering/storage files on macOS (`clang++ -arch arm64 -arch x86_64`) and iOS (`-arch arm64`).*
@@ -536,7 +536,7 @@ When implementation begins in future sessions, execute the work in the following
 3. **Step 1.3 — Update `VirtualMemory.h`, `MemoryManagerCPU.h`, and `FontManager.cpp` for Darwin**:
    - Add the `#if defined(__APPLE__)` virtual memory size configuration (`16 GB` on iOS, `16 TB` on macOS) and `sysctl` / `os_proc_available_memory()` queries in `MemoryManagerCPU.h`.
    - Add bundle/system font loading to `FontManager.cpp`.
-   - **Verification Gate 1**: Compile and run the headless `.yyy` round-trip test harness natively on macOS (`arm64`), verifying that `MEMORY_MANAGER_CPU`, `डेटा*.cpp`, `DataStorage.cpp`, `FontManager.cpp`, and `SVGIconRenderer.cpp` pass all `.yyy` save/load and geometry generation tests on Apple Silicon.
+   - **Verification Gate 1**: Compile and run the headless `.bha` round-trip test harness natively on macOS (`arm64`), verifying that `MEMORY_MANAGER_CPU`, `डेटा*.cpp`, `DataStorage.cpp`, `FontManager.cpp`, and `SVGIconRenderer.cpp` pass all `.bha` save/load and geometry generation tests on Apple Silicon.
 
 ### Phase 2 — Metal 3 Foundation, UI Renderer & Compositor (`MemoryManagerGPU-Metal`, `UserInterface-Metal`, `RenderCompositor-Metal`)
 *Goal: Boot a native frameless macOS `NSWindow` (`Main-Mac.mm`) with `CAMetalLayer`, rendering the full immediate-mode UI (`UserInterface-Metal.mm`), tabs, ribbon icons, and MSDF text at 60/120 Hz.*
@@ -568,14 +568,14 @@ When implementation begins in future sessions, execute the work in the following
    - Implement `GeometryPage` suballocation, `TiledInstanceBuffer` (virtual memory `newBufferWithBytesNoCopy:` on UMA), `ShaderSceneCull` + `MTLIndirectCommandBuffer` execution, 4× MSAA memoryless tile resolve, Nav Cube, and `128 × 128` MRT pick pass readback.
 3. **Step 4.3 — Port OS Services (`PlatformServices-Apple.mm`)**:
    - Implement `NSURLSession` + Keychain (`AccountManager`), system metrics (`ImprovementData`), `.dmg` update check (`SoftwareUpdate`), and `posix_spawn` + pipe sandbox (`ExtensionCommunications` for `.std` and `.dxf` imports).
-   - **Verification Gate 4**: Load large 3D structural/piping models (`.yyy`, `.std`, `.dxf`) on macOS. Verify 100K+ instance GPU frustum culling, hover/click/box GPU picking, Nav Cube orientation transitions, and `.yyy` save/load parity with Windows.
+   - **Verification Gate 4**: Load large 3D structural/piping models (`.bha`, `.std`, `.dxf`) on macOS. Verify 100K+ instance GPU frustum culling, hover/click/box GPU picking, Nav Cube orientation transitions, and `.bha` save/load parity with Windows.
 
 ### Phase 5 — iOS / iPadOS App (`Main-iOS.mm`), Touch/Pencil Gestures & App Store Packaging
 *Goal: Run the complete Vishwakarma 3D and 2D CAD engine on iPadOS and iOS using the exact same `*-Metal.mm` rendering backend.*
 
 1. **Step 5.1 — Implement `Main-iOS.mm` & Touch/Pencil Gesture Recognizers**:
    - Implement `UIApplicationDelegate`, `VishwakarmaMetalViewController`, `CADisplayLink` (120 Hz ProMotion), safe-area insets, and the Multi-Touch + Apple Pencil gesture state machine (Section 7.2).
-   - Implement `<UIKeyInput>` on `VishwakarmaMetalView` for virtual keyboard text editing (Section 7.3) and `UIDocumentPickerViewController` for `.yyy`/`.dxf`/`.std` files.
+   - Implement `<UIKeyInput>` on `VishwakarmaMetalView` for virtual keyboard text editing (Section 7.3) and `UIDocumentPickerViewController` for `.bha`/`.dxf`/`.std` files.
 2. **Step 5.2 — In-Process `PocketPy` Extension Worker on iOS**:
    - Route `ExtensionCommunications.cpp` on `#if TARGET_OS_IPHONE` through the in-process `PocketPy` worker thread (`512 MB` arena cap + `30 s` watchdog).
-   - **Verification Gate 5**: Build and deploy `Vishwakarma.app` to iPad Simulator and physical iPad (Apple Silicon / A-series). Verify 120 Hz 3D orbit/pan/zoom, Apple Pencil precision 2D drafting & snapping, virtual keyboard property editing, AirPrint/PDF export, and `.yyy` file round-tripping via the iOS Files app.
+   - **Verification Gate 5**: Build and deploy `Vishwakarma.app` to iPad Simulator and physical iPad (Apple Silicon / A-series). Verify 120 Hz 3D orbit/pan/zoom, Apple Pencil precision 2D drafting & snapping, virtual keyboard property editing, AirPrint/PDF export, and `.bha` file round-tripping via the iOS Files app.

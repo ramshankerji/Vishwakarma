@@ -1,0 +1,68 @@
+# Copyright (c) 2025-2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Cleanup Old Workflow Runs
+
+on:
+  schedule:
+    # Run daily at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup-runs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete workflow runs older than 1 week (keep last 5 per workflow)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          cutoff="$(date -u -d '7 days ago' +'%Y-%m-%dT%H:%M:%SZ')"
+          echo "Deleting completed workflow runs created before ${cutoff} (preserving latest 5 per workflow)."
+
+          # Group by workflow_id so this daily cleanup workflow cannot evict another
+          # workflow's preserved runs (and runs from deleted workflows are still covered).
+          targets="$(
+            gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100" \
+              | jq -r --arg cutoff "$cutoff" '
+                  [.[].workflow_runs[]]
+                  | group_by(.workflow_id)
+                  | map(
+                      sort_by(.created_at, .id) | reverse
+                      | .[5:][]
+                      | select(.status == "completed" and .created_at < $cutoff)
+                      | "\(.id)\t\(.created_at)\t\(.name // "unknown")"
+                    )
+                  | .[]
+                '
+          )"
+
+          if [ -z "$targets" ]; then
+            echo "No workflow runs eligible for deletion."
+            exit 0
+          fi
+
+          deleted=0
+          failed=0
+          while IFS=$'\t' read -r run_id created_at run_name; do
+            echo "Deleting run ${run_id} (${run_name}, ${created_at})..."
+            if gh api --method DELETE "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}"; then
+              deleted=$((deleted + 1))
+            else
+              echo "::warning::Failed to delete run ${run_id} (${run_name}, ${created_at})"
+              failed=$((failed + 1))
+            fi
+          done <<< "$targets"
+
+          echo "Summary: deleted=${deleted}, failed=${failed}"
+          if [ "$failed" -gt 0 ]; then
+            exit 1
+          fi

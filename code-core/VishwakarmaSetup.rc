@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Resources of VishwakarmaSetup.exe (v2 quarterly full-fat offline installer).
-// Resource IDs 201 (frozen launcher Vishwakarma.exe), 202 (signed Stable payload zip),
+// Resources of JantarSetup.exe (v2 quarterly full-fat offline installer).
+// Resource IDs 201 (frozen launcher Jantar.exe), 202 (signed Stable payload zip),
 // and 203/204 (EULA / Privacy Policy) must match SoftwareUpdate.cpp.
 // OfflinePayload.zip is staged by code-miscellaneous/GenerateRelease.ps1.
 #include <windows.h>
@@ -10,10 +10,10 @@
 1 ICON "logo.ico"
 
 #ifdef VW_DEBUG_BUILD
-201 RCDATA "..\\build\\Debug\\Vishwakarma.exe"
+201 RCDATA "..\\build\\Debug\\Jantar.exe"
 202 RCDATA "..\\build\\Debug\\OfflinePayload.zip"
 #else
-201 RCDATA "..\\build\\Release\\Vishwakarma.exe"
+201 RCDATA "..\\build\\Release\\Jantar.exe"
 202 RCDATA "..\\build\\Release\\OfflinePayload.zip"
 #endif
 
@@ -38,12 +38,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Developer: Ram Shanker"
-            VALUE "FileDescription", "Vishwakarma Setup / Installer"
+            VALUE "FileDescription", "Jantar Setup / Installer"
             VALUE "FileVersion", VW_FILEVERSION_STR
-            VALUE "InternalName", "VishwakarmaSetup.exe"
+            VALUE "InternalName", "JantarSetup.exe"
             VALUE "LegalCopyright", "Copyright (C) 2024-2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
-            VALUE "OriginalFilename", "Vishwakarma_UserSetup_win10_win11_x64.exe"
-            VALUE "ProductName", "Vishwakarma"
+            VALUE "OriginalFilename", "Jantar_UserSetup_win10_win11_x64.exe"
+            VALUE "ProductName", "Jantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR
             VALUE "Comments", VW_COMMENTS_STR
         END

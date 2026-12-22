@@ -37,7 +37,7 @@ enum class CommandToCopyThread2DType : uint8_t {
     RebuildContainerText = 4, // Baked MSDF glyph quads for all live Text2D of a container
     HideObject = 5,           // Hide existing GPU run (soft-delete or degenerate geometry)
     SetSelection = 6,         // Authoritative selected IDs for this tab (eliminates selection mutex on copy thread)
-    ClearTab = 7,             // Retire all active GPU pages/locations for this tab (.yyy reload)
+    ClearTab = 7,             // Retire all active GPU pages/locations for this tab (.bha reload)
     ReportIngestStats = 8     // Debug diagnostics
 };
 

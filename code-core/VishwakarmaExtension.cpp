@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// VishwakarmaExtension.exe - the out-of-process CPython worker that runs extensions
+// JantarExtension.exe - the out-of-process CPython worker that runs extensions
 // (importers / exporters / plugins). Design: website/content/software/extensions.md
 //
 // A single self-contained executable: CPython 3.13 is statically linked (built by
@@ -11,7 +11,7 @@
 // installed on the user's machine.
 //
 // The host (ExtensionCommunications.cpp) launches it as
-//     VishwakarmaExtension.exe main.py
+//     JantarExtension.exe main.py
 // with the extension's folder as the working directory and the IPC pipes on
 // stdin/stdout. The worker is one-shot: it runs the extension entry script and exits.
 //
@@ -136,7 +136,7 @@ static PyObject* PyInit_vk_nt(void) {
         int count = 0;
         if (def->m_slots) {
             for (; def->m_slots[count].slot; ++count) {
-                if (count >= 14) { fwprintf(stderr, L"VishwakarmaExtension: nt slot table overflow\n"); return nullptr; }
+                if (count >= 14) { fwprintf(stderr, L"JantarExtension: nt slot table overflow\n"); return nullptr; }
                 vkNtSlots[count] = def->m_slots[count];
             }
         }
@@ -215,7 +215,7 @@ static struct _inittab vkBuiltinModules[] = {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fwprintf(stderr, L"usage: VishwakarmaExtension.exe <entry-script.py> [args...]\n");
+        fwprintf(stderr, L"usage: JantarExtension.exe <entry-script.py> [args...]\n");
         return 2;
     }
 
@@ -235,7 +235,7 @@ int wmain(int argc, wchar_t** argv) {
     // from the frozen tables only.
     wchar_t scriptPath[4096];
     if (_wfullpath(scriptPath, argv[1], 4096) == nullptr) {
-        fwprintf(stderr, L"VishwakarmaExtension: cannot resolve path '%s'\n", argv[1]);
+        fwprintf(stderr, L"JantarExtension: cannot resolve path '%s'\n", argv[1]);
         return 2;
     }
     wchar_t scriptDir[4096];
@@ -251,7 +251,7 @@ int wmain(int argc, wchar_t** argv) {
     config.parse_argv = 0;
     config.site_import = 0;     // No site-packages exist; everything usable is frozen in.
 
-    status = PyConfig_SetString(&config, &config.program_name, L"VishwakarmaExtension");
+    status = PyConfig_SetString(&config, &config.program_name, L"JantarExtension");
     if (!PyStatus_Exception(status))
         status = PyConfig_SetString(&config, &config.run_filename, scriptPath);
     if (!PyStatus_Exception(status))
