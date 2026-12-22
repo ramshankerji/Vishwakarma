@@ -19,7 +19,7 @@ them.
 
 **Measured project stats as of 2026-07-15** (hard to re-derive, worth keeping): 229 commits
 Nov 2022→Jul 2026. Own code ≈37.8k LOC (code-core 30,244; extensions 4,415; tooling 2,312; server
-869) vs dependencies ≈4.652M LOC (cpython 1.90M, openssl 1.18M, protobuf 672k, sqlite 322k,
+869) vs dependencies ≈4.652M LOC (cpython 1.90M, legacy TLS/crypto 1.18M [replaced with wolfSSL in Dec 2026], protobuf 672k, sqlite 322k,
 freetype 258k, libpng 92k, DX-Headers 82k, zlib 45k, lunasvg 38k, pocketpy 36k, msdf 18k, fast_float
 14k) → ~123:1 leverage. Cumulative own-LOC by month: Dec-25 3,684 / May-26 8,928 / Jun-26 18,013 /
 15-Jul-26 32,605. Commits 27/44/41 in May/Jun/half-Jul 2026. AI-tool timeline used in the paper:

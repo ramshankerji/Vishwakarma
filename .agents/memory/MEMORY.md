@@ -7,7 +7,7 @@
 ## Build & release
 - [Command-line build](commandline-build.md) — build Vishwakarma.vcxproj with BuildProjectReferences=false; ExternalIncludePath + per-file metadata keep it warning-free; Release blocked locally
 - [Devanagari source editing](devanagari-source-editing.md) — scripted regex edits double-encode UTF-8 silently (perl needs -CSD or ASCII-only replacements); iconv does NOT catch it; ALSO the LF line-ending policy (.gitattributes since 2026-08-22) and its .bat/UTF-16-.rc exceptions
-- [Release signing setup](release-signing-setup.md) — PFX not in git (CI secret), Ed25519 manifest key shares the PFX password, GenerateRelease.ps1 is the whole pipeline
+- [Release signing setup](release-signing-setup.md) — wolfSSL + Ed448 (`ManifestSigner-02` via `ManifestSignTool`) + RSA-4096 Authenticode (`MV-CodeSigner-02`), zero private keys in git; Jantar/Mantar v2 pipeline in `GenerateRelease.ps1`
 
 ## Graphics engine
 - [Graphics memory lifetime](graphics-leak-audit.md) — the safeRetireFence invariant governing every deferred free (a silent monitor freezes it → OOM → abort), incl. the twice-seen crash after MINIMISING with a big 2D drawing; the reserved-tile instance arena + registry; leaks still open
@@ -36,11 +36,11 @@
 - [Undo/redo design](undo-redo-design.md) — **Phases 0–6 SHIPPED & manually verified** (2026-12-04; Phase 7 collaboration deferred); `DataStorageCodec.h/.cpp` + `TransactionLog.h/.cpp` (Option M2, 64 B `OBJECT_CHANGE_RECORD`, RAM-governed ring `clamp(10% RAM, 256 MB, 2 GB)`, Option N2 `outboxQueue = nullptr`), Undo/Redo/Delete in 1st tab group + Ctrl+Z/Y/Del, Option A Polyline2D/Text2D & `.bha` save, unselected restore; incremental SQLite persistence options S1–S3 in `storage.md` §4.1
 
 ## Extensions, server, writing
-- [Login design](login-design.md) — DESIGNED ONLY (login.md doc): account = immutable Ed25519 keypair + salt, disable-only credential slots, no merger ever, pepper-vs-salt hash split
+- [Login design](login-design.md) — DESIGNED ONLY (login.md doc): account = immutable Ed448 keypair + salt, disable-only credential slots, no merger ever, pepper-vs-salt hash split
 - [Extension system](extension-system-mvp.md) — protobuf-over-pipes IPC, STD + DXF importers, PocketPy vendored; deploy path and setup-bundle path must BOTH be wired; AppContainer next; store↔login design in extensions.md §6 (PLANNED)
 - [CPython static worker](cpython-static-worker.md) — VishwakarmaExtension.exe frozen CPython 3.13.14; BuildCPython.ps1 pipeline, freeze gotchas, nt-scrub via Py_mod_exec slot
 - [DXF import diagnostics](dxf-import-diagnostics.md) — %TEMP% marker forensics, standalone worker drive script, auto-import env hooks, Page2D float32 coordinate limits
-- [Telemetry system](telemetry-system.md) — AccountManager Ed25519 chain + ImprovementData SQLite + Django ./server, live on a Pi behind Cloudflare; canonical host mv-server.ramshanker.in
+- [Telemetry system](telemetry-system.md) — AccountManager Ed448 chain (wolfSSL) + ImprovementData SQLite + Django ./server, live on a Pi behind Cloudflare; canonical host mv-server.ramshanker.in
 - [User edits design](useredits-design.md) — DESIGNED ONLY (useredits.md): wiki [edit] links, Hugo RawMd output, Django /api/edits → bot PRs; single-branch premise pushed back to per-proposal branches
 - [Support chat design](support-chat-design.md) — DESIGNED ONLY (support.md): anonymous per-installation chat, /api/support/sync upload+poll endpoint, SupportRequests.h/.cpp thread, Basic-auth inbox (no django admin)
 - [Technical paper 2026](technical-paper-2026.md) — EIL FY2026-27 entry delivered 2026-07-15 in build/; measured LOC/commit stats; why the 2024 entry lost

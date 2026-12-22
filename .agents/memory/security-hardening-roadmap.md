@@ -10,12 +10,12 @@ metadata:
 
 `website/content/software/security.md` was populated (2026-07-21) from a full-codebase security review (DESIGN DOC ONLY, no implementation). Priority order by risk×exposure:
 
-- **P0 Critical:** encrypted signing-key PEMs are committed to the public repo (see [[release-signing-setup]]) — rotate + purge history. Root of the update trust chain.
+- **P0 Critical (RESOLVED Dec 2026, commit `014dd1d`):** rotated signing keys to wolfSSL + Ed448 (`ManifestSigner-02`) + RSA-4096 (`MV-CodeSigner-02` / `RootCA-MV-02`) and purged legacy private keys from git history. Only `.crt` and `.pub` remain tracked.
 - **P1 High:** extension worker (`VishwakarmaExtension.exe`) has no OS sandbox yet — AppContainer + Job Object + child-process ban. Primary threat = malicious `.dxf`/`.std` file. Already the acknowledged next step in extensions.md.
 - **P2a High:** file parsers (`.mvdb` protobuf in DataStorage.cpp, `.dxf`/`.std`, libpng/libjpeg/freetype) are unfuzzed — verified by the §4 testing server.
 - **P2b Medium:** binary mitigation flags (`/guard:cf`, `/CETCOMPAT`, HIGHENTROPYVA) not pinned; only SDLCheck is on.
-- **P3a:** installation Ed25519 private key written as PLAINTEXT PKCS8 PEM (AccountManager.cpp, no DPAPI). **P3b:** no WinVerifyTrust/Authenticode gate before launching staged installer (relies solely on manifest hash chain). **P3c:** no dependency-CVE/SBOM process.
-- **P4:** server edge-DoS (per-worker locmem rate limit, 2× Ed25519 verify before limiter), no SECURITY.md, undocumented static-site headers, future user-edits/login threat models.
+- **P3a:** installation Ed448 private key written as PLAINTEXT PKCS8 PEM (AccountManager.cpp, no DPAPI). **P3b:** no WinVerifyTrust/Authenticode gate before launching staged installer (relies solely on manifest hash chain). **P3c:** no dependency-CVE/SBOM process.
+- **P4:** server edge-DoS (per-worker locmem rate limit, 2× Ed448 verify before limiter), no SECURITY.md, undocumented static-site headers, future user-edits/login threat models.
 
 Posture already GOOD (do not weaken): signed+hash-verified updates with signature-checked-before-parse, TLS never downgraded, network-stripped frozen-CPython worker, host-side output validation, hardened Django+systemd server.
 
