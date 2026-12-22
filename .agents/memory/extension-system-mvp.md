@@ -13,7 +13,7 @@ Decisions: frozen statically linked CPython for external extensions (curated fro
 allowlist, see [[cpython-static-worker]]); PocketPy in-process for internal scripting (recursion
 banned, 1024-object cap, transactional commit); Protobuf Lite over anonymous pipes, never JSON; all
 host-side code in `ExtensionCommunications.cpp/.h`; extensions live in `%LOCALAPPDATA%`,
-Ed25519-verified on every lazy load (reuses [[release-signing-setup]]); dev extensions load
+Ed448-verified on every lazy load (reuses [[release-signing-setup]]); dev extensions load
 explicitly with explicit reload (deliberate friction).
 
 **Shipped, both end-to-end:**
@@ -65,7 +65,7 @@ installer. Diagnostics: [[dxf-import-diagnostics]].
 **Store identity design (2026-07-21, PLANNED ONLY):** extensions.md §6 designs the extension-store
 ↔ login-server integration on top of [[login-design]]: publisher = role on an account (one handle,
 immutable, never recycled, no transfer), new Django `store` app (Publisher/Extension/
-ExtensionVersion/RevocationEntry), dedicated store Ed25519 signing key sealed with the env KEK,
+ExtensionVersion/RevocationEntry), dedicated store Ed448 signing key sealed with the env KEK,
 anonymous consumer endpoints (Cloudflare-cacheable), web-session-only publishing at MVP, yank vs
 revoke vs account-closure-freezes-only semantics, monotonic-sequence revocation list, capability-
 escalation review gate. Publishers never sign anything (account private key is server-side only).

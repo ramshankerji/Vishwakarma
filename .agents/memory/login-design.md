@@ -1,6 +1,6 @@
 ---
 name: login-design
-description: "Login/accounts design doc (website/content/software/login.md) — DESIGNED ONLY, nothing implemented; account = immutable Ed25519 keypair + per-account salt"
+description: "Login/accounts design doc (website/content/software/login.md) — DESIGNED ONLY, nothing implemented; account = immutable Ed448 keypair + per-account salt"
 metadata: 
   node_type: memory
   type: project
@@ -13,7 +13,7 @@ for the Django `./server` — DESIGNED ONLY, no code exists yet; `/api/login` st
 `api/views.py` still returns 501.
 
 Load-bearing decisions (Ram's requirements, locked):
-- Account = server-generated immutable Ed25519 keypair (public key IS the account ID,
+- Account = server-generated immutable Ed448 keypair (public key IS the account ID,
   matching `Installation.public_key`) + immutable 32-byte per-account salt. Private key
   server-side only, encrypted with env KEK; signs credential links, device delegations,
   and a per-account hash-chained AccountEvent audit log.

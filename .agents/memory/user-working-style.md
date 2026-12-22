@@ -43,8 +43,8 @@ Corollary: a large diff on a file that is mostly HIS comments is itself the warn
 unverified because he wanted the pipeline first. Don't treat DRAFT as a bug to fix unprompted — but
 don't let it be forgotten either.
 
-**Repo hygiene he cares about.** Clean `git status` before commits — the OpenSSL submodule's nested
-test submodules drift dirty on every External rebuild and must be reset, not committed. Builds stay
+**Repo hygiene he cares about.** Clean `git status` before commits — submodules must stay clean and
+unmodified, not left dirty after External rebuilds. Builds stay
 warning-free; warnings from vendored code get silenced at the project-file level, never with `/wd`
 flags that would blind our own code. Vendoring an amalgamation beats a git submodule when it saves
 CI time (PocketPy, SQLite-style). See [[commandline-build]], [[extension-system-mvp]].

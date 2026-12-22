@@ -14,11 +14,11 @@ To verify the app compiles (VS 18 Community MSBuild at
 `MSBuild code-core/Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m`
 
 `BuildProjectReferences=false` is the important part: the `VishwakarmaExternal` ProjectReference
-otherwise re-runs BuildOpenSSL.ps1, which fails here (perl `OpenSSL::fallback` missing, `vswhere` not
-on PATH). The prebuilt `build/Debug/External/VishwakarmaExternal.lib` already exists so linking still
-works, and this matches CLAUDE.md — external deps compile only when they change. Pre/post build
-events are fine to leave on. Incremental builds are ~8–90 s. `VishwakarmaSetup.vcxproj` builds the
-same way.
+otherwise checks/re-runs `BuildWolfSSL.ps1` (CMake + MSVC, zero Perl dependency) and other external
+targets. The prebuilt `build/Debug/External/VishwakarmaExternal.lib` already exists so linking still
+works, and this matches AGENTS.md — external deps compile only when they change. Pre/post build
+events are fine to leave on. Incremental builds are ~8–90 s. `VishwakarmaSetup.vcxproj` /
+`MantarSetup.vcxproj` build the same way.
 
 **Release|x64 cannot build on this machine**: a project guard errors out because the one-time
 prebuilt `build/protobuf-x64-release/Release/libprotobuf-lite.lib` was never built here (only the
@@ -83,9 +83,10 @@ write the whole thing to a .bat with the Write tool and invoke that instead. Pro
 session scratchpad, not the repo.
 
 Two build-system quirks worth remembering: editing VishwakarmaExternal.vcxproj re-triggers the
-BuildOpenSSL target (`$(MSBuildProjectFullPath)` is one of its Inputs) — cheap while
-`build/openssl-x64-*` is intact, a ~15-minute rebuild only if that directory is deleted. And
+BuildWolfSSL target (`$(MSBuildProjectFullPath)` is one of its Inputs) — fast no-op while
+`build/wolfssl-x64-*` (`wolfssl.lib` + `wolfssl/options.h`) is intact, and rebuilt via CMake
+(`code-miscellaneous/BuildWolfSSL.ps1`) only if that directory is deleted or `-Force` is passed. And
 actions/cache preserves old mtimes, so an Inputs/Outputs check can see freshly checked-out submodule
-sources as newer than cache-restored .libs and rebuild OpenSSL despite a cache hit; fixed both ways
+sources as newer than cache-restored .libs and rebuild wolfSSL despite a cache hit; fixed both ways
 (GenerateRelease.ps1 auto-adds BuildProjectReferences=false when the lib exists; nightly.yml touches
 restored libs on an exact hit). Related: [[extension-system-mvp]], [[user-working-style]].
