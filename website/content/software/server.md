@@ -57,7 +57,7 @@ Consequence for code layout: any code that VishwakarmaServer consumes must live 
 2. Process model
 
 * Single process, single instance per machine (named mutex `Global\MissionVishwakarmaServerLock`, following the release-management mutex conventions).
-* Fully self-contained, statically linked (`/MT`) executable, exactly like Vishwakarma.exe. Depends on VishwakarmaExternal.lib; the linker drops the graphics-only objects. External dependencies actually used: sqlite, protobuf, zlib, openssl, fast_float. Explicitly not used: DirectX-Headers, freetype, libpng, lunasvg, msdf-atlas-gen, cpython, pocketpy.
+* Fully self-contained, statically linked (`/MT`) executable, exactly like Vishwakarma.exe. Depends on VishwakarmaExternal.lib; the linker drops the graphics-only objects. External dependencies actually used: sqlite, protobuf, zlib, wolfssl, fast_float. Explicitly not used: DirectX-Headers, freetype, libpng, lunasvg, msdf-atlas-gen, cpython, pocketpy.
 * Two run modes:
   * **Console mode** — launched from a terminal, logs to stdout + log file. Default when not installed as a service. Used for local hosting and development.
   * **Service mode** — Windows Service `VishwakarmaServer` (systemd unit on Linux later), auto-start, running as the per-service virtual account `NT SERVICE\VishwakarmaServer`. Activation (§8) grants that SID access to the server data directory.
@@ -85,7 +85,7 @@ u16  reserved               (0)
 
 * Compression: zlib (already vendored). Frames under 512 bytes are never compressed. Interactive frames use a fast level; bulk snapshot streaming uses a higher level. zstd is the known upgrade path if telemetry justifies a new dependency; the per-frame flag byte has room for it.
 * Heartbeat: ping/pong every 15 s of idle; a session silent for 60 s is dropped (the client then follows the network-interruption rules of the storage doc §5).
-* TLS: OpenSSL (vendored), server certificate auto-generated at activation (self-signed). Clients pin the fingerprint on first connect (trust-on-first-use, SSH style); a changed fingerprint blocks the connection until the user explicitly re-accepts. TLS is mandatory for any non-loopback bind; loopback may run plaintext.
+* TLS: wolfSSL (vendored), server certificate auto-generated at activation (self-signed). Clients pin the fingerprint on first connect (trust-on-first-use, SSH style); a changed fingerprint blocks the connection until the user explicitly re-accepts. TLS is mandatory for any non-loopback bind; loopback may run plaintext.
 
 3.2 Payload encoding
 
@@ -124,7 +124,7 @@ Client identity is the existing AccountManager Ed25519 keypair. Challenge-respon
 
 4.1 Server choice
 
-The admin module is served by an embedded C++ HTTP(S) server. Candidates considered: in-house minimal HTTP/1.1 server, cpp-httplib, Boost.Beast, Drogon/uWebSockets. Decision: **cpp-httplib**, vendored as its committed single-header amalgamation in code-external — exactly the PocketPy vendoring pattern (committed reviewed bytes, no submodule, portable C++, builds on Windows/Linux/Mac, MIT license). It integrates with our vendored OpenSSL for TLS, and HTTP/1.1 is entirely sufficient for an admin plane serving one-digit concurrent administrators. HTTP/2 or websockets would be reasons to revisit; neither is needed (the dashboard polls).
+The admin module is served by an embedded C++ HTTP(S) server. Candidates considered: in-house minimal HTTP/1.1 server, cpp-httplib, Boost.Beast, Drogon/uWebSockets. Decision: **cpp-httplib**, vendored as its committed single-header amalgamation in code-external — exactly the PocketPy vendoring pattern (committed reviewed bytes, no submodule, portable C++, builds on Windows/Linux/Mac, MIT license). It integrates with our vendored wolfSSL for TLS, and HTTP/1.1 is entirely sufficient for an admin plane serving one-digit concurrent administrators. HTTP/2 or websockets would be reasons to revisit; neither is needed (the dashboard polls).
 
 4.2 Ports and reverse proxy
 
@@ -142,7 +142,7 @@ All assets are embedded into the executable at compile time, reusing the establi
 
 The browser JS talks to `/api/…` endpoints. Wire format: **JSON**. This is a deliberate, contained exception to the "no JSON anywhere" IPC rule (extensions doc): the peer here is a browser, JSON is browser-native, the rates are human-scale, and request/response bodies double as human-readable audit evidence. The exception ends at the admin plane — nothing on the sync port or in persistence is JSON. Every mutating endpoint requires an authenticated admin session and lands in `project_admin_transaction_log` / `project_audit_summary` (storage doc §15.9–15.10).
 
-Admin authentication: local admin account, created at activation with a one-time bootstrap password printed exactly once to the activating console. Password storage: scrypt via vendored OpenSSL (`EVP_PBE_scrypt`), per-account salt. Session cookie (HttpOnly, Secure, SameSite=Strict), login rate-limited. Admin accounts are separate from engineering principals; an engineering lead may hold both.
+Admin authentication: local admin account, created at activation with a one-time bootstrap password printed exactly once to the activating console. Password storage: scrypt via vendored wolfSSL (`wc_scrypt`), per-account salt. Session cookie (HttpOnly, Secure, SameSite=Strict), login rate-limited. Admin accounts are separate from engineering principals; an engineering lead may hold both.
 
 4.5 Admin module pages
 

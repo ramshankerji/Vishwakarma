@@ -80,7 +80,6 @@ Mission Vishwakarma uses third-party open-source libraries. These dependencies a
 | LunaSVG | MIT | [https://github.com/sammycage/lunasvg](https://github.com/sammycage/lunasvg) | [Link](https://github.com/sammycage/lunasvg) |
 | fast_float | Apache-2.0 / MIT / BSL-1.0 | [https://github.com/fastfloat/fast_float](https://github.com/fastfloat/fast_float) | [Link](https://github.com/fastfloat/fast_float) |
 | wolfSSL | GPLv3 | [https://www.wolfssl.com/](https://www.wolfssl.com/) | [Link](https://github.com/wolfSSL/wolfssl) |
-| wolfSSL | GPLv3 | [https://www.wolfssl.com/](https://www.wolfssl.com/) | [Link](https://github.com/wolfSSL/wolfssl) |
 | CPython | PSF-2.0 | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython) |
 | Protobuf | BSD-3-Clause | [https://protobuf.dev/](https://protobuf.dev/) | [Link](https://github.com/protocolbuffers/protobuf) |
 | PocketPy | MIT | [https://pocketpy.dev/](https://pocketpy.dev/) | [Link](https://github.com/pocketpy/pocketpy) |

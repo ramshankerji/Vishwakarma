@@ -2,11 +2,14 @@
 title: "Update and Release Management"
 weight: 100208
 ---
-This chapter specifies Vishwakarma's installer, launcher, release channels, and self-update architecture.
+This chapter specifies Mission Vishwakarma's installer, launcher, release channels, and self-update architecture.
 
-> **Status:** The codebase currently ships **v1** (monolithic `Vishwakarma.exe` embedded inside a per-commit setup exe; see *Current Implementation Status (v1)* below). The sections immediately following specify the approved **v2 Chrome-style Launcher + Versioned Payload** architecture awaiting implementation.
+| Channel name (manifest & folder) | GitHub Release tag | How it's built | Folder on user's PC |
+| --- | --- | --- | --- |
+| **`Stable`** *(default)* | `stable` | Manually on Tuesdays (`GenerateRelease.ps1`) | `YYYYMMDD.Stable.<8hex>` |
+| **`BetaTest`** *(opt-in)* | `nightly` | Automatically on every push to `main` (`.github/workflows/nightly.yml`) | `YYYYMMDD.BetaTest.<8hex>` |
 
-## v2 Architecture: Frozen Launcher + Flat Version Folders
+## Architecture: Frozen Launcher + Flat Version Folders
 
 To let the website installer and main `Vishwakarma.exe` accumulate long-term Windows SmartScreen / publisher reputation while shipping weekly Tuesday updates safely (and per-commit builds for testers), v2 splits the binary into three layers:
 
@@ -165,7 +168,7 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
 
 *(Note: `"authenticodeRequired"` stays `false` for `BetaTest` always, and flips to `true` for `Stable` once a commercial Microsoft-trusted CA certificate replaces the self-signed `MV-CodeSigner-02` certificate.)*
 
-*(Note: the `"launcher"` block is optional and appears only when a launcher update is being published with `-IncludeLauncherUpdate`. Regular weekly and quarterly runs omit it, and clients then treat the manifest as carrying no launcher update.)*
+*(Note: the `"launcher"` block is populated persistently from `code-miscellaneous/launcher-release.json` on every `Stable` and `BetaTest` manifest once a launcher is published, so clients returning after any multi-month gap always detect and self-update to the latest launcher.)*
 
 #### Persisted Client State (`%LOCALAPPDATA%\MissionVishwakarma\UpdateState.json`)
 
@@ -201,8 +204,9 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
    - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing `VishwakarmaCore.dll`, `VishwakarmaExtension.exe`, `extensions\`, and `OpenSourceLicenses\`).
    - Signs `Vishwakarma_release_details.json` with Ed448 via `ManifestSignTool.exe` (`MANIFEST_SIGN_KEY_B64`). **No CA Authenticode signing** in CI.
    - Publishes the versioned zip + `.sig` + `.json` to the `nightly` GitHub Release (retaining the latest 3 versioned zips so in-flight client downloads never hit 404). Never touches `Stable` users.
-2. **Weekly Tuesday `Stable` Release & Quarterly Offline Installer (Local PowerShell Commands — Flow 1):**
-   - Run locally on the developer workstation (where the physical YubiKey / SimplySign token or PFX and `ManifestSigner-02.key` are available, and `gh auth login` is active):
+2. **Weekly Tuesday `Stable` Release, Quarterly Offline Installer & Rare Launcher Update (Local PowerShell Commands — Flow 1):**
+   - Run locally on the developer workstation (where the physical YubiKey / SimplySign token or PFX and `ManifestSigner-02.key` are available, and `gh auth login` is active). **`Jantar` and `Mantar` are always built and published individually via `-App Jantar` or `-App Mantar`** (or run `GenerateRelease.ps1` with no arguments for the interactive menu).
+   - **Shared launcher state (`code-miscellaneous/launcher-release.json`):** Stores the current published CA-signed launcher metadata (`version`, `minLauncherVersion`, `fileName`, `url`, `size`, `sha256`) for both `Jantar` and `Mantar`. Every subsequent `Stable` and `BetaTest` manifest automatically embeds this `"launcher"` block so clients returning after a multi-month gap always detect and self-update to the latest launcher.
    - **Command 1 — One-time local `Release` protobuf prerequisite** (run once on a dev machine before the first local `Release` build; `build\protobuf-x64-release` is reused thereafter):
      ```powershell
      cmake -S code-external/protobuf -B build/protobuf-x64-release -Dprotobuf_BUILD_TESTS=OFF `
@@ -211,30 +215,31 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
        -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_FLAGS="/std:c++20"
      cmake --build build/protobuf-x64-release --config Release -- /m /v:q /clp:ErrorsOnly
      ```
-   - **Command 2 — First v2 release / Quarterly offline installer refresh** (builds & CA-signs frozen `Vishwakarma.exe`, `VishwakarmaCore.dll`, `VishwakarmaExtension.exe`, and `Vishwakarma_UserSetup_win10_win11_x64.exe`, Ed448-signs `Vishwakarma_release_details.json`, and publishes to the `stable` GitHub Release):
+   - **Command 2 — Initial v2 release OR rare launcher update** (rebuilds & CA-signs `<App>.exe`, publishes `<App>_launcher_v<N>_win_x64.exe`, updates `code-miscellaneous/launcher-release.json`, and builds/publishes the full-fat offline installer):
      ```powershell
-     # Using a PFX file:
+     # Jantar (replace -App Jantar with -App Mantar to release Mantar individually):
      powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-       -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned `
+       -App Jantar -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned `
        -PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>" `
        -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
-
-     # Or using a CA hardware token / Windows certificate store (YubiKey / SimplySign):
-     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-       -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned `
-       -CertThumbprint "<YOUR_CERT_SHA1_THUMBPRINT>" `
-       -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
      ```
-     *(When `Vishwakarma.exe` itself changes, bump `VW_LAUNCHER_VERSION` in `code-core/LauncherHostApi.h` and add `-IncludeLauncherUpdate -LauncherVersion <N>` to this command: `GenerateRelease.ps1` rebuilds and CA-signs the launcher, publishes it as `Vishwakarma_launcher_v<N>_win_x64.exe`, and adds the `"launcher"` block to the signed manifest so existing installs self-update their launcher automatically on the next update check. `-BuildLauncher` is implied by `-IncludeLauncherUpdate`.)*
-   - **Command 3 — Regular weekly Tuesday `Stable` release** (leaves the frozen `Vishwakarma.exe` launcher and quarterly offline setup untouched — only builds, CA-signs, packages, Ed448-signs, and publishes the new Tuesday payload zip + manifest to `stable`):
+     *(When updating a launcher, bump `VW_JANTAR_LAUNCHER_VERSION` or `VW_MANTAR_LAUNCHER_VERSION` in `code-core/LauncherHostApi.h` first — `GenerateRelease.ps1` reads it automatically. After publishing, commit the updated `code-miscellaneous/launcher-release.json` to git. Replace `-PfxPath`/`-PfxPassword` with `-CertThumbprint "<SHA1>"` for a hardware token / cert store.)*
+   - **Command 3 — Quarterly offline installer refresh (no launcher rebuild):**
      ```powershell
      powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
-       -Channel Stable -Publish -RequireSigned `
-       -CertThumbprint "<YOUR_CERT_SHA1_THUMBPRINT>" `
+       -App Jantar -Channel Stable -BuildOfflineInstaller -Publish -RequireSigned `
+       -PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>" `
        -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
      ```
-     *(Replace `-CertThumbprint` with `-PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>"` if signing with a PFX; credentials can also be supplied via `RELEASE_SIGN_THUMBPRINT` / `RELEASE_SIGN_PFX_B64` / `RELEASE_SIGN_PASSWORD` / `MANIFEST_SIGN_KEY_PATH` / `MANIFEST_SIGN_PASSWORD` environment variables.)*
-   - Because Command 2 runs only quarterly (or on launcher/EULA updates), the website Download button (`https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Vishwakarma_UserSetup_win10_win11_x64.exe`) keeps a constant URL and a long-lived SHA-256 hash.
+     *(Without `-BuildLauncher`, `GenerateRelease.ps1` does **not** recompile `Jantar.exe`/`Mantar.exe`; it downloads and SHA-256-verifies the exact frozen published launcher from the `stable` release page using `launcher-release.json`, and embeds it alongside the freshly signed latest payload zip.)*
+   - **Command 4 — Regular weekly Tuesday `Stable` release** (leaves both the frozen launcher and quarterly offline setup untouched — only builds, CA-signs, packages, Ed448-signs, and publishes the new Tuesday payload zip + manifest to `stable`, automatically including the persistent `"launcher"` block from `launcher-release.json`):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
+       -App Jantar -Channel Stable -Publish -RequireSigned `
+       -PfxPath "<path-to-pfx>" -PfxPassword "<pfx-pass>" `
+       -ManifestKeyPath "<path-to-ManifestSigner-02.key>" -ManifestPassword "<manifest-pass>"
+     ```
+   - Because offline installers are only refreshed quarterly (or on launcher/EULA updates), the website Download button (`https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_UserSetup_win10_win11_x64.exe`) keeps a constant URL and a long-lived SHA-256 hash.
 3. **Future Goal — Reproducible Builds (Local `Stable` ↔ CI `BetaTest` Hash Match):**
    - Goal: verify that Tuesday's locally-built `Stable` binary matches the exact binary built by GitHub Actions CI for the same commit before signing.
    - Planned MSVC/MSBuild switches when enabling reproducibility: `/Brepro` (linker) + `/experimental:deterministic` (compiler), `/PDBALTPATH:%_PDB%`, normalized `__FILE__` / path maps, and pinning identical Visual Studio toolset & Windows SDK versions between local and CI.
@@ -242,18 +247,18 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
 
 ### Published Release Assets
 
-A GitHub Release holds payload zips, the signed manifest, the offline installer on quarterly refreshes, and — rarely — a launcher asset.
+Each app (`Jantar` and `Mantar`) publishes its own independent assets on the `stable` and `nightly` GitHub Releases (pruning only `<App>_payload_*.zip` beyond the latest 3 for that app).
 
-| Asset | `stable` release | `nightly` release |
+| Asset (`<App>` = `Jantar` or `Mantar`) | `stable` release | `nightly` release |
 | --- | --- | --- |
-| `Vishwakarma_payload_<FolderTag>_win_x64.zip` | New versioned zip each Tuesday; newest 3 retained | New versioned zip per commit; newest 3 retained |
-| `Vishwakarma_release_details.json` + `.sig` | Overwritten in place each run | Overwritten in place each run |
-| `Vishwakarma_UserSetup_win10_win11_x64.exe` | Only when `-BuildOfflineInstaller` is passed (quarterly) | Never |
-| `Vishwakarma_launcher_v<N>_win_x64.exe` | Only when `-IncludeLauncherUpdate` is passed (rare) | Never |
+| `<App>_payload_<FolderTag>_win_x64.zip` | New versioned zip each Tuesday; newest 3 per app retained | New versioned zip per commit; newest 3 per app retained |
+| `<App>_release_details.json` + `.sig` | Overwritten in place each run (always embeds current `"launcher"` from `launcher-release.json`) | Overwritten in place each run (always embeds current `"launcher"` from `launcher-release.json`) |
+| `<App>_UserSetup_win10_win11_x64.exe` | Only when `-BuildOfflineInstaller` is passed (quarterly) | Never |
+| `<App>_launcher_v<N>_win_x64.exe` | Only when `-BuildLauncher` is passed (initial / rare launcher update; never pruned) | Never |
 
-**The launcher ships inside the installer, and is published as a standalone asset only when it changes.** Normally `Vishwakarma.exe` reaches a machine only through `Vishwakarma_UserSetup_win10_win11_x64.exe`, which embeds it together with the snapshot payload zip (carrying its own manifest + `.sig`), the EULA and the Privacy texts. The payload zip never contains the launcher, so a launcher change cannot ride a Tuesday payload upload. Instead, a launcher update is its own rare release step: bump `VW_LAUNCHER_VERSION` in `code-core/LauncherHostApi.h`, then run with `-BuildLauncher -IncludeLauncherUpdate -LauncherVersion <N>`. `GenerateRelease.ps1` publishes the CA-signed `Vishwakarma_launcher_v<N>_win_x64.exe` (versioned name, never pruned) and writes the manifest `"launcher"` block with its URL, size and SHA-256. Existing launchers whose built-in `VW_LAUNCHER_VERSION` is lower pick that asset up on their next update check, verify it against the Ed448-signed manifest, and swap `Vishwakarma.exe` via `.new`/`.old` (see item 8 above). A refreshed offline installer built from the same commit embeds the new launcher too.
+**Persistent launcher metadata prevents stale-client deadlocks.** Every published `<App>_release_details.json` (both `Stable` and `BetaTest`) includes the `"launcher"` block read from `code-miscellaneous/launcher-release.json`. A client that installed launcher `v1` in May and next checks in August — after `v2` was released in July — still sees `"launcher": { "version": 2, ... }` in August's manifest, downloads `<App>_launcher_v2_win_x64.exe` from `stable`, swaps its local `<App>.exe` atomically via `.new`/`.old` (preserving shortcuts and identity), and then fetches August's core payload in the same cycle. Clients already on `v2` compare `2 <= VW_LAUNCHER_VERSION (2)` and skip with zero download.
 
-**Weekly runs leave the installer and launcher untouched.** Command 3 passes neither `-BuildOfflineInstaller` nor `-IncludeLauncherUpdate`, so neither the setup exe nor the launcher is added to the upload set, and the prune step only matches `Vishwakarma_payload_*.zip` (newest 3 kept). The published installer therefore survives Tuesday uploads byte-for-byte, and keeps working after the release-level manifest has moved on to newer payloads, because it carries its own copy of the payload zip, manifest and `.sig` inside the exe (`RCDATA` resource `202` in `VishwakarmaSetup.rc`). The one thing that changes the installer is a later run *with* `-BuildOfflineInstaller`: same filename, `--clobber`, no version suffix and no archive of the previous build.
+**Quarterly offline installers reuse the frozen published launcher.** Running `-BuildOfflineInstaller` without `-BuildLauncher` downloads (or reuses locally) the exact CA-signed `<App>_launcher_v<N>_win_x64.exe` recorded in `launcher-release.json`, verifies its size and SHA-256, and embeds it alongside the newest signed core DLL payload zip. The frozen launcher binary is never accidentally recompiled or re-signed unless `-BuildLauncher` is explicitly requested.
 
 ## Philosophy
 
@@ -316,46 +321,43 @@ For per-user install, `Local\...` is enough. For all-users install, use `Global\
 Update module keeps listening on socket connection on any vacant port between 2^14 to 2^14+16. I expect at least 1 port in this range will be free for peer communication & discovery. Even clients will share 8 nearest IPv4 and IPv6 address with each other to facilitate peer discovery.
 
 ## Phased Implementation
-* Phase 1 (Shipped — v1): Simple secure updater, Ed448-signed manifest, full self-contained setup exe, SHA-256 verification, self-signed Authenticode, manual + automatic check, 6-day scheduled task
-* Phase 2 (Spec Ready — v2): Chrome-style frozen `Vishwakarma.exe` launcher + flat `YYYYMMDD.<Channel>.<hash8>\VishwakarmaCore.dll` folders, launch-time Ed448 + DLL SHA-256 verification, 2-failure auto-rollback, 2-version-per-channel retention, `Stable` (Tuesday) vs `BetaTest` (per-commit) channel split, quarterly offline installer, launcher self-update
-* Phase 3: Better reliability & supply chain — commercial CA certificate, reproducible builds (local `Stable` ↔ CI `BetaTest`), chunked/resumable downloads, staged rollout, update health logs
-* Phase 4: Server-load reduction — LAN cache, then LAN peer-to-peer (peers serve artifacts/chunks by hash only, HTTP fallback always available)
-* Phase 5: Optimization — delta updates, component updates, per-module packages, TUF-like key rotation
+* **Current (Shipped):** Chrome-style frozen launcher (`Jantar.exe` / `Mantar.exe`) + flat `YYYYMMDD.<Channel>.<hash8>\<App>Core.dll` folders, launch-time Ed448 + DLL/worker SHA-256 verification, 2-failure auto-rollback, 2-version-per-channel retention, `Stable` (Tuesday) vs `BetaTest` (per-commit) channel split, quarterly offline installer reusing the published frozen launcher, persistent `launcher-release.json` launcher self-update, 6-day scheduled task
+* **Next — Reliability & supply chain:** Commercial CA certificate, reproducible builds (local `Stable` ↔ CI `BetaTest`), chunked/resumable downloads, staged rollout, update health logs
+* **Future — Server-load reduction:** LAN cache, then LAN peer-to-peer (peers serve artifacts/chunks by hash only, HTTP fallback always available)
+* **Future — Optimization:** Delta updates, component updates, per-module packages, TUF-like key rotation
 
-## Current Implementation Status (v1 — July 2026)
+## Implementation Notes
 
-Phase 1 (v1) is currently implemented in `code-core/SoftwareUpdate.cpp` / `.h` (single file, compiled into both `Vishwakarma.exe` and `VishwakarmaSetup.exe`), packaged by `code-miscellaneous/GenerateRelease.ps1` and published by `.github/workflows/nightly.yml`. These notes document the current v1 codebase before the v2 migration:
+The launcher, updater, and offline installer live in `code-core/SoftwareUpdate.cpp` (compiled into `Jantar.exe`, `JantarSetup.exe`, `Mantar.exe`, and `MantarSetup.exe`), packaged by `code-miscellaneous/GenerateRelease.ps1`, and published for `BetaTest` by `.github/workflows/nightly.yml`:
 
-**Manifest is fetched from the release URL, not the repository root.** The client downloads `Vishwakarma_release_details.json` (+ `.sig`) from the GitHub release assets. Committing freshly generated manifests to `main` from CI would trigger an infinite workflow loop, so `GenerateRelease.ps1` writes release files only under `build\<Configuration>\`.
+**Manifest is fetched from the release URL, not the repository root.** The client downloads `<App>_release_details.json` (+ `.sig`) from the GitHub release assets. Committing freshly generated manifests to `main` from CI would trigger an infinite workflow loop, so `GenerateRelease.ps1` writes release files only under `build\<Configuration>\`.
 
-**Client does not verify Authenticode yet; SHA-256 + Ed448 are the security anchor.** Our current code signing certificate (`MV-CodeSigner-02`) chains to our own self-signed root, which is not in the Microsoft trust store, so `WinVerifyTrust` would fail on user machines. Binaries are Authenticode-signed (with RFC 3161 timestamp), while the updater trusts the Ed448 signature over the manifest plus SHA-256 hashes. `authenticodeRequired` is therefore `false` until a commercial Microsoft-trusted CA certificate is purchased (for `Stable`).
-
-**v1 update apply sequence (replaced in v2 by side-by-side folders).** In v1, the app stages a full setup exe and launches it with `--update` on restart, parking the running exe as `Vishwakarma.exe.old`. In v2, updates extract a plain `.zip` into `<YYYYMMDD>.<Channel>.<hash8>\` while the app runs; `--update` is no longer needed for normal updates, and the `.new`/`.old` swap is kept only for rare `Vishwakarma.exe` launcher self-updates.
+**Client does not verify Authenticode yet; SHA-256 + Ed448 are the security anchor.** Our current code signing certificate (`MV-CodeSigner-02`) chains to our own self-signed root, which is not in the Microsoft trust store, so `WinVerifyTrust` would fail on user machines. Binaries are Authenticode-signed (with RFC 3161 timestamp), while the updater trusts the Ed448 signature over the manifest plus SHA-256 hashes. `authenticodeRequired` stays unenforced until a commercial Microsoft-trusted CA certificate is purchased (for `Stable`).
 
 **Desktop shortcut is created at install time only.** Updates never recreate a shortcut the user deliberately deleted.
 
 **`version` = git commit count.** `git rev-list --count HEAD` gives the monotonically increasing positive integer for ordering, `VS_VERSION_INFO`, and MSIX version mapping.
 
-**Version-free setup filename.** The website setup exe always ships as `Vishwakarma_UserSetup_win10_win11_x64.exe` with no version suffix.
+**Version-free setup filename.** The website setup exe always ships as `<App>_UserSetup_win10_win11_x64.exe` with no version suffix.
 
-**Version resource in executables / DLL.** `Vishwakarma.exe`, `VishwakarmaCore.dll` (v2), and `VishwakarmaSetup.exe` embed a `VS_VERSION_INFO` resource generated by `code-miscellaneous/GenerateVersionHeader.ps1` (`VersionGenerated.h` in `IntDir`) exposing commit count, 8-char hash, and UTC build date.
+**Version resource in executables / DLL.** The launcher, core DLL, extension worker, and setup exe embed a `VS_VERSION_INFO` resource generated by `code-miscellaneous/GenerateVersionHeader.ps1` (`VersionGenerated.h` in `IntDir`) exposing commit count, 8-char hash, and UTC build date.
 
 **Signing keys (two-set split).**
 1. **Binary Authenticode signing (RSA-4096):** Windows Authenticode (`signtool.exe` / `WinVerifyTrust`) does not support Ed448 certificates, so executable signing currently uses offline RSA-4096 `MV-CodeSigner-02.pfx` (SHA-256 + RFC 3161 timestamp), moving to a commercial CA token (Certum SimplySign / SSL.com + YubiKey 5 FIPS) for Tuesday `Stable` builds. Never committed (`.gitignore` excludes `*.pfx` and `*.key`).
 2. **Release manifest & transport/identity signing (Ed448):** Manifest signing uses Ed448 key `ManifestSigner-02` (`MANIFEST_SIGN_KEY_B64` + `MANIFEST_SIGN_PASSWORD`), signed with native wolfSSL-linked `ManifestSignTool.exe` (zero Perl/OpenSSL CLI dependency); its public key is pinned in `code-core/SoftwareUpdate.cpp`. Server↔Client, Client↔Client, and local Installation/Session identities (`AccountManager.cpp` + backend) all use pure RFC 8032 Ed448. Unsigned CI builds (secrets absent) produce no `.sig`, and clients refuse to update from them.
 
-Not yet implemented: v2 launcher + `VishwakarmaCore.dll` split, channel split (`Stable` vs `BetaTest`), 2-failure rollback, reproducible builds, P2P discovery / 2^14 port listener, chunked/resumable downloads, delta updates, and key rotation.
+Not yet implemented: reproducible builds, P2P discovery / 2^14 port listener, chunked/resumable downloads, delta updates, and key rotation.
 
 ## Update Triggers, Scheduled Task and Command-Line Flags
 
-There are two independent update triggers, both running the same download / verify / extract logic in `code-core/SoftwareUpdate.cpp` (compiled into the frozen `Vishwakarma.exe` launcher in v2):
+There are two independent update triggers, both running the same download / verify / extract logic in `code-core/SoftwareUpdate.cpp` inside the frozen launcher (`Jantar.exe` / `Mantar.exe`):
 
-**1. In-app update thread (while the app is running).** Every launch of `Vishwakarma.exe` starts a background thread (`StartSoftwareUpdateThread`) that sleeps a random 10–240 minute offset each cycle, then fetches the signed manifest for the active channel and stages any newer version. The Check Update ribbon button skips the remaining wait and runs immediately. Disabled for Debug developer builds (`version == 0`). Once a verified newer build is ready, the app shows a "Restart to Update" toast in the bottom-right corner of every window.
+**1. In-app update thread (while the app is running).** Every launch of the launcher starts a background updater thread that sleeps a random 10–240 minute offset each cycle, then fetches the signed manifest for the active channel and extracts any verified newer version folder alongside the launcher. The Check Update ribbon button wakes the thread immediately. Disabled for Debug developer builds (`devMode`). Once a verified newer build is ready, the app shows a "Restart to Update" toast in the bottom-right corner of every window.
 
-**2. `VishwakarmaUpgrade` scheduled task (while the app is closed).** Registered per-user by the installer (`CreateUpgradeScheduledTask`) and removed on uninstall (`DeleteUpgradeScheduledTask`):
+**2. Scheduled task (`JantarUpgrade` / `MantarUpgrade`, while the app is closed).** Registered per-user by the installer (`CreateUpgradeScheduledTask`) and removed on uninstall (`DeleteUpgradeScheduledTask`):
 
 ```
-schtasks /Create /F /TN VishwakarmaUpgrade /SC DAILY /MO 6 /IT /RL LIMITED /TR "\"...\Vishwakarma.exe\" --background-update"
+schtasks /Create /F /TN JantarUpgrade /SC DAILY /MO 6 /IT /RL LIMITED /TR "\"...\Jantar.exe\" --background-update"
 ```
 
 - `/SC DAILY /MO 6` — fires **every 6 days** so the weekday rotates across the fleet.
@@ -365,24 +367,24 @@ schtasks /Create /F /TN VishwakarmaUpgrade /SC DAILY /MO 6 /IT /RL LIMITED /TR "
 
 ### Command-line flags
 
-Launcher / Application executable — `Vishwakarma.exe`:
+Launcher executable — `Jantar.exe` (or `Mantar.exe`):
 
 | Flag | Launched by | Effect |
 | --- | --- | --- |
-| `--background-update` | `VishwakarmaUpgrade` scheduled task | Headless: run one update check for the active channel, extract any verified newer payload folder (never opening a window), and exit. |
-| `--channel Stable` / `--channel BetaTest` | User / shortcut / script *(v2)* | Persist `activeChannel` in `UpdateState.json` before launching (or checking updates). |
-| `--uninstall` | Windows "Apps & features" entry | Headless: remove the install folder (including all version folders), desktop shortcut, scheduled task, and registry entry, then exit. |
+| `--background-update` | `JantarUpgrade` / `MantarUpgrade` scheduled task | Headless: run one update check for the active channel, extract any verified newer payload folder (never opening a window), and exit. |
+| `--channel Stable` / `--channel BetaTest` | User / shortcut / script | Persist `activeChannel` in `UpdateState.json` before launching (or checking updates). |
+| `--uninstall` | Windows "Apps & features" entry | Headless: remove the app's install folder (including all version folders), desktop shortcut, scheduled task, registry entry, and per-app updater state (preserving sibling apps and shared `Credentials\`), then exit. |
 
-Setup executable — `Vishwakarma_UserSetup_win10_win11_x64.exe`:
+Setup executable — `Jantar_UserSetup_win10_win11_x64.exe` (or `Mantar_UserSetup_win10_win11_x64.exe`):
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Interactive per-user offline install into `%LocalAppData%\Programs\MissionVishwakarma`; shows the license prompt, drops `Vishwakarma.exe` + embedded `Stable` version folder, creates desktop shortcut & scheduled task, and launches the app. |
-| `--allUsers` | Try to install into `C:\Program Files\MissionVishwakarma`; silently falls back to per-user if permission is denied. |
-| `--update` | Silent in-place refresh (used in v1; in v2 only needed if invoking the offline installer to repair/upgrade an installation silently without prompts or recreating shortcuts). |
+| *(none)* | Interactive per-user offline install into `%LocalAppData%\Programs\MissionVishwakarma\<App>`; shows the license prompt, drops `<App>.exe` + embedded `Stable` version folder, creates desktop shortcut & scheduled task, and launches the app. |
+| `--allUsers` | Try to install into `C:\Program Files\MissionVishwakarma\<App>`; silently falls back to per-user if permission is denied. |
+| `--quiet` / `--update` | Silent in-place repair/install without license prompts or recreating shortcuts. |
 | `--no-launch` | Do not launch the application after install finishes (for scripted/enterprise installs). |
 
-Only one installer runs at a time (named mutex `Global\MissionVishwakarmaInstallerLock`, falling back to `Local\`).
+Only one installer per app runs at a time (named mutex `Global\MissionVishwakarma<App>InstallerLock`, falling back to `Local\`).
 
 ## Microsoft Store (MSIX) Distribution Plan
 
@@ -409,17 +411,13 @@ Distributing Vishwakarma through the Microsoft Store as an **MSIX** package prov
 
 #### Changes needed when implementing MSIX
 
-1. **Gate off the self-updater in packaged builds:** Microsoft Store prohibits MSIX apps from downloading or executing binary self-updates, and `WindowsApps` is read-only. In `code-core/SoftwareUpdate.cpp` (and `code-core/Main.cpp`), detect packaged execution via `GetCurrentPackageFullName` (`ERROR_SUCCESS` = MSIX/Store; `APPMODEL_ERROR_NO_PACKAGE` = standalone). When packaged:
-   * Skip `SoftwareUpdateOnAppLaunch()` and `StartSoftwareUpdateThread()`.
-   * Return early from `RunBackgroundUpdate()` and `RequestImmediateSoftwareUpdateCheck()`, and make the Check Update ribbon action a no-op (or inform the user that updates are managed by Microsoft Store).
-   * Never invoke `VishwakarmaSetup.exe`, `CreateUpgradeScheduledTask`, or `RunUninstall()` (the Store handles install, Start Menu integration, updates, and uninstall).
-2. **Stage the MSIX payload directory:** Mirror what `VishwakarmaSetup.exe` extracts on disk (without `VishwakarmaSetup.exe` itself):
-   * `Vishwakarma.exe`
-   * `VishwakarmaExtension.exe`
-   * `extensions\Interoperability-STD\*.py` (including generated `ExtensionIPC_pb2.py`)
-   * `extensions\Interoperability-DXF\*.py`
-   * `OpenSourceLicenses\*` (third-party notices, `Fonts\OFL.txt`, `Fonts\NotoSans-README.txt`, plus `LICENSE.md`)
-   * `Vishwakarma_release_details.json` (generated from `EmbeddedReleaseDetails.json`) so `ImprovementData.cpp` (`InstalledAppVersion()`) continues reporting the real build number instead of `0` while the updater itself remains disabled by package detection.
+1. **Gate off the self-updater in packaged builds:** Microsoft Store prohibits MSIX apps from downloading or executing binary self-updates, and `WindowsApps` is read-only. In `code-core/SoftwareUpdate.cpp`, detect packaged execution via `GetCurrentPackageFullName` (`ERROR_SUCCESS` = MSIX/Store; `APPMODEL_ERROR_NO_PACKAGE` = standalone). When packaged:
+   * Skip starting the launcher's background updater thread.
+   * Return early from `RunBackgroundUpdate()` and `HostRequestImmediateUpdateCheck()`, and make the Check Update ribbon action a no-op (or inform the user that updates are managed by Microsoft Store).
+   * Never invoke `CreateUpgradeScheduledTask` or `RunUninstall()` (the Store handles install, Start Menu integration, updates, and uninstall).
+2. **Stage the MSIX payload directory:** Mirror what `<App>Setup.exe` extracts on disk (without the setup exe itself):
+   * `<App>.exe` (frozen launcher)
+   * `<YYYYMMDD.Stable.hash8>\` containing `<App>Core.dll`, `JantarExtension.exe` (for Jantar), `extensions\`, `OpenSourceLicenses\`, and the Ed448-signed `<App>_release_details.json` + `.sig` so launch-time verification and `ImprovementData.cpp` (`InstalledAppVersion()`) work identically while network self-updates remain gated off.
    * `Assets\` Store PNG tiles/icons (`Square44x44Logo`, `Square150x150Logo`, `StoreLogo`, etc.) exported from `code-core/logo.svg` / `code-core/logo.ico`.
 3. **Add `AppxManifest.xml`:**
    * Target `Windows.Desktop` (`ProcessorArchitecture="x64"`), declare `<rescap:Capability Name="runFullTrust"/>`, and match `Identity/@Name` and `Publisher` to Partner Center.

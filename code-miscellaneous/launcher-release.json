@@ -1,0 +1,21 @@
+{
+    "schemaVersion":  1,
+    "launchers":  {
+                      "Jantar":  {
+                                     "version":  1,
+                                     "minLauncherVersion":  1,
+                                     "fileName":  "Jantar_launcher_v1_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v1_win_x64.exe",
+                                     "size":  632632,
+                                     "sha256":  "63b796bd17e1bf4b819cb9a58e82cb970aa819b2ab64f6434c96ba294ea5716d"
+                                 },
+                      "Mantar":  {
+                                     "version":  1,
+                                     "minLauncherVersion":  1,
+                                     "fileName":  "Mantar_launcher_v1_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_launcher_v1_win_x64.exe",
+                                     "size":  632632,
+                                     "sha256":  "017f36cafd1f19ab91767146c0147fcbcdb2956f38df85694d5f9c9ece9e3c59"
+                                 }
+                  }
+}

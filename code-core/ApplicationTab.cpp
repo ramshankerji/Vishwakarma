@@ -57,7 +57,7 @@ void InitializeApplicationTab(DATASETTAB& tab) {
     tab.tabNo = static_cast<uint32_t>(kApplicationTabId); // Also the CPU memory group number.
     // Used by window-title contexts; the tab band draws a word-mark icon instead of this label
     // (the label path is ASCII-filtered and the MSDF atlas cannot shape Devanagari conjuncts).
-    tab.fileName = L"विश्वकर्मा";
+    tab.fileName = L"जंतर";
     tab.dataTreeView.isVisible.store(false, std::memory_order_release);
 
     // The 9 views are opened here, once, before any render thread exists - so the published list

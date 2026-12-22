@@ -1,10 +1,24 @@
 // Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Resources of MantarSetup.exe (placeholder).
+// Resources of MantarSetup.exe (v2 quarterly full-fat offline installer for Mantar).
+// Resource IDs 201 (frozen launcher Mantar.exe), 202 (signed Stable payload zip),
+// and 203/204 (EULA / Privacy Policy) must match SoftwareUpdate.cpp.
+// MantarOfflinePayload.zip is staged by code-miscellaneous/GenerateRelease.ps1 -App Mantar.
 #include <windows.h>
 #include "VersionGenerated.h"
 
 1 ICON "logo.ico"
+
+#ifdef VW_DEBUG_BUILD
+201 RCDATA "..\\build\\Debug\\Mantar.exe"
+202 RCDATA "..\\build\\Debug\\MantarOfflinePayload.zip"
+#else
+201 RCDATA "..\\build\\Release\\Mantar.exe"
+202 RCDATA "..\\build\\Release\\MantarOfflinePayload.zip"
+#endif
+
+203 RCDATA "..\\website\\content\\start\\license-privacy.md"
+204 RCDATA "..\\website\\content\\start\\Privacy Policy.md"
 
 VS_VERSION_INFO VERSIONINFO
   FILEVERSION VW_FILEVERSION
@@ -20,14 +34,14 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Developer: Ram Shanker"
-            VALUE "FileDescription", "Mantar Setup / Installer (Under Construction)"
+            VALUE "FileDescription", "Mantar Setup / Installer"
             VALUE "FileVersion", VW_FILEVERSION_STR
             VALUE "InternalName", "MantarSetup.exe"
             VALUE "LegalCopyright", "Copyright (C) 2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
             VALUE "OriginalFilename", "Mantar_UserSetup_win10_win11_x64.exe"
             VALUE "ProductName", "Mantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR
-            VALUE "Comments", "Under Construction. Coming by H2 2027."
+            VALUE "Comments", VW_COMMENTS_STR
         END
     END
     BLOCK "VarFileInfo"

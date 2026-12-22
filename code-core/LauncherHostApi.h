@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
-// Stable C-ABI contract between the frozen launcher (Jantar.exe) and the
-// dynamically loaded core application library (JantarCore.dll).
+// Stable C-ABI contract between the frozen launchers (Jantar.exe / Mantar.exe) and
+// their dynamically loaded core application libraries (JantarCore.dll / MantarCore.dll).
 // Design: website/content/software/release.md
 
 #include <cstdint>
@@ -11,10 +11,17 @@
 struct HINSTANCE__;
 
 constexpr uint32_t VISHWAKARMA_HOST_API_VERSION = 1;
-constexpr uint32_t VW_LAUNCHER_VERSION = 1;
-constexpr int      VW_EXIT_RESTART_FOR_UPDATE = 42;
+constexpr uint32_t VW_JANTAR_LAUNCHER_VERSION   = 1;
+constexpr uint32_t VW_MANTAR_LAUNCHER_VERSION   = 1;
 
-constexpr uint32_t VW_HOST_FLAG_DEV_MODE = 1u << 0; // Debug sibling-DLL load without signed manifest.
+#ifdef VISHWAKARMA_APP_MANTAR
+constexpr uint32_t VW_LAUNCHER_VERSION = VW_MANTAR_LAUNCHER_VERSION;
+#else
+constexpr uint32_t VW_LAUNCHER_VERSION = VW_JANTAR_LAUNCHER_VERSION;
+#endif
+
+constexpr int      VW_EXIT_RESTART_FOR_UPDATE = 42;
+constexpr uint32_t VW_HOST_FLAG_DEV_MODE      = 1u << 0; // Debug sibling-DLL load without signed manifest.
 
 struct VishwakarmaHostApi {
     uint32_t structSize;            // sizeof(VishwakarmaHostApi)
@@ -22,14 +29,14 @@ struct VishwakarmaHostApi {
     uint32_t launcherVersion;       // VW_LAUNCHER_VERSION
     uint32_t flags;                 // VW_HOST_FLAG_*
 
-    const wchar_t* launcherDir;     // Folder containing Jantar.exe
-    const wchar_t* versionDir;      // Folder containing JantarCore.dll + worker + extensions
+    const wchar_t* launcherDir;     // Folder containing Jantar.exe / Mantar.exe
+    const wchar_t* versionDir;      // Folder containing JantarCore.dll / MantarCore.dll
     const char*    activeChannel;   // "Stable", "BetaTest", or "Debug"
     const char*    folderTag;       // e.g. "20260707.Stable.a1b2c3d4" (empty in dev mode)
     int64_t        installedVersion;// Signed manifest integer version (0 in dev mode)
-    const char*    workerExeSha256; // 64 lowercase hex chars from verified manifest (empty in dev mode)
+    const char*    workerExeSha256; // 64 lowercase hex chars from verified manifest (empty when unused/dev)
 
-    // Marks the active version healthy after D3D12 + window + render startup succeeds.
+    // Marks the active version healthy after startup succeeds.
     // Resets the consecutive-failure rollback counter in UpdateState.json.
     void (__cdecl *MarkLaunchHealthy)();
 
