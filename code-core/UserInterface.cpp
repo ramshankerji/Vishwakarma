@@ -2882,11 +2882,13 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         window.uiKeyboardCaptureCount.store(0, std::memory_order_release);
     }
 
-    // ACTIVE DROPDOWN (placeholder)
+    // ACTIVE DROPDOWN (placeholder removed; hook retained for upcoming dropdown UI buttons)
+    // When implementing real dropdown menus:
+    //   - Track the triggering button's X position (instead of the old hardcoded 400.0f).
+    //   - Anchor the popup below the action row (dropY = topActionGroupY + 80.0f).
+    //   - Draw menu items instead of the old pushRect(dropX, dropY, 160, 220, 0xFF1E1E1E),
+    //     and keep immediate-mode auto-close behavior.
     if (window.activeDropdownAction != Commands::INVALID) {
-        float dropX = 400.0f;   // TODO: track real button X for proper positioning
-        float dropY = topActionGroupY + 80.0f;
-        pushRect(dropX, dropY, 160, 220, 0xFF1E1E1E);
         window.activeDropdownAction = Commands::INVALID;   // immediate-mode auto-close
     }
 

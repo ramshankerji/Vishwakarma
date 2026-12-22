@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g fill="none" stroke="#212121" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Asset block -->
+    <rect x="20" y="20" width="32" height="32" rx="4" />
+    <!-- Placement arrow pointing into block -->
+    <path d="M10 10 L32 32" />
+    <path d="M22 32 L32 32 L32 22" />
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g fill="none" stroke="#212121" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Outer flange ring -->
+    <circle cx="32" cy="32" r="24" />
+    <!-- Inner pipe bore -->
+    <circle cx="32" cy="32" r="10" />
+  </g>
+  <!-- 4 symmetric bolt holes -->
+  <g fill="#212121">
+    <circle cx="32" cy="15" r="3" />
+    <circle cx="49" cy="32" r="3" />
+    <circle cx="32" cy="49" r="3" />
+    <circle cx="15" cy="32" r="3" />
+  </g>
+</svg>
