@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g fill="none" stroke="#212121" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Structural line member -->
+    <line x1="16" y1="48" x2="48" y2="16" />
+    <!-- End flange ticks hinting I-section member -->
+    <line x1="10" y1="42" x2="22" y2="54" />
+    <line x1="42" y1="10" x2="54" y2="22" />
+  </g>
+  <!-- Start / end nodes -->
+  <g fill="#212121">
+    <circle cx="16" cy="48" r="4" />
+    <circle cx="48" cy="16" r="4" />
+  </g>
+</svg>
