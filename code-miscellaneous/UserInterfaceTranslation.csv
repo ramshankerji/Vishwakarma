@@ -3,7 +3,7 @@ WordID,ShortWordName,English,Comments
 12,General2D,2D Basic,Simple 2D Dumb Drawings.
 13,Intelligent2D,2D Intelligent,"P&ID, PFD, SLD, Circuit Diagraom, Interlocs etc."
 14,General3D,3D Basic,"Primitives, Groupings, Templating etc."
-15,Intelligent3D,3D Inteligent,"Pipes, Beam/Column, R/f, Wires etc."
+15,Intelligent3D,3D Intelligent,"Pipes, Beam/Column, R/f, Wires etc."
 16,Simulation,Simulation,"Stress Analsys, Thermal Analysis, CFD etc."
 17,CodeChecking,Design Codes,Checking compliance with Design Codes.
 18,Documentation,Documentation,"Specifications, Writeups, Calculation Sheets, PPT !!! Etc."

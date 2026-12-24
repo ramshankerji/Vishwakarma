@@ -741,6 +741,28 @@ void PushTopRoundedRectangle(UIDrawContext& ctx, float x, float y, float w, floa
         ctx.iconData->metadata.roundedRectangle.regions[1][2], UI_ICON_ATLAS_SLOT, color, uiRes);
 }
 
+// Chrome/Edge-style active top tab: top-rounded body plus outward concave bottom fillets that
+// fuse smoothly into the ribbon strip below. Reuses the nine-slice bottom corners as masks over
+// solid fill squares — zero extra atlas entries.
+static void PushChromeActiveTabBackground(UIDrawContext& ctx, float x, float y, float w, float h,
+    float topRadiusPx, float bottomFilletPx, uint32_t tabColor, uint32_t barBgColor,
+    DX12ResourcesUI& uiRes) {
+    PushTopRoundedRectangle(ctx, x, y, w, h, topRadiusPx, tabColor, uiRes);
+    if (!ctx.iconData || bottomFilletPx <= 0.5f) return;
+    const float r = std::min(bottomFilletPx, std::min(h * 0.5f, w * 0.5f));
+    const float filletY = y + h - r;
+    if (ctx.vertexCount + 16 > uiRes.maxVertices || ctx.indexCount + 24 > uiRes.maxIndices) return;
+    const UIAtlasRegion& solidRegion = ctx.iconData->metadata.roundedRectangle.regions[1][1];
+    if (x >= r) {
+        PushTexturedQuad(ctx, x - r, filletY, r, r, solidRegion, UI_ICON_ATLAS_SLOT, tabColor, uiRes);
+        PushTexturedQuad(ctx, x - r, filletY, r, r,
+            ctx.iconData->metadata.roundedRectangle.regions[2][2], UI_ICON_ATLAS_SLOT, barBgColor, uiRes);
+    }
+    PushTexturedQuad(ctx, x + w, filletY, r, r, solidRegion, UI_ICON_ATLAS_SLOT, tabColor, uiRes);
+    PushTexturedQuad(ctx, x + w, filletY, r, r,
+        ctx.iconData->metadata.roundedRectangle.regions[2][0], UI_ICON_ATLAS_SLOT, barBgColor, uiRes);
+}
+
 static void PushIcon(UIDrawContext& ctx, float x, float y, float w, float h, char32_t iconCodepoint,
     uint32_t color, DX12ResourcesUI& uiRes) {
     if (!ctx.iconData) return;
@@ -1256,13 +1278,25 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     // Chrome-style window controls (min / max-restore / close) occupy the far right of the tab bar on
     // tab-host windows (tabs.md frameless window). Reserve their width so tabs never slide underneath.
     const bool drawWindowControls = (window.windowKind == WINDOW_KIND_TABHOST);
+    const bool windowMaximized = window.isMaximized.load(std::memory_order_acquire);
     const float windowControlHeightPx = tabBarHeightPx;
     const float windowControlWidthPx = std::round(windowControlHeightPx * 1.5f);
     const float windowControlsWidthPx = drawWindowControls ? windowControlWidthPx * 3.0f : 0.0f;
 
+    // Industrial-design top strip above tabs: clears the HTTOP resize edge when restored and gives
+    // figure-ground breathing room when maximized. Maximized hit-testing still reaches y = 0 (Fitts's Law).
+    const float tabTopInsetPx = std::round(
+        (windowMaximized ? UI_TAB_BAR_TOP_INSET_MAXIMIZED_MM : UI_TAB_BAR_TOP_INSET_RESTORED_MM) * pixelsPerMMy);
+    const float tabBodyHeightPx = std::max(8.0f, tabBarHeightPx - tabTopInsetPx);
+    const float tabHitTopY = windowMaximized ? 0.0f : tabTopInsetPx;
+    const float tabTopRadiusPx = std::max(2.0f, std::min(roundedCornerRadiusPx, std::floor(tabBodyHeightPx * 0.34f)));
+    const float gapPx = std::max(2.0f, std::round(0.6f * pixelsPerMMx));
+    const float tabBottomFilletPx = std::min(tabTopRadiusPx, 2.0f * gapPx);
+    const float tabStripLeftPadPx = tabBottomFilletPx;
+
     // Determine how many slots we need to fit: tabs + one slot for '+' button
     uint16_t slotsNeeded = tabCount + 1;
-    float availableForTabs = std::max(0.0f, W - plusButtonWidth - windowControlsWidthPx);
+    float availableForTabs = std::max(0.0f, W - tabStripLeftPadPx - plusButtonWidth - windowControlsWidthPx);
 
     float tentativeWidth = availableForTabs / (float)slotsNeeded;
     float tabWidthPx = defaultTabWidth;
@@ -1279,9 +1313,18 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         tabWidthPx = minTabWidth;
     }
 
+    // O(1) hovered tab index so vertical separators adjacent to hovered tabs can be suppressed cleanly.
+    int hoveredTopTabIdx = -1;
+    if (input.mouseY >= tabHitTopY && input.mouseY < tabBarHeightPx &&
+        input.mouseX >= tabStripLeftPadPx && tabWidthPx > 0.0f) {
+        const int candidate = static_cast<int>(std::floor((input.mouseX - tabStripLeftPadPx) / tabWidthPx));
+        if (candidate >= 0 && candidate < static_cast<int>(visibleTabs)) {
+            hoveredTopTabIdx = candidate;
+        }
+    }
+
     // Render visible tabs only; hidden tabs are not drawn (will be handled by horizontal scroll in future)
-    // Gap between tabs: 0.5 mm on either side
-    float gapPx = 0.5f * pixelsPerMMx;
+    currentX = tabStripLeftPadPx;
     for (uint16_t i = 0; i < visibleTabs; i++) {
         uint16_t tabID = tabList[i];
         bool isActive = (window.activeTabIndex == tabID);
@@ -1293,27 +1336,34 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         float tabX = currentX;
         float tabW = tabWidthPx;
 
-        // content area inset by half-mm gaps on either side
+        // content area inset by gaps on either side
         float contentX = tabX + gapPx;
         float contentW = std::max(0.0f, tabW - 2.0f * gapPx);
 
-        // X (close) button sizing — square inside tab on the right
-        float xBtnSize = std::round(std::min(tabW * 0.5f, std::max( (float)std::round(UI_ICON_SIZE_MM * pixelsPerMMx), 10.0f)));
-        if (xBtnSize + 4.0f > tabW) xBtnSize = std::max(4.0f, tabW - 4.0f);
-        float xBtnX = tabX + tabW - xBtnSize - 4.0f;
-        float xBtnY = std::floor((tabBarHeightPx - xBtnSize) * 0.5f);
+        const bool tabHovered = (static_cast<int>(i) == hoveredTopTabIdx);
 
-        // Entire tab background — draw only inside content area leaving gaps between tabs
+        // Close ('×') button sizing — centered vertically inside the inset tab body;
+        // always visible on the active tab, revealed on hover for inactive tabs.
+        const float xBtnSize = std::round(std::min(tabBodyHeightPx - 4.0f,
+            std::min(tabW * 0.45f, std::max(14.0f, UI_ICON_SIZE_MM * pixelsPerMMy * 0.80f))));
+        const float xBtnX = contentX + contentW - xBtnSize - 4.0f;
+        const float xBtnY = tabTopInsetPx + std::floor((tabBodyHeightPx - xBtnSize) * 0.5f);
+        const bool showCloseBtn = !isApplicationTab && (isActive || tabHovered);
+
+        // Tab background: active tab rises from ribbon with concave bottom fillets;
+        // inactive tab gets a soft rounded hover pill; resting inactive tab shares the bar fill.
         if (isActive) {
-            PushTopRoundedRectangle(ctx, contentX, 0.0f, contentW, tabBarHeightPx, roundedCornerRadiusPx, uiActiveColors.actionGroupBackground, uiRes);
-        } else {
-            bool pushed = canPushRect();
-            PushRect(ctx, contentX, 0.0f, contentW, tabBarHeightPx, uiActiveColors.tabBackground, uiRes);
-            if (pushed) incrementVertexIndexCounters();
+            PushChromeActiveTabBackground(ctx, contentX, tabTopInsetPx, contentW, tabBodyHeightPx,
+                tabTopRadiusPx, tabBottomFilletPx,
+                uiActiveColors.actionGroupBackground, uiActiveColors.tabBackground, uiRes);
+        } else if (tabHovered) {
+            PushRoundedRectangle(ctx, contentX, tabTopInsetPx + 1.0f, contentW,
+                std::max(4.0f, tabBodyHeightPx - 3.0f),
+                std::min(tabTopRadiusPx, 6.0f), uiActiveColors.tabBackgroundHover, uiRes);
         }
 
-        // Check clicks on the X button first to avoid activating the tab when user intends to close
-        bool xHovered = !isApplicationTab &&
+        // Check clicks on the close button first (strictly inside its square so slamming to y=0 never closes)
+        const bool xHovered = showCloseBtn &&
             input.mouseX >= xBtnX && input.mouseX < xBtnX + xBtnSize &&
             input.mouseY >= xBtnY && input.mouseY < xBtnY + xBtnSize;
         if (xHovered && input.leftButtonPressedThisFrame) {
@@ -1321,9 +1371,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             PushUIAction(ACTION_ENGINEERING_CLOSE, (uint32_t)tabID, 0);
         }
 
-        // If user clicked on non-X area of tab, activate it
-        bool tabHovered = input.mouseX >= tabX && input.mouseX < tabX + tabW &&
-            input.mouseY >= 0 && input.mouseY < tabBarHeightPx;
+        // If user clicked on non-close area of tab, activate it
         if (!xHovered && tabHovered && input.leftButtonPressedThisFrame) {
             const int previousTabId = window.activeTabIndex;
             window.activeTabIndex = tabID; // Render thread will draw this tab's geometry on the next frame.
@@ -1333,30 +1381,34 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
 
         if (!isApplicationTab) {
-            // Draw the X button: only draw rounded background when hovered, otherwise render as plain text
-            char32_t xChar[2] = { U'x', U'\0' };
-            if (xHovered) {
-                PushRoundedRectangle(ctx, xBtnX, xBtnY, xBtnSize, xBtnSize, std::max(1.0f, roundedCornerRadiusPx * 0.6f),
-                    0xFF444444, uiRes);
-                pushTextClipped(xBtnX + 2.0f, textBaselineY(xBtnY, xBtnSize, uiTextScale), xChar, xBtnSize - 4.0f, 0xFFFFFFFF, uiTextScale);
-            } else {
-                // Render as plain small text matching tab text color
-                pushTextClipped(xBtnX + 2.0f, textBaselineY(xBtnY, xBtnSize, uiTextScale), xChar, xBtnSize - 4.0f, uiActiveColors.tabBackgroundText, uiTextScale);
+            if (showCloseBtn) {
+                if (xHovered) {
+                    const uint32_t closePillColor = isActive ? uiActiveColors.tabBackgroundHover : 0xFFB2C3BBu;
+                    PushRoundedRectangle(ctx, xBtnX, xBtnY, xBtnSize, xBtnSize,
+                        std::max(2.0f, xBtnSize * 0.5f), closePillColor, uiRes);
+                }
+                const float closeGlyphPx = std::max(6.0f, std::round(xBtnSize * 0.56f));
+                const uint32_t closeGlyphColor = xHovered ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText;
+                PushIcon(ctx, xBtnX + (xBtnSize - closeGlyphPx) * 0.5f,
+                    xBtnY + (xBtnSize - closeGlyphPx) * 0.5f,
+                    closeGlyphPx, closeGlyphPx, kWindowCloseCodepoint, closeGlyphColor, uiRes);
             }
 
-            // Draw label clipped to remaining area (avoid overlapping with X)
+            // Draw label clipped to remaining area (stable width avoids jitter when '×' appears on hover)
             std::u32string tabLabel;
             tabLabel.reserve(allTabs[tabID].fileName.size());
             for (wchar_t ch : allTabs[tabID].fileName) {
                 if (ch <= 0x7F) tabLabel.push_back(static_cast<char32_t>(ch));
             }
 
-            float labelMaxWidth = contentW - (8.0f + xBtnSize + 4.0f);
-            pushTextClipped(contentX + 8.0f, textBaselineY(0.0f, tabBarHeightPx, uiTextScale), tabLabel.c_str(), labelMaxWidth, uiActiveColors.tabBackgroundText, uiTextScale);
+            const float labelMaxWidth = std::max(0.0f, contentW - (8.0f + xBtnSize + 8.0f));
+            const uint32_t labelColor = isActive ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText;
+            pushTextClipped(contentX + 8.0f, textBaselineY(tabTopInsetPx, tabBodyHeightPx, uiTextScale),
+                tabLabel.c_str(), labelMaxWidth, labelColor, uiTextScale);
         } else {
-            // [logo][word-mark], centred as one group in the tab. The word-mark's width comes from
-            // its glyph aspect (it spans a run of atlas cells); 0 when the atlas has no such icon.
-            const float wordMarkHeight = std::round(iconSizePx * 0.75f);
+            // [logo][word-mark], centred as one group in the inset tab body.
+            const float appLogoSize = std::min(iconSizePx, std::max(8.0f, tabBodyHeightPx - 4.0f));
+            const float wordMarkHeight = std::round(appLogoSize * 0.78f);
             float wordMarkWidth = 0.0f;
             if (ctx.iconData) {
                 auto wordMarkIt = ctx.iconData->iconGlyphLookup.find(kApplicationTabWordMarkCodepoint);
@@ -1366,26 +1418,34 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 }
             }
             const float markGapPx = wordMarkWidth > 0.0f ? 4.0f : 0.0f;
-            const float groupWidth = iconSizePx + markGapPx + wordMarkWidth;
+            const float groupWidth = appLogoSize + markGapPx + wordMarkWidth;
             const float logoX = contentX + std::max(0.0f, (contentW - groupWidth) * 0.5f);
             // White vertex colour so the atlas keeps the icon's own colours (the shader multiplies).
-            PushIcon(ctx, logoX, (tabBarHeightPx - iconSizePx) * 0.5f,
-                iconSizePx, iconSizePx, kApplicationTabIconCodepoint, 0xFFFFFFFFu, uiRes);
+            PushIcon(ctx, logoX, tabTopInsetPx + (tabBodyHeightPx - appLogoSize) * 0.5f,
+                appLogoSize, appLogoSize, kApplicationTabIconCodepoint, 0xFFFFFFFFu, uiRes);
             if (wordMarkWidth > 0.0f) {
-                PushIcon(ctx, logoX + iconSizePx + markGapPx, (tabBarHeightPx - wordMarkHeight) * 0.5f,
+                PushIcon(ctx, logoX + appLogoSize + markGapPx,
+                    tabTopInsetPx + (tabBodyHeightPx - wordMarkHeight) * 0.5f,
                     wordMarkWidth, wordMarkHeight, kApplicationTabWordMarkCodepoint,
-                    uiActiveColors.tabBackgroundText, uiRes);
+                    isActive ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText, uiRes);
             }
         }
 
         currentX += tabW;
 
-        // Draw 1px vertical separator centered in the gap between tabs (only between tabs)
+        // Draw 1px vertical separator between adjacent resting inactive tabs only
+        // (suppressed next to active or hovered tabs, matching Chrome/Edge).
         if (i + 1 < visibleTabs) {
-            float sepX = tabX + tabW; // center of gap between this tab and next
-            // align to pixel for crispness
-            float sepXi = std::floor(sepX + 0.5f);
-            pushRect(sepXi, 2.0f, 1.0f, tabBarHeightPx - 4.0f, uiActiveColors.actionGroupSeperator);
+            const bool nextIsActive = (tabList[i + 1] == window.activeTabIndex);
+            const bool suppressSep = isActive || nextIsActive ||
+                (static_cast<int>(i) == hoveredTopTabIdx) || (static_cast<int>(i + 1) == hoveredTopTabIdx);
+            if (!suppressSep) {
+                const float sepXi = std::floor(tabX + tabW + 0.5f);
+                const float sepPadY = std::round(tabBodyHeightPx * 0.22f);
+                pushRect(sepXi, tabTopInsetPx + sepPadY, 1.0f,
+                    std::max(4.0f, tabBodyHeightPx - 2.0f * sepPadY),
+                    uiActiveColors.actionGroupSeperator);
+            }
         }
     }
 
@@ -1402,24 +1462,22 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         window.pressedTabId = -1;
     }
 
-    // Render '+' create new thread button at the end of tab bar
-    float plusX = currentX + 6.0f; // small padding before plus
-    float plusSize = std::max(plusButtonWidth, std::round(UI_ICON_SIZE_MM * pixelsPerMMy) + 8.0f);
-    bool plusHovered = input.mouseX >= plusX && input.mouseX < plusX + plusSize &&
-        input.mouseY >= (tabBarHeightPx - plusSize) * 0.5f && input.mouseY < (tabBarHeightPx - plusSize) * 0.5f + plusSize;
-    // '+' button: show rounded background only on hover; otherwise render as plain icon/text
+    // Render '+' create new tab button at the end of tab bar (centered in inset tab body)
+    const float plusX = currentX + 6.0f;
+    const float plusSize = std::round(std::min(tabBodyHeightPx - 2.0f,
+        std::max(16.0f, UI_ICON_SIZE_MM * pixelsPerMMy)));
+    const float plusY = tabTopInsetPx + std::floor((tabBodyHeightPx - plusSize) * 0.5f);
+    const float plusIconPx = std::min(iconSizePx, std::max(8.0f, plusSize - 4.0f));
+    const bool plusHovered = input.mouseX >= plusX && input.mouseX < plusX + plusSize &&
+        input.mouseY >= (windowMaximized ? 0.0f : plusY) && input.mouseY < plusY + plusSize;
     if (plusHovered) {
-        PushRoundedRectangle(ctx, plusX, (tabBarHeightPx - plusSize) * 0.5f, plusSize, plusSize, roundedCornerRadiusPx,
-            0xFF444444, uiRes);
-        if (ctx.iconData && !ctx.iconData->metadata.mixedIconCodepoints.empty()) {
-            PushIcon(ctx, plusX + (plusSize - iconSizePx) * 0.5f, (tabBarHeightPx - iconSizePx) * 0.5f,
-                iconSizePx, iconSizePx, ctx.iconData->metadata.mixedIconCodepoints[0], 0xFFFFFFFF, uiRes);
-        }
-    } else {
-        if (ctx.iconData && !ctx.iconData->metadata.mixedIconCodepoints.empty()) {
-            PushIcon(ctx, plusX + (plusSize - iconSizePx) * 0.5f, (tabBarHeightPx - iconSizePx) * 0.5f,
-                iconSizePx, iconSizePx, ctx.iconData->metadata.mixedIconCodepoints[0], uiActiveColors.tabBackgroundText, uiRes);
-        }
+        PushRoundedRectangle(ctx, plusX, plusY, plusSize, plusSize,
+            std::min(tabTopRadiusPx, 5.0f), uiActiveColors.tabBackgroundHover, uiRes);
+    }
+    if (ctx.iconData && !ctx.iconData->metadata.mixedIconCodepoints.empty()) {
+        PushIcon(ctx, plusX + (plusSize - plusIconPx) * 0.5f, plusY + (plusSize - plusIconPx) * 0.5f,
+            plusIconPx, plusIconPx, ctx.iconData->metadata.mixedIconCodepoints[0],
+            plusHovered ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText, uiRes);
     }
     if (plusHovered && input.leftButtonPressedThisFrame) {
         // p1 = window slot, so the new tab is hosted by the window whose '+' was clicked.
@@ -1427,23 +1485,17 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     }
 
     // WINDOW CONTROLS (minimise / maximise-restore / close) — Chrome-style frameless window (tabs.md).
-    // WndProc returns HTMINBUTTON / HTMAXBUTTON / HTCLOSE for the rects published below, so
-    // DefWindowProc performs the actual min/max/close and the Win11 snap flyout; here we only draw the
-    // buttons and light the one under the cursor (WndProc feeds the non-client mouse position into
-    // input on WM_NCMOUSEMOVE). The click itself is non-client, so it never reaches this immediate-mode
-    // hit test — nothing to handle here beyond hover.
+    // Span full tabBarHeightPx from y=0 so caption buttons feel native Windows 11.
     if (drawWindowControls) {
         const float ctlH = windowControlHeightPx;
         const float ctlW = windowControlWidthPx;
         const float controlsLeft = std::round(W - windowControlsWidthPx);
-        const float iconExtent = std::round(ctlH * 0.60f);
-        const bool maximized = window.isMaximized.load(std::memory_order_acquire);
+        const float iconExtent = std::round(ctlH * 0.44f);
         const uint32_t closeHoverColor = 0xFF1C2BC4u; // Windows close red (#C42B1C) in ABGR.
-        const uint32_t neutralHoverColor = 0xFF505050u;
 
         const char32_t controlGlyphs[3] = {
             kWindowMinimizeCodepoint,
-            maximized ? kWindowRestoreCodepoint : kWindowMaximizeCodepoint,
+            windowMaximized ? kWindowRestoreCodepoint : kWindowMaximizeCodepoint,
             kWindowCloseCodepoint,
         };
         for (int c = 0; c < 3; ++c) {
@@ -1451,9 +1503,12 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             const bool hovered = input.mouseX >= bx && input.mouseX < bx + ctlW &&
                 input.mouseY >= 0.0f && input.mouseY < ctlH;
             if (hovered) {
-                pushRect(bx, 0.0f, ctlW, ctlH, (c == 2) ? closeHoverColor : neutralHoverColor);
+                pushRect(bx, 0.0f, ctlW, ctlH,
+                    (c == 2) ? closeHoverColor : uiActiveColors.tabBackgroundHover);
             }
-            const uint32_t iconColor = hovered ? 0xFFFFFFFFu : uiActiveColors.tabBackgroundText;
+            const uint32_t iconColor = (hovered && c == 2)
+                ? 0xFFFFFFFFu
+                : (hovered ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText);
             PushIcon(ctx, bx + (ctlW - iconExtent) * 0.5f, (ctlH - iconExtent) * 0.5f,
                 iconExtent, iconExtent, controlGlyphs[c], iconColor, uiRes);
         }
@@ -1641,11 +1696,16 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     const int activeTabIndex = window.activeTabIndex;
 
     // INTERNAL HIGH-LEVEL CONTAINER TABS (Scene3D, Page2D, and future container types).
-    // Rendered from the active tab's published fixed-slot sub-tab list (lock-free).
+    // Option A: light flat strip + 1px hairlines + blue accent underline on active tab,
+    // fixed-width slots (zero per-tab text-measurement overhead), quiet dividers between resting
+    // tabs, reused Create Scene3D/Page2D icons, and hover-only close button on inactive tabs.
     const float internalBarY = topRibbonLayout.internalTabBarY;
     const float internalBarHeight = topRibbonLayout.internalTabBarHeightPx;
     if (internalBarHeight > 0.0f) {
-        pushRect(0.0f, internalBarY, W, internalBarHeight, uiActiveColors.tabBackground);
+        pushRect(0.0f, internalBarY, W, internalBarHeight, uiActiveColors.internalTabBackground);
+        // 1px top hairline separating the ribbon from Layer-2, and 1px bottom hairline above canvas.
+        pushRect(0.0f, internalBarY, W, 1.0f, uiActiveColors.internalTabBorder);
+        pushRect(0.0f, internalBarY + internalBarHeight - 1.0f, W, 1.0f, uiActiveColors.internalTabBorder);
 
         uint16_t* subTabList = nullptr;
         uint16_t subTabListCount = 0;
@@ -1655,22 +1715,39 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             subTabList = activeTabData->publishedSubTabIndexes.load(std::memory_order_acquire);
             subTabListCount = activeTabData->publishedSubTabCount.load(std::memory_order_acquire);
         }
-        // The Application Tab's 8 views are un-closable and (for now) un-extractable, so they get
-        // no `x` and never become a drag-out candidate (tabs.md Decision 9).
+        // The Application Tab's 9 views are un-closable and (for now) un-extractable, so they get
+        // no close icon and never become a drag-out candidate (tabs.md Decision 9).
         const bool isApplicationTabViews = activeTabIndex >= 0 &&
             ApplicationTab::IsApplicationTab(static_cast<uint64_t>(activeTabIndex));
 
         const size_t internalTabCount = subTabList ? subTabListCount : 0;
         if (internalTabCount > 0) {
-            const float defaultInternalTabWidth = 180.0f;
+            const float defaultInternalTabWidth = isApplicationTabViews ? 136.0f : 160.0f;
             const float minimumInternalTabWidth = std::max(4.0f * pixelsPerMMx, 8.0f);
-            const float internalGapPx = 0.5f * pixelsPerMMx;
             const float availableWidth = std::max(0.0f, W);
             float internalTabWidth = std::min(defaultInternalTabWidth,
                 availableWidth / static_cast<float>(internalTabCount));
             internalTabWidth = std::max(minimumInternalTabWidth, internalTabWidth);
-            size_t visibleInternalTabs = std::min(internalTabCount,
+            const size_t visibleInternalTabs = std::min(internalTabCount,
                 static_cast<size_t>(std::floor(availableWidth / internalTabWidth)));
+
+            // O(1) hovered internal tab index so adjacent vertical dividers can be suppressed cleanly.
+            int hoveredInternalIdx = -1;
+            if (input.mouseY >= internalBarY && input.mouseY < internalBarY + internalBarHeight &&
+                input.mouseX >= 0.0f && internalTabWidth > 0.0f) {
+                const int candidate = static_cast<int>(std::floor(input.mouseX / internalTabWidth));
+                if (candidate >= 0 && candidate < static_cast<int>(visibleInternalTabs)) {
+                    hoveredInternalIdx = candidate;
+                }
+            }
+
+            const float accentHeightPx = std::max(2.0f, std::round(0.55f * pixelsPerMMy));
+            const float closeSize = std::round(std::min(internalBarHeight - 8.0f,
+                std::max(14.0f, internalBarHeight * 0.64f)));
+            const float closeGlyphPx = std::max(6.0f, std::round(closeSize * 0.54f));
+            const float subIconSize = std::min(iconSizePx, std::max(10.0f, std::round(internalBarHeight - 9.0f)));
+            const float sepPadY = std::round(internalBarHeight * 0.24f);
+            const float sepHeight = std::max(4.0f, internalBarHeight - 2.0f * sepPadY);
 
             float internalX = 0.0f;
             for (size_t i = 0; i < visibleInternalTabs; ++i) {
@@ -1679,24 +1756,29 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 const bool isExtracted =
                     activeTabData->subTabHostWindowSlots[subTabSlot].load(std::memory_order_acquire) >= 0;
                 const bool isActive = subTab.containerMemoryId == activeInternalSubTabMemoryId;
-                const float tabX = internalX;
-                const float contentX = tabX + internalGapPx;
-                const float contentWidth = std::max(0.0f, internalTabWidth - 2.0f * internalGapPx);
-                const float closeSize = std::max(8.0f, internalBarHeight * 0.62f);
-                const float closeX = contentX + contentWidth - closeSize - 2.0f;
-                const float closeY = internalBarY + (internalBarHeight - closeSize) * 0.5f;
+                const bool tabHovered = (static_cast<int>(i) == hoveredInternalIdx);
 
-                const bool tabHovered =
-                    input.mouseX >= tabX && input.mouseX < tabX + internalTabWidth &&
-                    input.mouseY >= internalBarY && input.mouseY < internalBarY + internalBarHeight;
-                const bool closeHovered = !isApplicationTabViews &&
+                const float tabX = internalX;
+                const float closeX = tabX + internalTabWidth - closeSize - 6.0f;
+                const float closeY = internalBarY + std::floor((internalBarHeight - closeSize) * 0.5f);
+                const bool showClose = !isApplicationTabViews && (isActive || tabHovered);
+                const bool closeHovered = showClose &&
                     input.mouseX >= closeX && input.mouseX < closeX + closeSize &&
                     input.mouseY >= closeY && input.mouseY < closeY + closeSize;
 
-                uint32_t tabColor = isActive ? uiActiveColors.tabActive : uiActiveColors.tabBackground;
-                if (!isActive && tabHovered) tabColor = uiActiveColors.tabBackgroundHover;
-                PushTopRoundedRectangle(ctx, contentX, internalBarY, contentWidth, internalBarHeight,
-                    roundedCornerRadiusPx, tabColor, uiRes);
+                if (isActive) {
+                    pushRect(tabX, internalBarY + 1.0f, internalTabWidth,
+                        std::max(1.0f, internalBarHeight - 2.0f),
+                        uiActiveColors.actionGroupBackground);
+                    // Blue accent underline (#0984E3) flush along the bottom edge of the active tab.
+                    pushRect(tabX, internalBarY + internalBarHeight - accentHeightPx,
+                        internalTabWidth, accentHeightPx,
+                        uiActiveColors.actionLatchedBackground);
+                } else if (tabHovered) {
+                    pushRect(tabX, internalBarY + 1.0f, internalTabWidth,
+                        std::max(1.0f, internalBarHeight - 2.0f),
+                        uiActiveColors.internalTabHover);
+                }
 
                 if (input.leftButtonPressedThisFrame) {
                     if (closeHovered) {
@@ -1710,33 +1792,61 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     }
                 }
 
+                // Reused Create Scene3D / Create Page2D icon for project sub-tabs (zero extra atlas entries).
+                float textStartX = tabX + 10.0f;
+                if (!isApplicationTabViews) {
+                    char32_t typeIcon = 0;
+                    if (subTab.containerType == VishwakarmaStorage::ObjectType::Scene3D) {
+                        typeIcon = UIIconForCommand(Commands::CREATE_SCENE3D);
+                    } else if (subTab.containerType == VishwakarmaStorage::ObjectType::Page2D) {
+                        typeIcon = UIIconForCommand(Commands::CREATE_PAGE2D);
+                    }
+                    if (typeIcon != 0) {
+                        PushIcon(ctx, tabX + 8.0f,
+                            internalBarY + (internalBarHeight - subIconSize) * 0.5f,
+                            subIconSize, subIconSize, typeIcon, 0xFFFFFFFFu, uiRes);
+                        textStartX = tabX + 8.0f + subIconSize + 5.0f;
+                    }
+                }
+
                 std::u32string title = DataTreeView::AsciiToDisplayText(subTab.title.c_str());
-                // Extracted views keep their button in the band, drawn in the accent color; clicking
+                // Extracted views keep their tab in the band, drawn in the accent color; clicking
                 // an extracted Page2D focuses its dedicated window instead of activating inline.
                 const uint32_t textColor = isExtracted ? dataTreeActiveColor
                     : (isActive ? uiActiveColors.tabActiveText : uiActiveColors.tabBackgroundText);
                 const float titleMaxWidth = isApplicationTabViews
-                    ? std::max(0.0f, contentWidth - 12.0f)      // No `x`: the title gets the width.
-                    : std::max(0.0f, closeX - contentX - 10.0f);
-                pushTextClipped(contentX + 6.0f,
+                    ? std::max(0.0f, tabX + internalTabWidth - textStartX - 8.0f)
+                    : std::max(0.0f, closeX - textStartX - 6.0f);
+                pushTextClipped(textStartX,
                     textBaselineY(internalBarY, internalBarHeight, uiTextScale),
                     title.c_str(), titleMaxWidth, textColor, uiTextScale, isActive);
 
-                if (!isApplicationTabViews) {
-                    const char32_t closeText[2] = { U'x', U'\0' };
+                if (showClose) {
                     if (closeHovered) {
                         PushRoundedRectangle(ctx, closeX, closeY, closeSize, closeSize,
-                            std::max(1.0f, roundedCornerRadiusPx * 0.6f), 0xFF444444, uiRes);
+                            std::max(2.0f, std::min(4.0f, closeSize * 0.25f)),
+                            uiActiveColors.internalTabBorder, uiRes);
                     }
-                    // Centre the glyph on its measured width: the old fixed 0.55 * closeSize clip
-                    // was narrower than the glyph, so pushTextClipped dropped it entirely and no
-                    // 'x' was ever drawn. Dull grey at rest keeps a row of view buttons quiet; the
-                    // hover background plus white make it unmistakable under the pointer.
-                    const float closeTextWidth = MeasureUIStringWidth(closeText, uiTextScale);
-                    pushTextClipped(closeX + (closeSize - closeTextWidth) * 0.5f,
-                        textBaselineY(closeY, closeSize, uiTextScale), closeText,
-                        closeTextWidth + 1.0f,
-                        closeHovered ? 0xFFFFFFFF : kUIDisabledTextGray, uiTextScale);
+                    const uint32_t closeColor = closeHovered
+                        ? uiActiveColors.tabActiveText
+                        : uiActiveColors.tabBackgroundText;
+                    PushIcon(ctx, closeX + (closeSize - closeGlyphPx) * 0.5f,
+                        closeY + (closeSize - closeGlyphPx) * 0.5f,
+                        closeGlyphPx, closeGlyphPx, kWindowCloseCodepoint, closeColor, uiRes);
+                }
+
+                // Quiet 1px vertical divider between adjacent resting inactive tabs only.
+                if (i + 1 < visibleInternalTabs) {
+                    const uint16_t nextSlot = subTabList[i + 1];
+                    const bool nextIsActive =
+                        activeTabData->subTabs[nextSlot].containerMemoryId == activeInternalSubTabMemoryId;
+                    const bool suppressSep = isActive || nextIsActive ||
+                        tabHovered || (static_cast<int>(i + 1) == hoveredInternalIdx);
+                    if (!suppressSep) {
+                        const float sepXi = std::floor(tabX + internalTabWidth + 0.5f);
+                        pushRect(sepXi, internalBarY + sepPadY, 1.0f, sepHeight,
+                            uiActiveColors.internalTabBorder);
+                    }
                 }
 
                 internalX += internalTabWidth;

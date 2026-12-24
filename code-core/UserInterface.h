@@ -155,8 +155,10 @@ Runtime: no file loading, no parsing, pure compile-time arrays
 constexpr float UI_TEXT_HEIGHT_MM = 2.5f; // EIL's recommended text hight for printed drawing is 2.5mm.
 // Perhaps this is also good for UI text to maintain consistency between printed and on-screen drawings.
 // TODO: Latter, we will allow user to customize text height from settings.
-constexpr float UI_TAB_BAR_HEIGHT_MM = 4.0f;
-constexpr float UI_INTERNAL_TAB_BAR_HEIGHT_MM = 4.0f;
+constexpr float UI_TAB_BAR_HEIGHT_MM = 5.5f;
+constexpr float UI_TAB_BAR_TOP_INSET_RESTORED_MM = 1.2f;  // ~6 px at 127 DPI (clears HTTOP resize border)
+constexpr float UI_TAB_BAR_TOP_INSET_MAXIMIZED_MM = 0.8f; // ~4 px at 127 DPI (breathing room; Fitts hit stays y=0)
+constexpr float UI_INTERNAL_TAB_BAR_HEIGHT_MM = 5.0f;
 constexpr float UI_ACTION_GROUP_LABEL_HEIGHT_MM = 4.0f;
 constexpr float UI_ACTION_GROUP_HEIGHT_MM = 12.0f; // Divisible by 2/3/4
 constexpr float UI_VIEWLIST_HEIGHT_MM = 4.0f;
@@ -330,6 +332,11 @@ struct UIColors { // Standard UI Colours (ABGR format for DX12)
     uint32_t tabActive = 0xFFF1FBF8; //rgba(248, 251, 241)
     uint32_t tabActiveText = 0xFF171D19; //rgba(25, 29, 23)
     uint32_t tabBackgroundHover = 0xFFC4D5CD; // 1 Shade darker than tabBackground.
+
+    // Layer-2 internal sub-tab strip (Option A: light flat strip + blue accent underline)
+    uint32_t internalTabBackground = 0xFFF2F5F2; // #F2F5F2 neutral cool-sage off-white
+    uint32_t internalTabHover = 0xFFE6ECE6;      // #E6ECE6 subtle hover tint
+    uint32_t internalTabBorder = 0xFFD8DFD8;     // #D8DFD8 1px top/bottom hairlines & quiet dividers
 
     uint32_t actionGroupBackground = 0xFFFFFFFF;
     uint32_t actionGroupSeperator = 0xFFD1D1D1; //rgba(209, 209, 209)

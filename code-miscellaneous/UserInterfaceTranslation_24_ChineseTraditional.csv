@@ -3,7 +3,7 @@ WordID,ShortWordName,English,Human,Comments,Grok,ChatGPT,Gemini,Claude
 12,General2D,2D Basic,2D Basic,Simple 2D Dumb Drawings.,,,,
 13,Intelligent2D,2D Intelligent,2D Intelligent,"P&ID, PFD, SLD, Circuit Diagraom, Interlocs etc.",,,,
 14,General3D,3D Basic,3D Basic,"Primitives, Groupings, Templating etc.",,,,
-15,Intelligent3D,3D Inteligent,3D Inteligent,"Pipes, Beam/Column, R/f, Wires etc.",,,,
+15,Intelligent3D,3D Intelligent,3D Intelligent,"Pipes, Beam/Column, R/f, Wires etc.",,,,
 16,Simulation,Simulation,Simulation,"Stress Analsys, Thermal Analysis, CFD etc.",,,,
 17,CodeChecking,Design Codes,Design Codes,Checking compliance with Design Codes.,,,,
 18,Documentation,Documentation,Documentation,"Specifications, Writeups, Calculation Sheets, PPT !!! Etc.",,,,
