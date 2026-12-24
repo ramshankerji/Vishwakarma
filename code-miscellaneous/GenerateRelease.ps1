@@ -1053,26 +1053,32 @@ try {
         $releaseExists = ($LASTEXITCODE -eq 0)
         $ErrorActionPreference = $savedEap
 
-        if ($releaseExists) {
-            git push origin "HEAD:refs/tags/$releaseTag" --force
-            if ($LASTEXITCODE -ne 0) { throw "Failed updating git tag $releaseTag." }
-            gh release upload $releaseTag @binaryAssets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Failed uploading binary/payload assets to $releaseTag." }
-            gh release upload $releaseTag @manifestAssets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
-            $editArgs = @("release", "edit", $releaseTag, "--title", $releaseTitle, "--notes", $releaseNotes)
-            if ($Channel -eq "BetaTest") { $editArgs += "--prerelease" }
-            gh @editArgs
-            if ($LASTEXITCODE -ne 0) { throw "Failed updating release metadata for $releaseTag." }
-        } else {
-            $createArgs = @("release", "create", $releaseTag) + $binaryAssets + @(
-                "--title", $releaseTitle, "--notes", $releaseNotes
-            )
-            if ($Channel -eq "BetaTest") { $createArgs += "--prerelease" }
-            gh @createArgs
-            if ($LASTEXITCODE -ne 0) { throw "Failed creating GitHub Release $releaseTag." }
-            gh release upload $releaseTag @manifestAssets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
+        $releaseNotesFile = Join-Path $buildDir "release_notes_$releaseTag.md"
+        [System.IO.File]::WriteAllText($releaseNotesFile, $releaseNotes, (New-Object System.Text.UTF8Encoding $false))
+        try {
+            if ($releaseExists) {
+                git push origin "HEAD:refs/tags/$releaseTag" --force
+                if ($LASTEXITCODE -ne 0) { throw "Failed updating git tag $releaseTag." }
+                gh release upload $releaseTag @binaryAssets --clobber
+                if ($LASTEXITCODE -ne 0) { throw "Failed uploading binary/payload assets to $releaseTag." }
+                gh release upload $releaseTag @manifestAssets --clobber
+                if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
+                $editArgs = @("release", "edit", $releaseTag, "--title", $releaseTitle, "--notes-file", $releaseNotesFile)
+                if ($Channel -eq "BetaTest") { $editArgs += "--prerelease" }
+                gh @editArgs
+                if ($LASTEXITCODE -ne 0) { throw "Failed updating release metadata for $releaseTag." }
+            } else {
+                $createArgs = @("release", "create", $releaseTag) + $binaryAssets + @(
+                    "--title", $releaseTitle, "--notes-file", $releaseNotesFile
+                )
+                if ($Channel -eq "BetaTest") { $createArgs += "--prerelease" }
+                gh @createArgs
+                if ($LASTEXITCODE -ne 0) { throw "Failed creating GitHub Release $releaseTag." }
+                gh release upload $releaseTag @manifestAssets --clobber
+                if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
+            }
+        } finally {
+            Remove-Item $releaseNotesFile -Force -ErrorAction SilentlyContinue
         }
 
         if ($BuildLauncher -and $Channel -eq "Stable" -and $Configuration -eq "Release") {
