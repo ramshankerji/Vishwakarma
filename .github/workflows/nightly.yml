@@ -287,6 +287,14 @@ jobs:
           "build/Release/Jantar_release_details.json.sig",
           "build/Release/Jantar_release_details.json"
         )
+        $nightlyNotes = @(
+          'Latest BetaTest build, automatically generated.'
+          ''
+          '### Pre-Alpha Notice & Caveats'
+          '- **Do NOT open untrusted `.dxf`, `.std`, or `.bha` files:** `JantarExtension.exe` does not yet have AppContainer + Job Object sandboxing, and native parsers are not yet fuzzed.'
+          '- **Steel Profile Catalog — DRAFT / UNVERIFIED — NOT FOR PRODUCTION DESIGN:** Dimensions in `Catalog/profiles_hot_*.csv` (`Line Member`) have not yet been proof-checked against IS/EN/AISC standards.'
+          '- **Windows SmartScreen:** Expected until paid/MSIX code signing is in place (https://mv.ramshanker.in/start/installation/).'
+        ) -join "`n"
         gh release view nightly *> $null
         if ($LASTEXITCODE -eq 0) {
           git push origin "${{ github.sha }}:refs/tags/nightly" --force
@@ -297,7 +305,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit nightly `
             --title "Nightly BetaTest" `
-            --notes "Latest BetaTest build, automatically generated." `
+            --notes $nightlyNotes `
             --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
@@ -305,7 +313,7 @@ jobs:
             $payload.FullName `
             --target "${{ github.sha }}" `
             --title "Nightly BetaTest" `
-            --notes "Latest BetaTest build, automatically generated." `
+            --notes $nightlyNotes `
             --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release upload nightly @manifestAssets --clobber

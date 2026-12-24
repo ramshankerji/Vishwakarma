@@ -5,7 +5,7 @@
 - [Dev machine monitors](dev-machine-monitors.md) — 4K DISPLAY2 sits ABOVE the primary, so negative window Y is normal; screenshot the VirtualScreen, not PrimaryScreen
 
 ## Build & release
-- [Command-line build](commandline-build.md) — build Vishwakarma.vcxproj with BuildProjectReferences=false; ExternalIncludePath + per-file metadata keep it warning-free; Release blocked locally
+- [Command-line build](commandline-build.md) — build JantarCore.vcxproj with BuildProjectReferences=false; ExternalIncludePath + per-file metadata keep it warning-free; Release blocked locally
 - [Devanagari source editing](devanagari-source-editing.md) — scripted regex edits double-encode UTF-8 silently (perl needs -CSD or ASCII-only replacements); iconv does NOT catch it; ALSO the LF line-ending policy (.gitattributes since 2026-08-22) and its .bat/UTF-16-.rc exceptions
 - [Release signing setup](release-signing-setup.md) — wolfSSL + Ed448 (`ManifestSigner-02` via `ManifestSignTool`) + RSA-4096 Authenticode (`MV-CodeSigner-02`), zero private keys in git; Jantar/Mantar v2 pipeline in `GenerateRelease.ps1`
 

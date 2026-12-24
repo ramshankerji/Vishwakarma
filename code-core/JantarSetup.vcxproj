@@ -133,7 +133,7 @@
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
-    <ProjectReference Include="Jantar.vcxproj">
+    <ProjectReference Include="JantarCore.vcxproj">
       <Project>{15843af6-ef3f-46d5-9321-bab4770db14c}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>

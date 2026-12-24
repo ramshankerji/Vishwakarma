@@ -13,9 +13,9 @@ The `.bha` save/load test harness in `validations/bha_roundtrip/` validates that
 ## 1. Running the Test Suite
 
 ### Step 1: Build the Debug Binary
-The harness requires a Debug x64 build at `build\Debug\Vishwakarma.exe`:
+The harness requires a Debug x64 build at `build\Debug\Jantar.exe` + `build\Debug\JantarCore.dll`:
 ```bat
-MSBuild code-core\Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
+MSBuild code-core\JantarCore.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
 ```
 
 ### Step 2: Generate Test Fixtures

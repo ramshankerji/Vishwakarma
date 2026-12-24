@@ -14,6 +14,11 @@ A shortcut named **Jantar** is created on your Desktop and the application launc
 To install for all users of the machine instead, run the setup from a command prompt with the `--allUsers` option (installs to `C:\Program Files\MissionVishwakarma\Jantar\` when permitted, otherwise falls back to the per-user location above).  
 Once installed, the application keeps itself up to date automatically by downloading the latest signed release in the background and applying it on the next launch.
 
+## Pre-Alpha Notice & Caveats
+Jantar is currently in **Pre-Pre-Pre-Alpha** development:
+- **Do not open untrusted `.dxf`, `.std`, or `.bha` files:** The Python import worker (`JantarExtension.exe`) does not yet run inside a Windows AppContainer + Job Object OS sandbox, and the native file parsers have not yet been fuzz-tested. Only open files from sources you trust.
+- **Steel section catalog is DRAFT / UNVERIFIED — NOT FOR PRODUCTION DESIGN:** All rows in `Catalog/profiles_hot_*.csv` (used by `Line Member` steel profiles) carry draft dimensions that have not yet been proof-checked against IS, EN, AISC, or other governing standards. Independently verify all section dimensions before any engineering use.
+
 ## Windows SmartScreen Notice
 Windows may show this SmartScreen prompt when you run the setup. This happens because Mission Vishwakarma is free and open source software and our executable is not yet signed with a certificate chaining to the Microsoft trust store. Just click "**More Info**" and "**Run Anyway**".  
 We are waiting for about INR 50k in funding so we can purchase a code signing certificate and remove this annoying warning for users. Until then, please download the setup only from our official release link:

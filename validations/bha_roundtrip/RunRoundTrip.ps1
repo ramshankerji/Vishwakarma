@@ -43,7 +43,7 @@ $checker    = Join-Path $PSScriptRoot 'check_roundtrip.py'
 $outDir     = Join-Path $sampleDir 'roundtrip-out'
 
 if (-not (Test-Path $exePath)) {
-    throw "Debug build not found at $exePath. Build it first: MSBuild code-core\Jantar.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false"
+    throw "Debug build not found at $exePath. Build it first: MSBuild code-core\JantarCore.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false"
 }
 if (-not (Test-Path $sampleDir)) {
     throw "No SampleFiles directory. Run: python validations\bha_roundtrip\make_fixtures.py"
