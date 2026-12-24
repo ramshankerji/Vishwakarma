@@ -2493,6 +2493,9 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             window.rightPaneExpandedEnumKey == makeRowKey(sec, row.propertyID)) {
                             totalContentHeight += rowStride * static_cast<float>(row.enumOptionCount);
                         }
+                        if (row.propertyID == PropertyID::ProfileId) {
+                            totalContentHeight += rowStride * 2.0f; // Draft steel catalog disclaimer banner
+                        }
                     }
                 }
             }
@@ -2954,6 +2957,21 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     }
 
                     rowY += rowStride;
+
+                    if (row.propertyID == PropertyID::ProfileId) {
+                        const float bannerH = rowH * 2.0f + rowGap;
+                        if (isRowVisible(rowY, bannerH)) {
+                            const float bannerW = labelW + fieldW;
+                            pushRect(contentX, rowY, bannerW, bannerH, kBorderYellow);
+                            pushRect(contentX + 1.0f, rowY + 1.0f, bannerW - 2.0f, bannerH - 2.0f, kFieldBgYellow);
+                            const float warnAvailW = std::max(4.0f, bannerW - 2.0f * textPad - 2.0f);
+                            pushTextClipped(contentX + textPad + 1.0f, textBaselineY(rowY, rowH, uiTextScale),
+                                U"DRAFT / UNVERIFIED CATALOG", warnAvailW, 0xFF000000u, uiTextScale);
+                            pushTextClipped(contentX + textPad + 1.0f, textBaselineY(rowY + rowH + rowGap, rowH, uiTextScale),
+                                U"NOT FOR PRODUCTION DESIGN", warnAvailW, 0xFF000000u, uiTextScale);
+                        }
+                        rowY += rowStride * 2.0f;
+                    }
                 }
             }
 

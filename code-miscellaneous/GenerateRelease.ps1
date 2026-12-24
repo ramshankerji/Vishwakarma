@@ -6,19 +6,30 @@
 #
 # Jantar and Mantar are always built and published individually (-App Jantar | Mantar).
 #
+# Git commit cadence per release type:
+#   - Weekly Stable & Quarterly Offline Installer (without -BuildLauncher): 1 commit total
+#     (commit & push your code BEFORE running -Publish; 0 post-release commits, because
+#     launcher-release.json is only read and never modified).
+#   - Rare Launcher Update (-BuildLauncher -Publish): 2 commits total:
+#       1) Commit & push code (incl. VW_*_LAUNCHER_VERSION bump in LauncherHostApi.h) BEFORE
+#          running -Publish, so HEAD and the `stable` tag match the built binary.
+#       2) Commit & push code-miscellaneous/launcher-release.json AFTER -Publish succeeds
+#          (the post-signing SHA-256 includes VersionGenerated.h + Authenticode timestamp, so
+#          it can only be written after signing and upload).
+#
 # Common commands:
-#   # Weekly Tuesday Stable release (leaves frozen launcher & offline setup untouched;
-#   # automatically embeds current launcher metadata from code-miscellaneous/launcher-release.json):
+#   # Weekly Tuesday Stable release (0 post-release commits; leaves frozen launcher & offline
+#   # setup untouched; embeds current launcher metadata from code-miscellaneous/launcher-release.json):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -App Jantar -Channel Stable -Publish -RequireSigned
 #
-#   # Quarterly offline installer refresh (downloads & verifies the current frozen launcher
-#   # from the `stable` release page instead of rebuilding it, embeds latest signed DLL):
+#   # Quarterly offline installer refresh (0 post-release commits; downloads & verifies the
+#   # current frozen launcher from `stable` instead of rebuilding it, embeds latest signed DLL):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -App Jantar -Channel Stable -BuildOfflineInstaller -Publish -RequireSigned
 #
-#   # Initial v2 release or rare launcher update (rebuilds & CA-signs launcher, uploads
-#   # <App>_launcher_v<N>_win_x64.exe to `stable`, and updates launcher-release.json):
+#   # Initial v2 release or rare launcher update (2 commits: code before, launcher-release.json
+#   # after -Publish succeeds; rebuilds & CA-signs launcher and uploads <App>_launcher_v<N>_win_x64.exe):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File code-miscellaneous\GenerateRelease.ps1 `
 #       -App Jantar -Channel Stable -BuildLauncher -BuildOfflineInstaller -Publish -RequireSigned
 #
@@ -73,7 +84,7 @@ function Get-AppConfig([string]$appName) {
     if ($appName -eq "Mantar") {
         return [pscustomobject]@{
             Name               = "Mantar"
-            CoreProject        = "code-core\Mantar.vcxproj"
+            CoreProject        = "code-core\MantarCore.vcxproj"
             CoreDllName        = "MantarCore.dll"
             WorkerProject      = $null
             WorkerExeName      = $null
@@ -92,7 +103,7 @@ function Get-AppConfig([string]$appName) {
     }
     return [pscustomobject]@{
         Name               = "Jantar"
-        CoreProject        = "code-core\Jantar.vcxproj"
+        CoreProject        = "code-core\JantarCore.vcxproj"
         CoreDllName        = "JantarCore.dll"
         WorkerProject      = "code-core\JantarExtension.vcxproj"
         WorkerExeName      = "JantarExtension.exe"
@@ -943,9 +954,8 @@ try {
             Size               = (Get-Item $launcherAssetPath).Length
             Sha256             = (Get-FileHash $launcherAssetPath -Algorithm SHA256).Hash.ToLower()
         }
-        if ($Channel -eq "Stable" -and $Configuration -eq "Release") {
-            Save-RecordedLauncherMeta $App $launcherMeta
-            Write-Host "NOTE: Commit code-miscellaneous\launcher-release.json so future Stable and BetaTest manifests keep advertising $($appCfg.Name) launcher v$LauncherVersion."
+        if ($Channel -eq "Stable" -and $Configuration -eq "Release" -and -not $Publish) {
+            Write-Host "NOTE: -Publish not set; leaving code-miscellaneous\launcher-release.json unchanged until this launcher is uploaded to 'stable'."
         }
     } elseif ($BuildOfflineInstaller) {
         Resolve-PublishedLauncherForOfflineInstaller $recordedLauncher $launcherExe
@@ -1028,7 +1038,14 @@ try {
         $manifestAssets = @($sigPath, $manifestPath)
 
         $releaseTitle = if ($Channel -eq "BetaTest") { "Nightly BetaTest" } else { "Stable Release" }
-        $releaseNotes = "Latest $Channel builds for Jantar and Mantar by Mission Vishwakarma (last updated: $($appCfg.Name) $($info.FolderTag), v$($info.Version))."
+        $releaseNotes = "Latest $Channel builds for Jantar and Mantar by Mission Vishwakarma (last updated: $($appCfg.Name) $($info.FolderTag), v$($info.Version))." + @'
+
+### Pre-Alpha Notice & Caveats
+- **Early Pre-Alpha Software:** Provided as-is under GNU AGPLv3 for evaluation and feedback.
+- **Do NOT open untrusted `.dxf`, `.std`, or `.bha` files:** `JantarExtension.exe` does not yet have Windows AppContainer + Job Object OS sandboxing, and native file parsers are not yet fuzz-tested.
+- **Steel Profile Catalog — DRAFT / UNVERIFIED — NOT FOR PRODUCTION DESIGN:** Dimensions in `Catalog/profiles_hot_*.csv` (`Line Member`) have not yet been proof-checked against IS/EN/AISC standards.
+- **Windows SmartScreen:** Until commercial/MSIX code signing is in place, Windows SmartScreen will show an *"Unknown publisher"* warning. Click **More Info -> Run Anyway** (see https://mv.ramshanker.in/start/installation/).
+'@
 
         $savedEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
@@ -1056,6 +1073,11 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Failed creating GitHub Release $releaseTag." }
             gh release upload $releaseTag @manifestAssets --clobber
             if ($LASTEXITCODE -ne 0) { throw "Failed uploading manifest/signature to $releaseTag." }
+        }
+
+        if ($BuildLauncher -and $Channel -eq "Stable" -and $Configuration -eq "Release") {
+            Save-RecordedLauncherMeta $App $launcherMeta
+            Write-Host "NOTE: Commit code-miscellaneous\launcher-release.json so future Stable and BetaTest manifests keep advertising $($appCfg.Name) launcher v$LauncherVersion."
         }
 
         # Prune older versioned payload zips for THIS app only (never touches the other app or launchers).

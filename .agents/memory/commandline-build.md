@@ -11,13 +11,13 @@ metadata:
 To verify the app compiles (VS 18 Community MSBuild at
 `C:\ProgramFiles2\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe` — formerly on `D:\Program Files\...`):
 
-`MSBuild code-core/Vishwakarma.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m`
+`MSBuild code-core/JantarCore.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m`
 
 `BuildProjectReferences=false` is the important part: the `VishwakarmaExternal` ProjectReference
 otherwise checks/re-runs `BuildWolfSSL.ps1` (CMake + MSVC, zero Perl dependency) and other external
 targets. The prebuilt `build/Debug/External/VishwakarmaExternal.lib` already exists so linking still
 works, and this matches AGENTS.md — external deps compile only when they change. Pre/post build
-events are fine to leave on. Incremental builds are ~8–90 s. `VishwakarmaSetup.vcxproj` /
+events are fine to leave on. Incremental builds are ~8–90 s. `JantarSetup.vcxproj` /
 `MantarSetup.vcxproj` build the same way.
 
 **Release|x64 cannot build on this machine**: a project guard errors out because the one-time

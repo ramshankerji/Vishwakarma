@@ -135,7 +135,7 @@
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
-    <ProjectReference Include="Mantar.vcxproj">
+    <ProjectReference Include="MantarCore.vcxproj">
       <Project>{e1b47a20-5c91-4f3d-8b62-1d9a4c7e2b10}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>

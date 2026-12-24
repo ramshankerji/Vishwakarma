@@ -8,7 +8,7 @@
 #include <cmath>
 #include <unordered_set>
 
-// Generated shader byte-code headers (see FxCompile entries in Jantar.vcxproj).
+// Generated shader byte-code headers (see FxCompile entries in JantarCore.vcxproj).
 #include "ShaderSceneVertex_16.h"           // g_sceneVertexShader16   (reused by the highlight PSO)
 #include "ShaderScenePickVertex_16.h"       // g_scenePickVertexShader16
 #include "ShaderScenePickPixel.h"        // g_scenePickPixelShader

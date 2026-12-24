@@ -3,7 +3,7 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.6.11806.211
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Jantar", "code-core\Jantar.vcxproj", "{15843AF6-EF3F-46D5-9321-BAB4770DB14C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "JantarCore", "code-core\JantarCore.vcxproj", "{15843AF6-EF3F-46D5-9321-BAB4770DB14C}"
 	ProjectSection(ProjectDependencies) = postProject
 		{4AF7E5DE-34F4-4F63-B34B-02966188D3E1} = {4AF7E5DE-34F4-4F63-B34B-02966188D3E1}
 	EndProjectSection
@@ -32,7 +32,7 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ManifestSignTool", "code-co
 		{4AF7E5DE-34F4-4F63-B34B-02966188D3E1} = {4AF7E5DE-34F4-4F63-B34B-02966188D3E1}
 	EndProjectSection
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Mantar", "code-core\Mantar.vcxproj", "{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MantarCore", "code-core\MantarCore.vcxproj", "{E1B47A20-5C91-4F3D-8B62-1D9A4C7E2B10}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MantarLauncher", "code-core\MantarLauncher.vcxproj", "{7A2E9C41-3B85-4D12-8F60-9E4A2C7B5D13}"
 	ProjectSection(ProjectDependencies) = postProject

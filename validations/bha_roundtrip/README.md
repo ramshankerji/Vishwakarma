@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -File validations\bha_roundtrip\RunRoundTrip.
 Needs a Debug x64 build at `build\Debug\Jantar.exe`:
 
 ```bat
-MSBuild code-core\Jantar.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
+MSBuild code-core\JantarCore.vcxproj -p:Configuration=Debug -p:Platform=x64 -p:BuildProjectReferences=false -m
 ```
 
 Useful flags: `-Only 02_asset_instance.bha` for one fixture, `-KeepOpen` to leave the application
