@@ -87,6 +87,10 @@ struct ImportedPage2DContent {
     std::vector<ImportedAsset2DInsert> assetInserts;
 };
 
+// Main thread (UI dispatch): file-open dialogs for .std and .dxf files. Empty string if cancelled.
+std::wstring PromptForStdFilePath();
+std::wstring PromptForDxfFilePath();
+
 // Main thread (UI dispatch): shows the .std open dialog and queues an
 // ACTION_TYPE::IMPORT_STD_FILE action on the tab. Returns false when the
 // user cancelled or no tab is active.

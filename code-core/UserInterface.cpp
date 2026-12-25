@@ -909,6 +909,74 @@ float WidgetTextBaselineY(float y, float h, float textScale) {
     return y + h * 0.5f + (float)g.bearingY * textScale - (float)g.height * textScale * 0.5f;
 }
 
+// Crisp 2-arm vector chevron (no font glyph dependency; strictly CW in screen space).
+static void PushChevron(UIDrawContext& ctx, DX12ResourcesUI& uiRes, float cx, float cy,
+    float halfW, float halfH, bool pointingUp, uint32_t color) {
+    auto pushStroke = [&](float x0, float y0, float x1, float y1, float halfThick) {
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.001f) return;
+        if (ctx.vertexCount + 4 > uiRes.maxVertices || ctx.indexCount + 6 > uiRes.maxIndices) return;
+        const float nx = -(dy / len) * halfThick;
+        const float ny =  (dx / len) * halfThick;
+        const uint16_t base = static_cast<uint16_t>(ctx.vertexCount);
+        ctx.vertexPtr[0] = { x0 - nx, y0 - ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[1] = { x1 - nx, y1 - ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[2] = { x1 + nx, y1 + ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[3] = { x0 + nx, y0 + ny, 0.0f, 0.0f, color, 0 };
+        ctx.indexPtr[0] = base + 0;
+        ctx.indexPtr[1] = base + 1;
+        ctx.indexPtr[2] = base + 2;
+        ctx.indexPtr[3] = base + 0;
+        ctx.indexPtr[4] = base + 2;
+        ctx.indexPtr[5] = base + 3;
+        ctx.vertexPtr += 4;
+        ctx.indexPtr += 6;
+        ctx.vertexCount += 4;
+        ctx.indexCount += 6;
+    };
+    const float yBase = pointingUp ? (cy + halfH) : (cy - halfH);
+    const float yTip  = pointingUp ? (cy - halfH) : (cy + halfH);
+    const float ht = 0.75f;
+    pushStroke(cx - halfW, yBase, cx, yTip, ht);
+    pushStroke(cx, yTip, cx + halfW, yBase, ht);
+}
+
+// Crisp 2-arm horizontal vector chevron ('<' or '>', strictly CW in screen space).
+static void PushHorizontalChevron(UIDrawContext& ctx, DX12ResourcesUI& uiRes, float cx, float cy,
+    float halfW, float halfH, bool pointingRight, uint32_t color) {
+    auto pushStroke = [&](float x0, float y0, float x1, float y1, float halfThick) {
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.001f) return;
+        if (ctx.vertexCount + 4 > uiRes.maxVertices || ctx.indexCount + 6 > uiRes.maxIndices) return;
+        const float nx = -(dy / len) * halfThick;
+        const float ny =  (dx / len) * halfThick;
+        const uint16_t base = static_cast<uint16_t>(ctx.vertexCount);
+        ctx.vertexPtr[0] = { x0 - nx, y0 - ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[1] = { x1 - nx, y1 - ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[2] = { x1 + nx, y1 + ny, 0.0f, 0.0f, color, 0 };
+        ctx.vertexPtr[3] = { x0 + nx, y0 + ny, 0.0f, 0.0f, color, 0 };
+        ctx.indexPtr[0] = base + 0;
+        ctx.indexPtr[1] = base + 1;
+        ctx.indexPtr[2] = base + 2;
+        ctx.indexPtr[3] = base + 0;
+        ctx.indexPtr[4] = base + 2;
+        ctx.indexPtr[5] = base + 3;
+        ctx.vertexPtr += 4;
+        ctx.indexPtr += 6;
+        ctx.vertexCount += 4;
+        ctx.indexCount += 6;
+    };
+    const float xBase = pointingRight ? (cx - halfW) : (cx + halfW);
+    const float xTip  = pointingRight ? (cx + halfW) : (cx - halfW);
+    const float ht = 0.85f;
+    pushStroke(xBase, cy - halfH, xTip, cy, ht);
+    pushStroke(xTip, cy, xBase, cy + halfH, ht);
+}
+
 int BuildUIDropdown(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& input,
     UIDropdownState& state, float x, float y, float width, float rowHeightPx, float textScale,
     const char* const* items, int itemCount, int selectedIndex) {
@@ -940,15 +1008,19 @@ int BuildUIDropdown(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& i
     const float textPad = std::max(1.0f, rowHeightPx * 0.2f);
     const float markerWidth = rowHeightPx; // Square slot for the open/close marker.
     const uint32_t fieldBg = 0xFFF7F7F7u;
+    const uint32_t fieldBorder = 0xFFDCDCDCu;
     const uint32_t textColor = 0xFF000000u;
 
-    // Closed field: current value plus a 'v' marker at the right edge.
-    PushWidgetRect(ctx, uiRes, x, y, width, rowHeightPx, fieldBg);
+    // Closed field: bordered input plus crisp vector chevron at the right edge.
+    PushWidgetRect(ctx, uiRes, x, y, width, rowHeightPx, fieldBorder);
+    if (width > 2.0f && rowHeightPx > 2.0f) {
+        PushWidgetRect(ctx, uiRes, x + 1.0f, y + 1.0f, width - 2.0f, rowHeightPx - 2.0f, fieldBg);
+    }
     PushWidgetText(ctx, uiRes, x + textPad, WidgetTextBaselineY(y, rowHeightPx, textScale),
         items[selected], width - markerWidth - 2.0f * textPad, textColor, textScale);
-    PushWidgetText(ctx, uiRes, x + width - markerWidth + textPad,
-        WidgetTextBaselineY(y, rowHeightPx, textScale), "v", markerWidth - textPad,
-        0xFF666666u, textScale);
+    PushChevron(ctx, uiRes, x + width - markerWidth * 0.5f, y + rowHeightPx * 0.5f,
+        std::max(3.0f, rowHeightPx * 0.18f), std::max(1.8f, rowHeightPx * 0.10f),
+        state.isOpen, 0xFF555555u);
 
     if (state.isOpen) {
         const float listY = y + rowHeightPx;
@@ -1021,6 +1093,96 @@ static bool SnapControlLatched(const DATASETTAB& tab, Commands command) {
     }
     }
     return false;
+}
+
+// Event: fired on a tab-host window whenever the user switches to a Page2D or Scene3D view.
+// Moves the top ribbon to "2D Basic" for Page2D and "3D Basic" for Scene3D.
+static void OnActiveViewSwitched(UITopRibbonLayout& layout,
+    VishwakarmaStorage::ObjectType newViewType, float viewportWidthPx, float leftClearancePx) {
+    int targetGroupIndex = -1;
+    if (newViewType == VishwakarmaStorage::ObjectType::Page2D) {
+        targetGroupIndex = kActionGroup2DBasic;
+    } else if (newViewType == VishwakarmaStorage::ObjectType::Scene3D) {
+        targetGroupIndex = kActionGroup3DBasic;
+    }
+    if (targetGroupIndex < 0 || static_cast<size_t>(targetGroupIndex) >= TotalTopUIActionGroups) return;
+
+    const auto& groupLayout = layout.actionGroups[targetGroupIndex];
+    layout.activeActionGroupIndex = targetGroupIndex;
+    const float clearance = (groupLayout.contentStartX > 0.5f) ? leftClearancePx : 0.0f;
+    layout.scrollOffsetPx = groupLayout.contentStartX - clearance;
+    ClampTopRibbonScroll(layout, viewportWidthPx);
+}
+
+// Stateful ribbon toggle feedback: Snap settings + Auto Random + Folder Visibility.
+static bool RibbonControlLatched(const DATASETTAB& tab, Commands command) {
+    if (ApplicationTab::IsApplicationTab(tab.tabID)) return false;
+    if (command == Commands::TOGGLE_AUTO_RANDOM) {
+        return tab.autoGenerateRandomGeometry.load(std::memory_order_acquire);
+    }
+    if (command == Commands::FOLDER_VISIBILITY) {
+        return tab.dataTreeView.isVisible.load(std::memory_order_acquire);
+    }
+    return SnapControlLatched(tab, command);
+}
+
+// Properties whose values represent linear coordinates/dimensions displayed in millimetres (mm).
+static bool PropertyHasLinearUnitMM(PropertyID id) {
+    switch (id) {
+    case PropertyID::CenterX: case PropertyID::CenterY: case PropertyID::CenterZ:
+    case PropertyID::Point1X: case PropertyID::Point1Y: case PropertyID::Point1Z:
+    case PropertyID::Point2X: case PropertyID::Point2Y: case PropertyID::Point2Z:
+    case PropertyID::StartX: case PropertyID::StartY:
+    case PropertyID::EndX: case PropertyID::EndY:
+    case PropertyID::ApexX: case PropertyID::ApexY: case PropertyID::ApexZ:
+    case PropertyID::BaseCenterX: case PropertyID::BaseCenterY: case PropertyID::BaseCenterZ:
+    case PropertyID::BottomCenterX: case PropertyID::BottomCenterY: case PropertyID::BottomCenterZ:
+    case PropertyID::TopCenterX: case PropertyID::TopCenterY: case PropertyID::TopCenterZ:
+    case PropertyID::Radius: case PropertyID::RadiusX: case PropertyID::RadiusY: case PropertyID::RadiusZ:
+    case PropertyID::MajorRadius: case PropertyID::MinorRadius:
+    case PropertyID::BottomRadius: case PropertyID::TopRadius:
+    case PropertyID::SizeX: case PropertyID::SizeY: case PropertyID::SizeZ:
+    case PropertyID::WidthMM: case PropertyID::HeightMM:
+    case PropertyID::TextHeight: case PropertyID::TextOffsetX: case PropertyID::TextOffsetY:
+    case PropertyID::OutsideDiameter: case PropertyID::InsideDiameter: case PropertyID::BendRadius:
+    case PropertyID::MainOutsideDiameter: case PropertyID::MainInsideDiameter:
+    case PropertyID::BranchLength: case PropertyID::BranchOutsideDiameter: case PropertyID::BranchInsideDiameter:
+    case PropertyID::FlangeOuterDiameter: case PropertyID::BoreDiameter:
+    case PropertyID::RaisedFaceDiameter: case PropertyID::RaisedFaceProjection:
+    case PropertyID::SectionParameter1: case PropertyID::SectionParameter2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Single-selection Properties Pane category grouping: General -> Geometry -> Appearance (Metadata appended at bottom).
+static uint8_t PropertyCategoryGroup(PropertyID id) {
+    switch (id) {
+    case PropertyID::Name:
+    case PropertyID::ShortCode:
+        return 0; // GENERAL
+    case PropertyID::Layer:
+    case PropertyID::Color:
+    case PropertyID::LineWeight:
+    case PropertyID::LineWeightMode:
+    case PropertyID::LineType:
+    case PropertyID::DrawOrder:
+    case PropertyID::Opacity:
+    case PropertyID::ColorBase:
+    case PropertyID::ColorTop:
+    case PropertyID::ColorIncline:
+    case PropertyID::ColorOuter:
+    case PropertyID::ColorInner:
+    case PropertyID::ColorCap:
+    case PropertyID::ColorFace:
+    case PropertyID::ColorRim:
+    case PropertyID::ColorBore:
+    case PropertyID::ColorMain:
+        return 2; // APPEARANCE
+    default:
+        return 1; // GEOMETRY
+    }
 }
 
 // Runtime enablement hook for ribbon buttons whose state changes during a session (undo-redo.md §1.7).
@@ -1523,38 +1685,129 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     // TOP BUTTONS (ACTION GROUP BAR)
     const float buttonGap = topRibbonLayout.buttonGapPx;
     const float actionGroupLabelY = topRibbonLayout.actionGroupLabelY;
-	const float groupLabelHeight = topRibbonLayout.actionGroupLabelHeightPx;
+    const float groupLabelHeight = topRibbonLayout.actionGroupLabelHeightPx;
     const float topActionGroupY = topRibbonLayout.topActionGroupY;
     const float actionSubGroupLabelY = topRibbonLayout.actionSubGroupLabelY;
-    const float ribbonScrollX = topRibbonLayout.scrollOffsetPx;
+    const float maxRibbonScroll = std::max(0.0f, topRibbonLayout.totalContentWidthPx - W);
+    const float ribbonBandTop = topActionGroupY - 1.0f;
+    const float ribbonBandBottom = actionSubGroupLabelY + groupLabelHeight;
+    const float ribbonBandH = std::max(0.0f, ribbonBandBottom - ribbonBandTop);
 
-    // Draw the 5-pixel high extent-of-ribbon-visible visualization bar in the 5px gap below Action Group labels.
-    // The gap starts at topActionGroupY - 5.0f.
-    float extentX = MapRibbonToNav(topRibbonLayout.scrollOffsetPx, topRibbonLayout);
-    float extentRight = MapRibbonToNav(topRibbonLayout.scrollOffsetPx + W, topRibbonLayout);
-    float extentW = std::max(1.0f, extentRight - extentX);
-    // Draw active indicator (orange)
-    pushRect(extentX, topActionGroupY - 5.0f, extentW, 5.0f, 0xFF3399FF);
+    // Sync active nav group when the user wheels horizontally over the ribbon.
+    auto syncActiveGroupFromScroll = [&]() {
+        const float probeX = topRibbonLayout.scrollOffsetPx + 20.0f;
+        for (size_t g = 0; g < TotalTopUIActionGroups; ++g) {
+            const auto& gl = topRibbonLayout.actionGroups[g];
+            if (gl.contentWidth > 0.0f && probeX >= gl.contentStartX && probeX < gl.contentEndX) {
+                topRibbonLayout.activeActionGroupIndex = static_cast<int>(g);
+                return;
+            }
+        }
+    };
+    if (input.mouseWheelDelta != 0 && input.mouseY >= 0.0f && input.mouseY < topUITotalHeightPx) {
+        syncActiveGroupFromScroll();
+    }
 
+    // Pre-compute horizontal overflow scroll chevron buttons ('<' / '>') so clicks on them
+    // consume input cleanly and never click through to clipped ribbon controls underneath.
+    const float scrollBtnW = std::round(std::max(20.0f, 4.4f * pixelsPerMMx));
+    const float scrollBtnH = std::round(std::min(std::max(20.0f, ribbonBandH - 16.0f),
+        std::max(28.0f, 8.0f * pixelsPerMMy)));
+    const float scrollBtnY = ribbonBandTop + std::floor((ribbonBandH - scrollBtnH) * 0.5f);
+    const float scrollBtnInsetX = 3.0f;
+    const float leftScrollBtnX = scrollBtnInsetX;
+    const float rightScrollBtnX = W - scrollBtnW - scrollBtnInsetX;
+
+    // View-switch event: whenever this window transitions to a different Page2D or Scene3D view,
+    // move the top ribbon to "2D Basic" or "3D Basic" automatically. Initial startup view seeds
+    // tracking without jumping away from Common.
+    if (window.activeTabIndex >= 0 && activeInternalSubTabMemoryId != 0) {
+        const bool viewChanged = (window.activeTabIndex != window.lastActiveViewTabIndex) ||
+            (activeInternalSubTabMemoryId != window.lastActiveViewSubTabId);
+        if (viewChanged) {
+            const bool hadPriorView = (window.lastActiveViewTabIndex >= 0);
+            window.lastActiveViewTabIndex = window.activeTabIndex;
+            window.lastActiveViewSubTabId = activeInternalSubTabMemoryId;
+            if (hadPriorView) {
+                OnActiveViewSwitched(topRibbonLayout, activeInternalSubTabType, W,
+                    scrollBtnW + scrollBtnInsetX + 10.0f);
+            }
+        }
+    }
+
+    const bool canScrollLeft = topRibbonLayout.scrollOffsetPx > 0.5f;
+    const bool canScrollRight = topRibbonLayout.scrollOffsetPx < maxRibbonScroll - 0.5f;
+    const bool leftScrollHovered = canScrollLeft &&
+        input.mouseX >= leftScrollBtnX && input.mouseX < leftScrollBtnX + scrollBtnW &&
+        input.mouseY >= scrollBtnY && input.mouseY < scrollBtnY + scrollBtnH;
+    const bool rightScrollHovered = canScrollRight &&
+        input.mouseX >= rightScrollBtnX && input.mouseX < rightScrollBtnX + scrollBtnW &&
+        input.mouseY >= scrollBtnY && input.mouseY < scrollBtnY + scrollBtnH;
+    const float scrollStepPx = std::max(180.0f, W * 0.35f);
+    if (leftScrollHovered && input.leftButtonPressedThisFrame) {
+        topRibbonLayout.scrollOffsetPx -= scrollStepPx;
+        ClampTopRibbonScroll(topRibbonLayout, W);
+        syncActiveGroupFromScroll();
+    } else if (rightScrollHovered && input.leftButtonPressedThisFrame) {
+        topRibbonLayout.scrollOffsetPx += scrollStepPx;
+        ClampTopRibbonScroll(topRibbonLayout, W);
+        syncActiveGroupFromScroll();
+    }
+    const bool overRibbonScrollChevron = leftScrollHovered || rightScrollHovered;
+
+    // Nav bar group pills (Option A): active group gets a warm soft pill, rest stay quiet.
     for (size_t groupIndex = 0; groupIndex < TotalTopUIActionGroups; ++groupIndex) {
         const UIActionGroupNames& group = topUIActionGroupNames[groupIndex];
         const UITopRibbonActionGroupLayout& groupLayout = topRibbonLayout.actionGroups[groupIndex];
         const char32_t* label = LocalizedUIString(group.labelStringID);
+        const bool isActiveGroup = (static_cast<int>(groupIndex) == topRibbonLayout.activeActionGroupIndex);
         const bool hovered = group.isEnabled &&
             input.mouseX >= groupLayout.navX && input.mouseX < groupLayout.navX + groupLayout.navWidth &&
             input.mouseY >= actionGroupLabelY && input.mouseY < actionGroupLabelY + groupLabelHeight;
 
-        if (hovered) {
-            pushRect(groupLayout.navX, actionGroupLabelY, groupLayout.navWidth, groupLabelHeight,
-                uiActiveColors.tabBackgroundHover);
-        }
         if (hovered && input.leftButtonPressedThisFrame) {
-            topRibbonLayout.scrollOffsetPx = groupLayout.contentStartX;
+            topRibbonLayout.activeActionGroupIndex = static_cast<int>(groupIndex);
+            const float leftClearancePx = (groupLayout.contentStartX > 0.5f)
+                ? (scrollBtnW + scrollBtnInsetX + 10.0f) : 0.0f;
+            topRibbonLayout.scrollOffsetPx = groupLayout.contentStartX - leftClearancePx;
             ClampTopRibbonScroll(topRibbonLayout, W);
         }
 
+        const float pillX = groupLayout.navX + 1.0f;
+        const float pillY = actionGroupLabelY + 1.0f;
+        const float pillW = std::max(4.0f, groupLayout.navWidth - 2.0f);
+        const float pillH = std::max(4.0f, groupLabelHeight - 2.0f);
+        const float pillR = 3.0f;
+        if (isActiveGroup) {
+            // Soft warm pill (#FFF3E6 fill + 1 px #F97316 border, ABGR).
+            PushRoundedRectangle(ctx, pillX, pillY, pillW, pillH, pillR, 0xFF1673F9u, uiRes);
+            if (pillW > 2.0f && pillH > 2.0f) {
+                PushRoundedRectangle(ctx, pillX + 1.0f, pillY + 1.0f, pillW - 2.0f, pillH - 2.0f,
+                    std::max(0.0f, pillR - 1.0f), 0xFFE6F3FFu, uiRes);
+            }
+        } else if (hovered) {
+            PushRoundedRectangle(ctx, pillX, pillY, pillW, pillH, pillR,
+                uiActiveColors.internalTabHover, uiRes);
+        }
+
+        const uint32_t navTextColor = isActiveGroup ? 0xFF0C41C2u : uiActiveColors.actionText; // #C2410C when active.
         pushTextClipped(groupLayout.navX + 4.0f, textBaselineY(actionGroupLabelY, groupLabelHeight, uiTextScale),
-            label, groupLayout.navWidth - 8.0f, uiActiveColors.actionText, uiTextScale);
+            label, groupLayout.navWidth - 8.0f, navTextColor, uiTextScale, isActiveGroup);
+    }
+
+    // Quiet viewport-span rail in the 5 px band below Action Group labels (Option A):
+    // thin muted track across the nav bar + slate thumb marking the visible ribbon span.
+    const float ribbonScrollX = topRibbonLayout.scrollOffsetPx;
+    {
+        const float railY = topActionGroupY - 3.5f;
+        const float navStartX = TotalTopUIActionGroups > 0 ? topRibbonLayout.actionGroups[0].navX : 0.0f;
+        const float navSpanW = std::max(1.0f, std::min(W - navStartX, topRibbonLayout.actionGroupNavTotalWidthPx - navStartX));
+        pushRect(navStartX, railY, navSpanW, 2.0f, 0xFFEBE7E5u); // #E5E7EB quiet rail
+
+        const float extentX = MapRibbonToNav(ribbonScrollX, topRibbonLayout);
+        const float extentRight = MapRibbonToNav(ribbonScrollX + W, topRibbonLayout);
+        const float extentW = std::max(6.0f, extentRight - extentX);
+        pushRect(extentX, railY - 0.5f, extentW, 3.0f, 0xFFB8A394u); // #94A3B8 slate viewport thumb
     }
 
     for (size_t runIndex = 0; runIndex < topRibbonLayout.actionSubGroupRunCount; ++runIndex) {
@@ -1610,14 +1863,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             ctx.iconData->iconGlyphLookup.find(resolvedIconChar) != ctx.iconData->iconGlyphLookup.end();
         const bool controlVisible = btnX + btnWidth >= 0.0f && btnX <= W;
         bool hovered = false;
-        // Snap toggles are the ribbon's only LATCHED controls: they keep a visible "currently on"
-        // state after the click, which every momentary button above deliberately does not.
-        const bool latched = ribbonTab && SnapControlLatched(*ribbonTab, ctrl.action);
+        // Stateful toggles (Snap kinds, Auto Random, Folder Visibility) stay visibly latched while ON.
+        const bool latched = ribbonTab && RibbonControlLatched(*ribbonTab, ctrl.action);
         const bool controlEnabled = ctrl.isEnabled && ControlRuntimeEnabled(ribbonTab, ctrl.action);
 
         if (ctrl.type == 1 || ctrl.type == 2) {                     // Button or Dropdown trigger
-            hovered = controlVisible && controlEnabled && (input.mouseX >= btnX && input.mouseX < btnX + btnWidth &&
-                input.mouseY >= btnY && input.mouseY < btnY + btnHeight);
+            hovered = !overRibbonScrollChevron && controlVisible && controlEnabled &&
+                (input.mouseX >= btnX && input.mouseX < btnX + btnWidth &&
+                 input.mouseY >= btnY && input.mouseY < btnY + btnHeight);
             uint32_t drawColor = hovered && input.leftButtonDown ? 0xFF333333 : baseColor;
             if (hovered && !input.leftButtonDown) drawColor = 0xFF555555;
             if (controlVisible) {
@@ -1626,7 +1879,12 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                         drawColor, uiRes);
                 } else if (latched) {
                     PushRoundedRectangle(ctx, btnX, btnY, btnWidth, btnHeight, roundedCornerRadiusPx,
-                        uiActiveColors.actionLatchedBackground, uiRes);
+                        uiActiveColors.actionLatchedPillBorder, uiRes);
+                    if (btnWidth > 2.0f && btnHeight > 2.0f) {
+                        PushRoundedRectangle(ctx, btnX + 1.0f, btnY + 1.0f, btnWidth - 2.0f, btnHeight - 2.0f,
+                            std::max(0.0f, roundedCornerRadiusPx - 1.0f),
+                            uiActiveColors.actionLatchedPillBackground, uiRes);
+                    }
                 } else if (!hasDedicatedSVGIcon) {
                     float highlightWidth = ctrl.showText ? iconReservedWidthPx : btnWidth;
                     PushRoundedRectangle(ctx, btnX, btnY, highlightWidth, btnHeight, roundedCornerRadiusPx,
@@ -1684,12 +1942,59 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         if (ctrl.showText) {
             float textX = btnX + textStartOffsetPx;
             float textWidth = btnWidth - textStartOffsetPx - textEndInsetPx;
-            uint32_t textColor = 0xFFFFFFFF; // default hovered/active color (white)
-            if (!hovered && !latched) {      // Latched draws on the accent, so it keeps white too.
+            uint32_t textColor = 0xFFFFFFFF; // Hovered buttons draw dark fill -> white text.
+            if (!hovered) {                  // Latched pills draw soft tint -> dark text + dark icon.
                 textColor = controlEnabled ? uiActiveColors.actionText : kUIDisabledTextGray;
             }
             pushTextClipped(textX, textBaselineY(btnY, btnHeight, uiTextScale),
                 label, textWidth, textColor, uiTextScale);
+        }
+    }
+
+    // Horizontal ribbon overflow indicators (Option A): soft multi-slice edge fades + '<' / '>' scroll buttons.
+    // Drawn after ribbon controls so clipped controls fade smoothly underneath the scroll affordance.
+    if (ribbonBandH > 4.0f && (canScrollLeft || canScrollRight)) {
+        const uint32_t bgRgb = uiActiveColors.actionGroupBackground & 0x00FFFFFFu;
+        // 6-slice alpha ramp from opaque at outer edge to transparent inward (no shader change needed).
+        static constexpr uint32_t kFadeAlphas[6] = { 0xFFu, 0xF0u, 0xC8u, 0x8Cu, 0x48u, 0x1Au };
+        const float solidEdgeW = scrollBtnW + scrollBtnInsetX + 4.0f;
+        const float rampSliceW = 5.0f;
+
+        if (canScrollLeft) {
+            pushRect(0.0f, ribbonBandTop, solidEdgeW, ribbonBandH, 0xFF000000u | bgRgb);
+            for (int s = 0; s < 6; ++s) {
+                const uint32_t sliceCol = (kFadeAlphas[s] << 24) | bgRgb;
+                pushRect(solidEdgeW + (float)s * rampSliceW, ribbonBandTop, rampSliceW, ribbonBandH, sliceCol);
+            }
+            const uint32_t btnBorder = leftScrollHovered ? uiActiveColors.actionLatchedPillBorder : 0xFFDBD5D1u;
+            const uint32_t btnFill = leftScrollHovered ? uiActiveColors.actionLatchedPillBackground : 0xFFF6F4F3u;
+            PushRoundedRectangle(ctx, leftScrollBtnX, scrollBtnY, scrollBtnW, scrollBtnH, 4.0f, btnBorder, uiRes);
+            if (scrollBtnW > 2.0f && scrollBtnH > 2.0f) {
+                PushRoundedRectangle(ctx, leftScrollBtnX + 1.0f, scrollBtnY + 1.0f,
+                    scrollBtnW - 2.0f, scrollBtnH - 2.0f, 3.0f, btnFill, uiRes);
+            }
+            PushHorizontalChevron(ctx, uiRes,
+                leftScrollBtnX + scrollBtnW * 0.5f, scrollBtnY + scrollBtnH * 0.5f,
+                3.2f, 5.2f, false, leftScrollHovered ? 0xFF222222u : 0xFF514137u);
+        }
+
+        if (canScrollRight) {
+            const float solidX = W - solidEdgeW;
+            pushRect(solidX, ribbonBandTop, solidEdgeW, ribbonBandH, 0xFF000000u | bgRgb);
+            for (int s = 0; s < 6; ++s) {
+                const uint32_t sliceCol = (kFadeAlphas[s] << 24) | bgRgb;
+                pushRect(solidX - (float)(s + 1) * rampSliceW, ribbonBandTop, rampSliceW, ribbonBandH, sliceCol);
+            }
+            const uint32_t btnBorder = rightScrollHovered ? uiActiveColors.actionLatchedPillBorder : 0xFFDBD5D1u;
+            const uint32_t btnFill = rightScrollHovered ? uiActiveColors.actionLatchedPillBackground : 0xFFF6F4F3u;
+            PushRoundedRectangle(ctx, rightScrollBtnX, scrollBtnY, scrollBtnW, scrollBtnH, 4.0f, btnBorder, uiRes);
+            if (scrollBtnW > 2.0f && scrollBtnH > 2.0f) {
+                PushRoundedRectangle(ctx, rightScrollBtnX + 1.0f, scrollBtnY + 1.0f,
+                    scrollBtnW - 2.0f, scrollBtnH - 2.0f, 3.0f, btnFill, uiRes);
+            }
+            PushHorizontalChevron(ctx, uiRes,
+                rightScrollBtnX + scrollBtnW * 0.5f, scrollBtnY + scrollBtnH * 0.5f,
+                3.2f, 5.2f, true, rightScrollHovered ? 0xFF222222u : 0xFF514137u);
         }
     }
 
@@ -1869,12 +2174,15 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
     }
 
+    const float statusBarHeightPx = std::round(UI_STATUS_BAR_HEIGHT_MM * pixelsPerMMy);
+    const float contentBottomPx = std::max(topUITotalHeightPx, H - statusBarHeightPx);
+
     // The Application Tab owns its whole content area: one opaque panel plus the active view.
     // Drawn here, after the bands and before the right-side overlay, so the icon bar and panes
     // still land on top of it (tabs.md "Rendering the application views").
     if (activeTabIndex >= 0 && ApplicationTab::IsApplicationTab(static_cast<uint64_t>(activeTabIndex))) {
         ApplicationTab::BuildApplicationTabOverlay(ctx, uiRes, input, activeInternalSubTabMemoryId,
-            topUITotalHeightPx, W, H, buttonHeightPx, uiTextScale);
+            windowSlot, topUITotalHeightPx, W, contentBottomPx, buttonHeightPx, uiTextScale);
     }
 
     if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS) {
@@ -1886,7 +2194,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             treeRequest.tabName = tab.fileName;
             treeRequest.activeBranchObjectId = 0;
             treeRequest.viewportTopPx = topUITotalHeightPx;
-            treeRequest.viewportHeightPx = std::max(0.0f, H - topUITotalHeightPx);
+            treeRequest.viewportHeightPx = std::max(0.0f, contentBottomPx - topUITotalHeightPx);
             treeRequest.pixelsPerMMX = pixelsPerMMx;
             treeRequest.pixelsPerMMY = pixelsPerMMy;
 
@@ -2202,7 +2510,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         const float rightIconBarWidthPx = std::round(UI_RIGHT_ICONBAR_WIDTH_MM * pixelsPerMMx);
         const float rightPaneWidthPx = std::round(UI_RIGHT_PANE_WIDTH_MM * pixelsPerMMx);
         const float overlayTop = topUITotalHeightPx;
-        const float overlayHeight = std::max(0.0f, H - overlayTop);
+        const float overlayHeight = std::max(0.0f, contentBottomPx - overlayTop);
         const float iconBarX = W - rightIconBarWidthPx;
 
         // Icon bar background + left separator.
@@ -2443,7 +2751,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 outAbgr = 0xFF000000u | (b << 16) | (g << 8) | r;
                 return true;
             };
-            auto formatRowDisplayValue = [&](const PropertyPaneRowSnapshot& row, char* outAscii, size_t cap) {
+            auto formatRowFullPrecision = [&](const PropertyPaneRowSnapshot& row, char* outAscii, size_t cap) {
                 outAscii[0] = '\0';
                 if (row.kind == PropertyFieldKind::Float) {
                     auto r = std::to_chars(outAscii, outAscii + cap - 1, static_cast<float>(row.numericValue));
@@ -2464,6 +2772,39 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     size_t k = 0; for (; s[k] && k + 1 < cap; ++k) outAscii[k] = s[k]; outAscii[k] = '\0';
                 }
             };
+            // Unfocused display: up to 3 decimal places for Float/Real (trailing zeros trimmed).
+            auto formatRowCompactDisplay = [&](const PropertyPaneRowSnapshot& row, char* outAscii, size_t cap) {
+                outAscii[0] = '\0';
+                if (row.kind == PropertyFieldKind::Float || row.kind == PropertyFieldKind::Real) {
+                    double v = (row.kind == PropertyFieldKind::Float)
+                        ? static_cast<double>(static_cast<float>(row.numericValue))
+                        : row.numericValue;
+                    if (!std::isfinite(v)) {
+                        formatRowFullPrecision(row, outAscii, cap);
+                        return;
+                    }
+                    if (std::abs(v) < 0.0005) v = 0.0; // Avoid "-0" after 3-decimal rounding.
+                    auto r = std::to_chars(outAscii, outAscii + cap - 1, v, std::chars_format::fixed, 3);
+                    if (r.ec != std::errc()) {
+                        formatRowFullPrecision(row, outAscii, cap);
+                        return;
+                    }
+                    char* end = r.ptr;
+                    *end = '\0';
+                    // Trim trailing fractional zeros and bare decimal point.
+                    char* dot = nullptr;
+                    for (char* p = outAscii; p < end; ++p) {
+                        if (*p == '.') { dot = p; break; }
+                    }
+                    if (dot) {
+                        while (end > dot + 1 && *(end - 1) == '0') --end;
+                        if (end > dot && *(end - 1) == '.') --end;
+                        *end = '\0';
+                    }
+                } else {
+                    formatRowFullPrecision(row, outAscii, cap);
+                }
+            };
             auto isSectionCollapsed = [&](const PropertyPaneSectionSnapshot& sec) -> bool {
                 if (sec.isCommonSection || snap.totalSelectedCount <= 1) return false;
                 const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
@@ -2475,18 +2816,83 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                        static_cast<uint64_t>(static_cast<uint32_t>(pid));
             };
 
-            // Pre-compute total virtual content height to clamp scroll smoothly.
+            // Fixed non-scrolling pane header bar ("Properties - <Type>" + close 'x' button).
+            const float paneHeaderH = std::max(rowH + 6.0f, std::round(5.4f * pixelsPerMMy));
+            const float bodyTop = overlayTop + paneHeaderH;
+            const float bodyHeight = std::max(0.0f, overlayHeight - paneHeaderH);
+            {
+                pushRect(paneX + 1.0f, overlayTop, rightPaneWidthPx - 1.0f, paneHeaderH,
+                    uiActiveColors.internalTabBackground);
+                pushRect(paneX + 1.0f, bodyTop - 1.0f, rightPaneWidthPx - 1.0f, 1.0f,
+                    uiActiveColors.actionGroupSeperator);
+
+                std::string hdrTitle = "Properties";
+                if (snap.totalSelectedCount == 1) {
+                    hdrTitle += " - ";
+                    hdrTitle += VishwakarmaStorage::ObjectTypeDisplayName(snap.singleObjectType);
+                } else if (snap.totalSelectedCount > 1) {
+                    char cnt[24];
+                    auto rc = std::to_chars(cnt, cnt + 23, static_cast<unsigned long long>(snap.totalSelectedCount));
+                    *rc.ptr = '\0';
+                    hdrTitle += " (";
+                    hdrTitle += cnt;
+                    hdrTitle += ")";
+                }
+                const float closeBtnSize = std::max(14.0f, paneHeaderH - 4.0f);
+                const float closeBtnX = paneX + rightPaneWidthPx - closeBtnSize - 2.0f;
+                const float closeBtnY = overlayTop + (paneHeaderH - closeBtnSize) * 0.5f;
+                const bool closeHovered = input.mouseX >= closeBtnX && input.mouseX < closeBtnX + closeBtnSize &&
+                    input.mouseY >= closeBtnY && input.mouseY < closeBtnY + closeBtnSize;
+                if (closeHovered) {
+                    PushRoundedRectangle(ctx, closeBtnX, closeBtnY, closeBtnSize, closeBtnSize, 3.0f,
+                        uiActiveColors.internalTabHover, uiRes);
+                    if (input.leftButtonPressedThisFrame) {
+                        window.rightPaneOpen = false;
+                        edit.focusedFieldKey = 0;
+                        window.rightPaneExpandedEnumKey = 0;
+                    }
+                }
+                const float closeGlyphSz = std::max(8.0f, std::round(closeBtnSize * 0.50f));
+                PushIcon(ctx,
+                    closeBtnX + (closeBtnSize - closeGlyphSz) * 0.5f,
+                    closeBtnY + (closeBtnSize - closeGlyphSz) * 0.5f,
+                    closeGlyphSz, closeGlyphSz, kWindowCloseCodepoint, 0xFF555555u, uiRes);
+
+                char32_t hdrU32[96];
+                utf8ToU32(hdrTitle, hdrU32, 96);
+                pushTextClipped(contentX, textBaselineY(overlayTop, paneHeaderH, uiTextScale), hdrU32,
+                    std::max(10.0f, closeBtnX - contentX - 4.0f), uiActiveColors.actionText, uiTextScale, true);
+            }
+
+            // Category header metrics for single-selection grouping (GENERAL / GEOMETRY / APPEARANCE / METADATA).
+            const float catHeaderH = std::max(rowH * 0.85f, std::round(2.8f * pixelsPerMMy));
+            const float catHeaderStride = catHeaderH + rowGap;
+            const float catHeaderScale = uiTextScale * 0.82f;
+            const float sectionDividerGap = std::max(3.0f, std::round(1.0f * pixelsPerMMy));
+
+            bool hasSingleCat[3] = { false, false, false };
+            if (snap.totalSelectedCount == 1) {
+                for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                    for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                        const uint8_t cat = PropertyCategoryGroup(row.propertyID);
+                        if (cat < 3) hasSingleCat[cat] = true;
+                    }
+                }
+            }
+
+            // Pre-compute total virtual content height inside bodyHeight to clamp scroll smoothly.
             float totalContentHeight = pad * 2.0f;
             if (snap.totalSelectedCount == 0) {
                 totalContentHeight += rowStride;
             } else if (snap.totalSelectedCount == 1) {
-                totalContentHeight += rowStride * 2.0f; // Type + ID
-            } else {
-                totalContentHeight += rowStride; // "N objects selected"
-            }
-            for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
-                if (snap.totalSelectedCount > 1) totalContentHeight += rowStride; // Section header bar
-                if (!isSectionCollapsed(sec)) {
+                int shownCats = 0;
+                for (int c = 0; c < 3; ++c) {
+                    if (!hasSingleCat[c]) continue;
+                    if (shownCats > 0) totalContentHeight += sectionDividerGap;
+                    totalContentHeight += catHeaderStride;
+                    ++shownCats;
+                }
+                for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
                     for (const PropertyPaneRowSnapshot& row : sec.rows) {
                         totalContentHeight += rowStride;
                         if (row.kind == PropertyFieldKind::Enum &&
@@ -2494,69 +2900,89 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             totalContentHeight += rowStride * static_cast<float>(row.enumOptionCount);
                         }
                         if (row.propertyID == PropertyID::ProfileId) {
-                            totalContentHeight += rowStride * 2.0f; // Draft steel catalog disclaimer banner
+                            totalContentHeight += rowStride * 2.0f;
+                        }
+                    }
+                }
+                if (shownCats > 0) totalContentHeight += sectionDividerGap;
+                totalContentHeight += catHeaderStride + rowStride * 2.0f; // METADATA header + Type + ID
+            } else {
+                for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                    totalContentHeight += rowStride; // Section header bar
+                    if (!isSectionCollapsed(sec)) {
+                        for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                            totalContentHeight += rowStride;
+                            if (row.kind == PropertyFieldKind::Enum &&
+                                window.rightPaneExpandedEnumKey == makeRowKey(sec, row.propertyID)) {
+                                totalContentHeight += rowStride * static_cast<float>(row.enumOptionCount);
+                            }
+                            if (row.propertyID == PropertyID::ProfileId) {
+                                totalContentHeight += rowStride * 2.0f;
+                            }
                         }
                     }
                 }
             }
 
-            const float maxScroll = std::max(0.0f, totalContentHeight - overlayHeight);
+            const float maxScroll = std::max(0.0f, totalContentHeight - bodyHeight);
             const bool paneHovered = input.mouseX >= paneX && input.mouseX < paneX + rightPaneWidthPx &&
-                input.mouseY >= overlayTop && input.mouseY < paneBottom;
+                input.mouseY >= bodyTop && input.mouseY < paneBottom;
             if (paneHovered && input.mouseWheelDelta != 0 && maxScroll > 0.0f) {
                 const float wheelSteps = static_cast<float>(input.mouseWheelDelta) / static_cast<float>(WHEEL_DELTA);
                 window.rightPaneScrollOffsetPx -= wheelSteps * rowStride * 2.0f;
             }
             window.rightPaneScrollOffsetPx = std::clamp(window.rightPaneScrollOffsetPx, 0.0f, maxScroll);
 
-            float rowY = overlayTop + pad - window.rightPaneScrollOffsetPx;
+            float rowY = bodyTop + pad - window.rightPaneScrollOffsetPx;
             auto isRowVisible = [&](float y, float h) -> bool {
-                return y >= overlayTop - 0.5f && (y + h) <= paneBottom + 0.5f;
+                return y >= bodyTop - 0.5f && (y + h) <= paneBottom + 0.5f;
             };
             auto drawStaticRowU32 = [&](const char32_t* label, const char32_t* valueU32, uint32_t valColor) {
                 if (isRowVisible(rowY, rowH)) {
                     pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), label, labelW,
                         uiActiveColors.actionText, uiTextScale);
-                    pushTextClipped(fieldX, textBaselineY(rowY, rowH, uiTextScale), valueU32, fieldW,
-                        valColor, uiTextScale);
+                    pushTextClipped(fieldX + textPad, textBaselineY(rowY, rowH, uiTextScale), valueU32,
+                        std::max(4.0f, fieldW - 2.0f * textPad), valColor, uiTextScale);
                 }
                 rowY += rowStride;
             };
-            auto drawStaticRow = [&](const char32_t* label, const char* value) {
+            auto drawStaticRow = [&](const char32_t* label, const char* value, uint32_t valColor = 0) {
                 char32_t valueU32[128];
                 utf8ToU32(value ? value : "", valueU32, 128);
-                drawStaticRowU32(label, valueU32, uiActiveColors.actionText);
+                drawStaticRowU32(label, valueU32, valColor ? valColor : uiActiveColors.actionText);
+            };
+            auto drawCategoryHeader = [&](const char32_t* titleU32, bool withTopDivider) {
+                if (withTopDivider) {
+                    const float divY = rowY + sectionDividerGap * 0.4f;
+                    if (isRowVisible(divY, 1.0f)) {
+                        pushRect(contentX, divY, labelW + fieldW, 1.0f, 0xFFE6E6E6u);
+                    }
+                    rowY += sectionDividerGap;
+                }
+                if (isRowVisible(rowY, catHeaderH)) {
+                    pushTextClipped(contentX, textBaselineY(rowY, catHeaderH, catHeaderScale), titleU32,
+                        labelW + fieldW, 0xFF7A7A7Au, catHeaderScale, true);
+                }
+                rowY += catHeaderStride;
             };
 
-            const uint32_t kMutedTextColor = 0xFF777777u;
-            const uint32_t kFieldBgNormal  = 0xFFF7F7F7u;
-            const uint32_t kFieldBgYellow  = 0xFFB0F3FFu; // ABGR for soft warm yellow (#FFF3B0)
-            const uint32_t kBorderYellow   = 0xFF00A8E8u; // ABGR for amber (#E8A800)
-            const uint32_t kFieldBgRed     = 0xFFD6D6FFu; // ABGR for soft red (#FFD6D6)
-            const uint32_t kBorderRed      = 0xFF0000FFu; // ABGR for red (#FF0000)
+            const uint32_t kMutedTextColor   = 0xFF777777u;
+            const uint32_t kFieldBgNormal    = 0xFFF7F7F7u;
+            const uint32_t kFieldBorderRest  = 0xFFDCDCDCu;
+            const uint32_t kFieldBorderHover = 0xFFB0B0B0u;
+            const uint32_t kFieldBgYellow    = 0xFFB0F3FFu; // ABGR for soft warm yellow (#FFF3B0)
+            const uint32_t kBorderYellow     = 0xFF00A8E8u; // ABGR for amber (#E8A800)
+            const uint32_t kFieldBgRed       = 0xFFD6D6FFu; // ABGR for soft red (#FFD6D6)
+            const uint32_t kBorderRed        = 0xFF0000FFu; // ABGR for red (#FF0000)
+            const float mmUnitW = measureU32(U"mm", 2) + textPad * 2.0f;
 
             bool interactiveClicked = false;
             bool enumPopupClicked = false;
 
-            // Header rows
-            if (snap.totalSelectedCount == 1) {
-                drawStaticRow(LocalizedUIString(UITextID::PropObjectType),
-                    VishwakarmaStorage::ObjectTypeDisplayName(snap.singleObjectType));
-                char idText[vishwakarma::crockford_base32::kEncodedUInt64LengthWithNull];
-                vishwakarma::crockford_base32::EncodeUInt64ToCString(snap.singleObjectId, idText);
-                drawStaticRow(LocalizedUIString(UITextID::PropObjectId), idText);
-            } else {
-                char line[64];
-                auto r = std::to_chars(line, line + 20, static_cast<unsigned long long>(snap.totalSelectedCount));
-                const char* suffix = " objects selected";
-                char* p = r.ptr;
-                for (const char* s = suffix; *s && (p - line) < 63; ++s) *p++ = *s;
-                *p = '\0';
-                char32_t lineU32[64];
-                asciiToU32(line, lineU32, 64);
+            if (snap.totalSelectedCount == 0) {
                 if (isRowVisible(rowY, rowH)) {
-                    pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale), lineU32,
-                        rightPaneWidthPx - 2.0f * pad - scrollbarW, uiActiveColors.actionText, uiTextScale);
+                    pushTextClipped(contentX, textBaselineY(rowY, rowH, uiTextScale),
+                        U"No selection", rightPaneWidthPx - 2.0f * pad - scrollbarW, kMutedTextColor, uiTextScale);
                 }
                 rowY += rowStride;
             }
@@ -2609,57 +3035,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 PushPropertyEditCommand(*channel, std::move(cmd));
             };
 
-            // Render U2 sections (Common section + Per-Type collapsible sections).
-            for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
-                const bool collapsed = isSectionCollapsed(sec);
-                if (snap.totalSelectedCount > 1) {
-                    const float hy = rowY;
-                    const float headerW = rightPaneWidthPx - 2.0f * pad - scrollbarW - 2.0f;
-                    const bool visible = isRowVisible(hy, rowH);
-                    const bool hovered = visible && !sec.isCommonSection &&
-                        input.mouseX >= contentX && input.mouseX < contentX + headerW &&
-                        input.mouseY >= hy && input.mouseY < hy + rowH;
-                    if (hovered && input.leftButtonPressedThisFrame) {
-                        interactiveClicked = true;
-                        const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
-                        if (bit < 64u) window.rightPaneCollapsedTypesMask ^= (1ULL << bit);
-                    }
-                    if (visible) {
-                        const uint32_t hdrBg = hovered ? uiActiveColors.tabBackgroundHover : uiActiveColors.tabBackground;
-                        pushRect(contentX, hy, headerW, rowH, hdrBg);
-                        if (sec.isCommonSection) {
-                            std::string labelUtf8;
-                            const char32_t* loc = LocalizedUIString(UITextID::PropCommonSection);
-                            uint8_t locLen = 0; while (loc && loc[locLen] && locLen < 60) ++locLen;
-                            u32ToUtf8(loc, locLen, labelUtf8);
-                            char countBuf[20];
-                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
-                            *rc.ptr = '\0';
-                            std::string full = labelUtf8 + " (" + countBuf + ")";
-                            char32_t hdrU32[96];
-                            utf8ToU32(full, hdrU32, 96);
-                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
-                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
-                        } else {
-                            char countBuf[20];
-                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
-                            *rc.ptr = '\0';
-                            const char* prefix = collapsed ? "> " : "v ";
-                            std::string full = std::string(prefix) +
-                                VishwakarmaStorage::ObjectTypeDisplayName(sec.scopeObjectType) +
-                                " (" + countBuf + ")";
-                            char32_t hdrU32[96];
-                            utf8ToU32(full, hdrU32, 96);
-                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
-                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
-                        }
-                    }
-                    rowY += rowStride;
-                }
-
-                if (collapsed) continue;
-
-                for (const PropertyPaneRowSnapshot& row : sec.rows) {
+            auto renderPropertyRow = [&](const PropertyPaneSectionSnapshot& sec, const PropertyPaneRowSnapshot& row) {
                     const uint64_t rowKey = makeRowKey(sec, row.propertyID);
                     const float fy = rowY;
                     const bool visible = isRowVisible(fy, rowH);
@@ -2675,10 +3051,10 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             drawStaticRow(labelU32, row.stringValue.c_str());
                         } else {
                             char valAscii[40];
-                            formatRowDisplayValue(row, valAscii, sizeof(valAscii));
+                            formatRowCompactDisplay(row, valAscii, sizeof(valAscii));
                             drawStaticRow(labelU32, valAscii);
                         }
-                        continue;
+                        return;
                     }
 
                     const bool fieldHovered = visible &&
@@ -2698,7 +3074,10 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
                                 uiActiveColors.actionText, uiTextScale);
                             const uint32_t bg = (isOpen || fieldHovered) ? uiActiveColors.tabBackgroundHover : kFieldBgNormal;
-                            pushRect(fieldX, fy, fieldW, rowH, bg);
+                            const uint32_t borderCol = isOpen ? dataTreeActiveColor
+                                : (fieldHovered ? kFieldBorderHover : kFieldBorderRest);
+                            pushRect(fieldX, fy, fieldW, rowH, borderCol);
+                            pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f, bg);
                             const char32_t* displayOpt = LocalizedUIString(UITextID::PropVaries);
                             uint32_t txtCol = kMutedTextColor;
                             if (!row.isSet) {
@@ -2713,12 +3092,12 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                     }
                                 }
                             }
-                            const float chevW = std::round(3.0f * pixelsPerMMx);
+                            const float chevW = std::round(3.6f * pixelsPerMMx);
                             pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
                                 displayOpt, std::max(4.0f, fieldW - chevW - 2.0f * textPad), txtCol, uiTextScale);
-                            const char32_t chev[2] = { isOpen ? U'^' : U'v', 0 };
-                            pushTextClipped(fieldX + fieldW - chevW, textBaselineY(fy, rowH, uiTextScale),
-                                chev, chevW, uiActiveColors.actionText, uiTextScale);
+                            PushChevron(ctx, uiRes, fieldX + fieldW - chevW * 0.5f, fy + rowH * 0.5f,
+                                std::max(3.0f, rowH * 0.18f), std::max(1.8f, rowH * 0.10f),
+                                isOpen, 0xFF555555u);
                         }
                         rowY += rowStride;
 
@@ -2750,7 +3129,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                 rowY += rowStride;
                             }
                         }
-                        continue;
+                        return;
                     }
 
                     // --- Bool row (click toggle) ---
@@ -2765,7 +3144,9 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                         if (visible) {
                             pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
                                 uiActiveColors.actionText, uiTextScale);
-                            pushRect(fieldX, fy, fieldW, rowH, fieldHovered ? uiActiveColors.tabBackgroundHover : kFieldBgNormal);
+                            pushRect(fieldX, fy, fieldW, rowH, fieldHovered ? kFieldBorderHover : kFieldBorderRest);
+                            pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f,
+                                fieldHovered ? uiActiveColors.tabBackgroundHover : kFieldBgNormal);
                             if (row.isMixed) {
                                 pushTextClipped(fieldX + textPad, textBaselineY(fy, rowH, uiTextScale),
                                     LocalizedUIString(UITextID::PropVaries), fieldW - 2.0f * textPad, kMutedTextColor, uiTextScale);
@@ -2780,14 +3161,16 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             }
                         }
                         rowY += rowStride;
-                        continue;
+                        return;
                     }
 
                     // --- Editable text-backed rows (Real, Float, Int, Uint, ColorABGR, Utf8String) ---
                     bool focused = (edit.focusedFieldKey == rowKey && edit.editingSelectionSig == snap.selectionSignature);
 
-                    char liveAscii[40];
-                    formatRowDisplayValue(row, liveAscii, sizeof(liveAscii));
+                    char fullAscii[40];
+                    char compactAscii[40];
+                    formatRowFullPrecision(row, fullAscii, sizeof(fullAscii));
+                    formatRowCompactDisplay(row, compactAscii, sizeof(compactAscii));
 
                     if (fieldHovered && input.leftButtonPressedThisFrame) {
                         interactiveClicked = true;
@@ -2798,7 +3181,8 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                 if (row.kind == PropertyFieldKind::Utf8String) {
                                     edit.length = utf8ToU32(row.stringValue, edit.buffer, 128);
                                 } else {
-                                    for (const char* p = liveAscii; *p && edit.length < 127; ++p) {
+                                    // Populate edit buffer with full exact precision on click.
+                                    for (const char* p = fullAscii; *p && edit.length < 127; ++p) {
                                         edit.buffer[edit.length++] = static_cast<char32_t>(static_cast<unsigned char>(*p));
                                     }
                                     edit.buffer[edit.length] = 0;
@@ -2887,8 +3271,10 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
 
                     if (visible) {
                         uint32_t bg = kFieldBgNormal;
-                        uint32_t border = dataTreeActiveColor;
+                        uint32_t border = fieldHovered ? kFieldBorderHover : kFieldBorderRest;
                         if (focused) {
+                            bg = 0xFFFFFFFFu;
+                            border = dataTreeActiveColor;
                             if (!edit.draftSyntaxValid) {
                                 bg = kFieldBgRed;
                                 border = kBorderRed;
@@ -2901,17 +3287,15 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                     border = kBorderYellow;
                                 }
                             }
-                            pushRect(fieldX, fy, fieldW, rowH, border);
-                            pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f, bg);
-                        } else {
-                            pushRect(fieldX, fy, fieldW, rowH, bg);
                         }
+                        pushRect(fieldX, fy, fieldW, rowH, border);
+                        pushRect(fieldX + 1.0f, fy + 1.0f, fieldW - 2.0f, rowH - 2.0f, bg);
 
                         pushTextClipped(contentX, textBaselineY(fy, rowH, uiTextScale), labelU32, labelW,
                             uiActiveColors.actionText, uiTextScale);
 
-                        float textStartX = fieldX + textPad;
-                        float textAvailW = fieldW - 2.0f * textPad;
+                        float textStartX = fieldX + textPad + 1.0f;
+                        float textAvailW = std::max(4.0f, fieldW - 2.0f * textPad - 2.0f);
                         if (row.kind == PropertyFieldKind::ColorABGR) {
                             const float swatchSz = std::max(6.0f, rowH - 4.0f);
                             uint32_t swatchColor = (!row.isMixed && row.isSet)
@@ -2949,10 +3333,19 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), strU32,
                                 textAvailW, 0xFF000000u, uiTextScale);
                         } else {
-                            char32_t liveU32[40];
-                            asciiToU32(liveAscii, liveU32, 40);
-                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), liveU32,
-                                textAvailW, 0xFF000000u, uiTextScale);
+                            const bool showMM = PropertyHasLinearUnitMM(row.propertyID) &&
+                                (row.kind == PropertyFieldKind::Float || row.kind == PropertyFieldKind::Real) &&
+                                fieldW > mmUnitW + 24.0f;
+                            const float numAvailW = showMM ? std::max(4.0f, textAvailW - mmUnitW) : textAvailW;
+                            char32_t compactU32[40];
+                            asciiToU32(compactAscii, compactU32, 40);
+                            pushTextClipped(textStartX, textBaselineY(fy, rowH, uiTextScale), compactU32,
+                                numAvailW, 0xFF000000u, uiTextScale);
+                            if (showMM) {
+                                const float unitX = fieldX + fieldW - mmUnitW + textPad;
+                                pushTextClipped(unitX, textBaselineY(fy, rowH, uiTextScale),
+                                    U"mm", mmUnitW - textPad, kMutedTextColor, uiTextScale);
+                            }
                         }
                     }
 
@@ -2972,17 +3365,92 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                         }
                         rowY += rowStride * 2.0f;
                     }
+            };
+
+            // Render body sections: grouped micro-headers for single selection, U2 sections for multi-selection.
+            if (snap.totalSelectedCount == 1) {
+                static constexpr const char32_t* kCatNames[3] = { U"GENERAL", U"GEOMETRY", U"APPEARANCE" };
+                bool drewAnySection = false;
+                for (uint8_t cat = 0; cat < 3; ++cat) {
+                    if (!hasSingleCat[cat]) continue;
+                    drawCategoryHeader(kCatNames[cat], drewAnySection);
+                    drewAnySection = true;
+                    for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                        for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                            if (PropertyCategoryGroup(row.propertyID) == cat) {
+                                renderPropertyRow(sec, row);
+                            }
+                        }
+                    }
+                }
+                // Metadata tucked cleanly at the bottom (Object Type + Crockford Base32 Object ID).
+                drawCategoryHeader(U"METADATA", drewAnySection);
+                drawStaticRow(LocalizedUIString(UITextID::PropObjectType),
+                    VishwakarmaStorage::ObjectTypeDisplayName(snap.singleObjectType), kMutedTextColor);
+                char idText[vishwakarma::crockford_base32::kEncodedUInt64LengthWithNull];
+                vishwakarma::crockford_base32::EncodeUInt64ToCString(snap.singleObjectId, idText);
+                drawStaticRow(LocalizedUIString(UITextID::PropObjectId), idText, kMutedTextColor);
+            } else if (snap.totalSelectedCount > 1) {
+                for (const PropertyPaneSectionSnapshot& sec : snap.sections) {
+                    const bool collapsed = isSectionCollapsed(sec);
+                    const float hy = rowY;
+                    const float headerW = rightPaneWidthPx - 2.0f * pad - scrollbarW - 2.0f;
+                    const bool visible = isRowVisible(hy, rowH);
+                    const bool hovered = visible && !sec.isCommonSection &&
+                        input.mouseX >= contentX && input.mouseX < contentX + headerW &&
+                        input.mouseY >= hy && input.mouseY < hy + rowH;
+                    if (hovered && input.leftButtonPressedThisFrame) {
+                        interactiveClicked = true;
+                        const uint32_t bit = static_cast<uint32_t>(sec.scopeObjectType);
+                        if (bit < 64u) window.rightPaneCollapsedTypesMask ^= (1ULL << bit);
+                    }
+                    if (visible) {
+                        const uint32_t hdrBg = hovered ? uiActiveColors.tabBackgroundHover : uiActiveColors.tabBackground;
+                        pushRect(contentX, hy, headerW, rowH, hdrBg);
+                        if (sec.isCommonSection) {
+                            std::string labelUtf8;
+                            const char32_t* loc = LocalizedUIString(UITextID::PropCommonSection);
+                            uint8_t locLen = 0; while (loc && loc[locLen] && locLen < 60) ++locLen;
+                            u32ToUtf8(loc, locLen, labelUtf8);
+                            char countBuf[20];
+                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
+                            *rc.ptr = '\0';
+                            std::string full = labelUtf8 + " (" + countBuf + ")";
+                            char32_t hdrU32[96];
+                            utf8ToU32(full, hdrU32, 96);
+                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
+                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
+                        } else {
+                            char countBuf[20];
+                            auto rc = std::to_chars(countBuf, countBuf + 19, static_cast<unsigned long long>(sec.objectCount));
+                            *rc.ptr = '\0';
+                            const char* prefix = collapsed ? "> " : "v ";
+                            std::string full = std::string(prefix) +
+                                VishwakarmaStorage::ObjectTypeDisplayName(sec.scopeObjectType) +
+                                " (" + countBuf + ")";
+                            char32_t hdrU32[96];
+                            utf8ToU32(full, hdrU32, 96);
+                            pushTextClipped(contentX + textPad, textBaselineY(hy, rowH, uiTextScale), hdrU32,
+                                headerW - 2.0f * textPad, uiActiveColors.tabBackgroundText, uiTextScale);
+                        }
+                    }
+                    rowY += rowStride;
+
+                    if (collapsed) continue;
+                    for (const PropertyPaneRowSnapshot& row : sec.rows) {
+                        renderPropertyRow(sec, row);
+                    }
                 }
             }
 
-            // Draw thin vertical scrollbar thumb when content exceeds pane height.
-            if (maxScroll > 0.0f && overlayHeight > 12.0f) {
+            // Draw thin vertical scrollbar thumb when content exceeds body height.
+            if (maxScroll > 0.0f && bodyHeight > 12.0f) {
                 const float trackX = paneX + rightPaneWidthPx - scrollbarW - 1.0f;
-                const float thumbRatio = std::clamp(overlayHeight / totalContentHeight, 0.08f, 1.0f);
-                const float thumbH = std::max(14.0f, overlayHeight * thumbRatio);
+                const float thumbRatio = std::clamp(bodyHeight / totalContentHeight, 0.08f, 1.0f);
+                const float thumbH = std::max(14.0f, bodyHeight * thumbRatio);
                 const float scrollFrac = window.rightPaneScrollOffsetPx / maxScroll;
-                const float thumbY = overlayTop + scrollFrac * (overlayHeight - thumbH);
-                pushRect(trackX, overlayTop, scrollbarW, overlayHeight, 0xFFEAEAEAu);
+                const float thumbY = bodyTop + scrollFrac * (bodyHeight - thumbH);
+                pushRect(trackX, bodyTop, scrollbarW, bodyHeight, 0xFFEAEAEAu);
                 pushRect(trackX, thumbY, scrollbarW, thumbH, 0xFFA0A0A0u);
             }
 
@@ -3234,6 +3702,93 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
     }
 
+    // Bottom status bar: active tool & short prompt (read lock-free from per-tab atomics).
+    if (statusBarHeightPx > 0.0f && H > topUITotalHeightPx + statusBarHeightPx) {
+        const float barY = H - statusBarHeightPx;
+        pushRect(0.0f, barY, W, statusBarHeightPx, uiActiveColors.internalTabBackground);
+        pushRect(0.0f, barY, W, 1.0f, uiActiveColors.internalTabBorder);
+
+        const char* activeToolLabel = "Select";
+        const char* activeToolHint = nullptr;
+
+        if (activeTabIndex >= 0 && ApplicationTab::IsApplicationTab(static_cast<uint64_t>(activeTabIndex))) {
+            activeToolLabel = "Application Hub";
+        } else if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS) {
+            const DATASETTAB& tab = allTabs[activeTabIndex];
+            if (tab.zoomWindowMode.load(std::memory_order_acquire)) {
+                activeToolLabel = "Zoom Window";
+                activeToolHint = "Pick two opposite corners (click Zoom Window again to exit)";
+            } else if (activeInternalSubTabType == VishwakarmaStorage::ObjectType::Page2D && tab.cad2d) {
+                const auto tk = static_cast<Cad2DTransformKind>(
+                    tab.cad2d->transform2DKind.load(std::memory_order_acquire));
+                if (tab.cad2d->lineCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Line 2D";
+                    activeToolHint = "Pick start and end points (click Line again to exit)";
+                } else if (tab.cad2d->polylineCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Polyline 2D";
+                    activeToolHint = "Pick vertices, right-click to finish";
+                } else if (tab.cad2d->polygonCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Polygon 2D";
+                    activeToolHint = "Pick center and radius point";
+                } else if (tab.cad2d->circleCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Circle 2D";
+                    activeToolHint = "Pick center and radius point";
+                } else if (tab.cad2d->ellipseCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Ellipse 2D";
+                    activeToolHint = "Pick center and axes";
+                } else if (tab.cad2d->arcCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Arc 2D";
+                    activeToolHint = "Pick arc points";
+                } else if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Text 2D";
+                    activeToolHint = "Click to place anchor, type text, Enter to commit";
+                } else if (tab.cad2d->assetInsertMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Insert Asset 2D";
+                    activeToolHint = "Click on Page2D to place selected asset";
+                } else if (tk == Cad2DTransformKind::Copy) {
+                    activeToolLabel = "Copy 2D";
+                    activeToolHint = "Pick base point and destination";
+                } else if (tk == Cad2DTransformKind::Offset) {
+                    activeToolLabel = "Offset 2D";
+                    activeToolHint = "Pick offset side / distance";
+                } else if (tk == Cad2DTransformKind::Mirror) {
+                    activeToolLabel = "Mirror 2D";
+                    activeToolHint = "Pick two points defining the mirror axis";
+                } else if (tk == Cad2DTransformKind::Rotate) {
+                    activeToolLabel = "Rotate 2D";
+                    activeToolHint = "Pick center of rotation and target angle";
+                } else if (tk == Cad2DTransformKind::Move) {
+                    activeToolLabel = "Move 2D";
+                    activeToolHint = "Pick base point and destination";
+                }
+            } else if (activeInternalSubTabType == VishwakarmaStorage::ObjectType::Scene3D) {
+                const auto prim = static_cast<VishwakarmaStorage::ObjectType>(
+                    tab.activePrimitive3DPlacementType.load(std::memory_order_acquire));
+                if (prim != VishwakarmaStorage::ObjectType::Unknown) {
+                    activeToolLabel = VishwakarmaStorage::ObjectTypeDisplayName(prim);
+                    activeToolHint = "Click in 3D view to place (click tool again to exit)";
+                }
+            }
+        }
+
+        const float padX = std::round(2.5f * pixelsPerMMx);
+        const float textScaleStatus = uiTextScale * 0.92f;
+        const float baseY = textBaselineY(barY + 1.0f, statusBarHeightPx - 1.0f, textScaleStatus);
+        std::string statusLine = "Active Tool: ";
+        statusLine += activeToolLabel;
+        if (activeToolHint) {
+            statusLine += "   |   ";
+            statusLine += activeToolHint;
+        }
+        PushWidgetText(ctx, uiRes, padX, baseY, statusLine.c_str(),
+            std::max(20.0f, W - 2.0f * padX), uiActiveColors.actionText, textScaleStatus);
+
+        window.bottomOverlayHeightPx.store(
+            static_cast<uint32_t>(std::lround(statusBarHeightPx)), std::memory_order_release);
+    } else {
+        window.bottomOverlayHeightPx.store(0, std::memory_order_release);
+    }
+
     // "Restart to Update" toast: the launcher's update thread has installed a newer verified
     // version folder ready for the next launch. Bottom-right corner, purely informational.
     if (SoftwareUpdateIsStagedForRestart()) {
@@ -3244,7 +3799,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         const float toastTextWidthPx = MeasureUIStringWidth(toastText, uiTextScale);
         const float toastWidthPx = toastTextWidthPx + 2.0f * toastPaddingXPx;
         const float toastX = W - toastWidthPx - toastMarginPx;
-        const float toastY = H - toastHeightPx - toastMarginPx;
+        const float toastY = contentBottomPx - toastHeightPx - toastMarginPx;
         PushRoundedRectangle(ctx, toastX, toastY, toastWidthPx, toastHeightPx,
             roundedCornerRadiusPx, 0xFF333333u, uiRes);
         pushTextClipped(toastX + toastPaddingXPx, textBaselineY(toastY, toastHeightPx, uiTextScale),
