@@ -301,11 +301,13 @@ struct DATASETTAB {
     SelectionState selection; // 3D click-selection state (Selection3D module).
 #ifdef _DEBUG
     bool autoCameraRotation = true;
-    bool autoGenerateRandomGeometry = true;
+    std::atomic<bool> autoGenerateRandomGeometry{ true };
 #else
     bool autoCameraRotation = false;
-    bool autoGenerateRandomGeometry = false;
+    std::atomic<bool> autoGenerateRandomGeometry{ false };
 #endif
+    // When true, OpenInitialLogicalContainerSubTabs activates Page2D last (used by Launcher Import DXF).
+    bool activatePage2DOnStartup = false;
     DataTreeView::State dataTreeView;
     // T2 double-buffered Properties Pane snapshot + UI->Engineering command queue.
     // Render thread reads snapshots here without ever touching storageObjectsMutex.
@@ -422,6 +424,8 @@ struct SingleUIWindow {
     // T2 render-thread cached snapshot & UI-only view state (scroll, collapsed per-type mask, enum popup).
     PropertyPaneSnapshot rightPaneCachedSnapshot;
     int rightPaneCachedTabIndex = -1;
+    int lastActiveViewTabIndex = -1;      // Last (tab, sub-tab) observed by BuildUIOverlay for view-switch events.
+    uint64_t lastActiveViewSubTabId = 0;
     float rightPaneScrollOffsetPx = 0.0f;
     uint64_t rightPaneLastSelectionSig = 0;
     uint64_t rightPaneCollapsedTypesMask = 0; // Bit (1ULL << ObjectType) = per-type section collapsed.
@@ -434,6 +438,7 @@ struct SingleUIWindow {
     UITextEditState textEditState;                    // In-progress property-field edit (render thread owned).
     std::atomic<uint64_t> uiKeyboardCaptureCount{ 0 }; // != 0 while a UI text field has focus (WndProc suppresses shortcuts).
     std::atomic<uint32_t> rightOverlayWidthPx{ 0 };    // Icon bar (+ pane) width in px; input guards read it.
+    std::atomic<uint32_t> bottomOverlayHeightPx{ 0 };  // Bottom status bar height in px; input guards read it.
 
     // Chrome-style frameless window (website/content/software/tabs.md). The render thread publishes the
     // tab-band caption geometry here each frame; WndProc reads it in WM_NCHITTEST to place the OS

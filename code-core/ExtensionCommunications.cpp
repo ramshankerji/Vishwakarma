@@ -546,6 +546,14 @@ bool AppendValidatedAsset2DBatch(const vishwakarma::extension::v1::CreateAsset2D
 
 } // anonymous namespace
 
+std::wstring PromptForStdFilePath() {
+    return ShowOpenStdDialog();
+}
+
+std::wstring PromptForDxfFilePath() {
+    return ShowOpenDxfDialog();
+}
+
 bool QueueImportStdCommand(DATASETTAB* tab) {
     if (!tab || !tab->todoCPUQueue) return false;
 

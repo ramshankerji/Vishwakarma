@@ -220,7 +220,8 @@ constexpr bool kDefaultAutoGenerateRandomGeometry = false;
 DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
     const std::wstring& storageFilePath = L"",
     bool autoGenerateRandomGeometry = kDefaultAutoGenerateRandomGeometry,
-    uint16_t hostWindowSlot = 0) {
+    uint16_t hostWindowSlot = 0,
+    bool activatePage2DOnStartup = false) {
     uint16_t tabCount = publishedTabCount.load(std::memory_order_acquire);
     if (tabCount >= MV_MAX_TABS || nextTabSlot >= MV_MAX_TABS) return nullptr;
     if (hostWindowSlot >= MV_MAX_WINDOWS || !allWindows[hostWindowSlot].hWnd ||
@@ -245,7 +246,9 @@ DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
     tab.mode = storageFilePath.empty() ? 0 : 1;
     // The round-trip driver needs a tab that generates nothing of its own; see
     // RoundTripModeRequested. Debug-only, and false in every ordinary run.
-    tab.autoGenerateRandomGeometry = autoGenerateRandomGeometry && !RoundTripModeRequested();
+    tab.autoGenerateRandomGeometry.store(
+        autoGenerateRandomGeometry && !RoundTripModeRequested(), std::memory_order_release);
+    tab.activatePage2DOnStartup = activatePage2DOnStartup;
     tab.allIDsInThisTab.clear();
     tab.dataTreeView.isVisible.store(true, std::memory_order_release);
     tab.dataTreeView.everythingExpanded.store(true, std::memory_order_release);
@@ -548,6 +551,22 @@ void ProcessPendingUIActions() {
         } else if (action.id == kCloseViewWindowUIAction) {
             if (action.p1 < MV_MAX_TABS && action.p2 < MV_MAX_SUBTABS) {
                 CloseViewWindowFor(static_cast<uint16_t>(action.p1), static_cast<uint16_t>(action.p2));
+            }
+        } else if (action.id == ApplicationTab::kLauncherImportStdUIAction) {
+            const std::wstring path = ExtensionCommunications::PromptForStdFilePath();
+            if (!path.empty()) {
+                const uint16_t slot = action.p1 < MV_MAX_WINDOWS ? static_cast<uint16_t>(action.p1) : 0;
+                if (DATASETTAB* newTab = CreateEngineeringTab(FileNameFromPath(path), L"", false, slot, false)) {
+                    ExtensionCommunications::QueueImportStdFile(newTab, path);
+                }
+            }
+        } else if (action.id == ApplicationTab::kLauncherImportDxfUIAction) {
+            const std::wstring path = ExtensionCommunications::PromptForDxfFilePath();
+            if (!path.empty()) {
+                const uint16_t slot = action.p1 < MV_MAX_WINDOWS ? static_cast<uint16_t>(action.p1) : 0;
+                if (DATASETTAB* newTab = CreateEngineeringTab(FileNameFromPath(path), L"", false, slot, true)) {
+                    ExtensionCommunications::QueueImportDxfFile(newTab, path);
+                }
             }
         } else if (action.id == static_cast<uint32_t>(Commands::PROJECT_SAVE)) {
             SaveActiveTabToStorage();
@@ -1039,7 +1058,7 @@ extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
         hits this because CreateEngineeringTab records the path; this makes the driver match.
         Debug-only, and false in every ordinary run; see validations/bha_roundtrip/README.md. */
         if (RoundTripModeRequested()) {
-            allTabs[1].autoGenerateRandomGeometry = false;
+            allTabs[1].autoGenerateRandomGeometry.store(false, std::memory_order_release);
             wchar_t roundTripSource[MAX_PATH] = {};
             if (GetEnvironmentVariableW(L"VISHWAKARMA_ROUNDTRIP_IN", roundTripSource, MAX_PATH) > 0) {
                 allTabs[1].storageFilePath = roundTripSource;
@@ -1288,6 +1307,17 @@ static bool IsClientPointOverRightOverlay(const SingleUIWindow* window, const PO
     const float ribbonHeight = GetTopRibbonHeightPxForWindow(window);
     return static_cast<float>(pt.y) >= ribbonHeight &&
         pt.x >= clientRect.right - static_cast<int>(overlayWidth);
+}
+
+// Bottom status bar hit test. Height is published by the render thread each frame.
+static bool IsClientPointOverBottomStatusBar(const SingleUIWindow* window, const POINT& pt) {
+    if (!window) return false;
+    const uint32_t statusHeight = window->bottomOverlayHeightPx.load(std::memory_order_acquire);
+    if (statusHeight == 0) return false;
+
+    RECT clientRect{};
+    if (!GetClientRect(window->hWnd, &clientRect)) return false;
+    return pt.y >= clientRect.bottom - static_cast<int>(statusHeight);
 }
 
 // PURPOSE:  Processes messages for the main window.
@@ -1576,7 +1606,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             // Clicks on the right icon bar / properties pane are handled by the immediate-mode UI
             // (via uiInput set above); never forward them to the scene (propertiesPane.md §6).
             POINT overlayPoint = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-            if (IsClientPointOverRightOverlay(currentWindow, overlayPoint)) {
+            if (IsClientPointOverRightOverlay(currentWindow, overlayPoint) ||
+                IsClientPointOverBottomStatusBar(currentWindow, overlayPoint)) {
                 SyncModifiersForWindow(currentWindow);
                 return 0;
             }
@@ -1704,6 +1735,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // Wheel over the right icon bar / properties pane scrolls the pane (and never zooms scene).
         const bool handledByRightOverlay =
             currentWindow && IsClientPointOverRightOverlay(currentWindow, uiPoint);
+        const bool handledByBottomStatus =
+            currentWindow && IsClientPointOverBottomStatusBar(currentWindow, uiPoint);
         // Cannot collide with handledByRightOverlay: BuildUIOverlay draws no icon bar on the
         // Application Tab, so it publishes a zero-width overlay there. The whole content area below
         // the ribbon is the panel's, scrollbar included.
@@ -1712,13 +1745,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (currentWindow) {
             currentWindow->uiInput.mouseX = static_cast<float>(uiPoint.x);
             currentWindow->uiInput.mouseY = static_cast<float>(uiPoint.y);
-            if (handledByTopRibbon || handledByDataTree || handledByRightOverlay || handledByAppTabPanel) {
+            if (handledByTopRibbon || handledByDataTree || handledByRightOverlay ||
+                handledByBottomStatus || handledByAppTabPanel) {
                 currentWindow->uiInput.mouseWheelDelta += GET_WHEEL_DELTA_WPARAM(wParam);
                 SyncModifiersForWindow(currentWindow);
             }
         }
         if (handledByTopRibbon || handledByDataTree || handledByRightOverlay ||
-            handledByAppTabPanel) return 0;
+            handledByBottomStatus || handledByAppTabPanel) return 0;
 
         if (tab) {
             RouteSceneInputToWindowView(currentWindow, tab, uiPoint.y);

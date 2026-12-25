@@ -17,6 +17,10 @@ namespace ApplicationTab {
 
 constexpr uint64_t kApplicationTabId = 0;
 
+// Launcher quick-action UI action IDs (handled on the main UI thread in Main.cpp).
+constexpr uint32_t kLauncherImportDxfUIAction = 0xE0000040u; // p1 = hostWindowSlot
+constexpr uint32_t kLauncherImportStdUIAction = 0xE0000041u; // p1 = hostWindowSlot
+
 inline bool IsApplicationTab(uint64_t tabID) { return tabID == kApplicationTabId; }
 
 // The 9 fixed views of the Application Tab, in sub-tab band order. The enumerator value is also
@@ -64,8 +68,8 @@ void ActivateApplicationTabView(uint64_t containerMemoryId);
 // Called from BuildUIOverlay on a render thread, so it only reads published/atomic state.
 // `input` drives the Stats view's scrollbar (wheel + thumb drag), immediate-mode like the rest.
 void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& input,
-    uint64_t activeViewContainerId, float contentTopPx, float widthPx, float heightPx,
-    float rowHeightPx, float textScale);
+    uint64_t activeViewContainerId, uint16_t hostWindowSlot, float contentTopPx, float widthPx,
+    float heightPx, float rowHeightPx, float textScale);
 
 #ifdef _DEBUG
 // Decision 3 sentinel: tab 0's queues have no consumer, so nothing may ever push to them or they

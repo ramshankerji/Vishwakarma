@@ -360,8 +360,8 @@ float CharAdvancePx(unsigned char ch, float textScale) {
 } // namespace
 
 void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, const UIInput& input,
-    uint64_t activeViewContainerId, float contentTopPx, float widthPx, float heightPx,
-    float rowHeightPx, float textScale) {
+    uint64_t activeViewContainerId, uint16_t hostWindowSlot, float contentTopPx, float widthPx,
+    float heightPx, float rowHeightPx, float textScale) {
     // One opaque panel over the whole content area. This is why the compositor needs no changes:
     // whatever it drew there (empty scene + sky gradient) is completely covered.
     const float panelHeight = heightPx - contentTopPx;
@@ -382,6 +382,71 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
     PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, headingScale),
         view.panelTitle, textWidth, uiActiveColors.actionText, headingScale);
     rowY += rowHeightPx * 1.8f;
+
+    if (kind == AppViewKind::Launcher) {
+        // Quick-action bar: New Project, Open .bha, Import DXF, Import STD.
+        constexpr uint32_t kActionEngineeringCreate = 0xE0000002u;
+        struct QuickAction {
+            const char* label;
+            uint32_t actionId;
+            bool primary;
+        };
+        static constexpr QuickAction kActions[] = {
+            { "New Project", kActionEngineeringCreate, true },
+            { "Open .bha",   static_cast<uint32_t>(Commands::PROJECT_OPEN), false },
+            { "Import DXF",  kLauncherImportDxfUIAction, false },
+            { "Import STD",  kLauncherImportStdUIAction, false },
+        };
+
+        const float btnH = rowHeightPx * 1.6f;
+        const float btnGap = rowHeightPx * 0.6f;
+        const float padX = rowHeightPx * 0.9f;
+        float btnX = marginX;
+
+        for (const QuickAction& qa : kActions) {
+            float labelW = 0.0f;
+            for (const char* p = qa.label; *p; ++p) {
+                labelW += CharAdvancePx(static_cast<unsigned char>(*p), textScale);
+            }
+            const float btnW = (std::max)(rowHeightPx * 5.0f, labelW + 2.0f * padX);
+            if (btnX + btnW > widthPx - marginX && btnX > marginX) {
+                btnX = marginX;
+                rowY += btnH + btnGap;
+            }
+            const bool hovered = input.mouseX >= btnX && input.mouseX < btnX + btnW &&
+                input.mouseY >= rowY && input.mouseY < rowY + btnH;
+            const bool pressed = hovered && input.leftButtonDown;
+
+            uint32_t borderCol = qa.primary ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator;
+            uint32_t fillCol = qa.primary ? uiActiveColors.actionLatchedPillBackground : uiActiveColors.internalTabBackground;
+            if (pressed) {
+                fillCol = uiActiveColors.tabBackgroundHover;
+            } else if (hovered) {
+                fillCol = qa.primary ? uiActiveColors.actionLatchedBackground : uiActiveColors.internalTabHover;
+                borderCol = uiActiveColors.actionLatchedPillBorder;
+            }
+            const uint32_t txtCol = (qa.primary && hovered && !pressed)
+                ? 0xFFFFFFFFu : uiActiveColors.actionText;
+
+            PushWidgetRect(ctx, uiRes, btnX, rowY, btnW, btnH, borderCol);
+            if (btnW > 2.0f && btnH > 2.0f) {
+                PushWidgetRect(ctx, uiRes, btnX + 1.0f, rowY + 1.0f, btnW - 2.0f, btnH - 2.0f, fillCol);
+            }
+            const float txtX = btnX + (btnW - labelW) * 0.5f;
+            PushWidgetText(ctx, uiRes, txtX, WidgetTextBaselineY(rowY, btnH, textScale),
+                qa.label, btnW - 4.0f, txtCol, textScale);
+
+            if (hovered && input.leftButtonPressedThisFrame) {
+                PushUIAction(qa.actionId, static_cast<uint64_t>(hostWindowSlot), 0);
+            }
+            btnX += btnW + btnGap;
+        }
+        rowY += btnH + rowHeightPx * 1.1f;
+
+        PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
+            view.placeholder, textWidth, kUIDisabledTextGray, textScale);
+        return;
+    }
 
     if (kind != AppViewKind::Stats && kind != AppViewKind::License) {
         PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),

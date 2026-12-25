@@ -737,13 +737,24 @@ static void OpenInitialLogicalContainerSubTabs(DATASETTAB* targetTab) {
     const uint64_t scene3DMemoryId =
         FindFirstLogicalObject(targetTab, VishwakarmaStorage::ObjectType::Scene3D);
 
-    if (page2DMemoryId != 0) {
-        SetActiveDataTreeBranch(targetTab, page2DMemoryId);
-        OpenInternalSubTab(targetTab, page2DMemoryId);
-    }
-    if (scene3DMemoryId != 0) {
-        SetActiveDataTreeBranch(targetTab, scene3DMemoryId);
-        OpenInternalSubTab(targetTab, scene3DMemoryId);
+    if (targetTab->activatePage2DOnStartup) {
+        if (scene3DMemoryId != 0) {
+            SetActiveDataTreeBranch(targetTab, scene3DMemoryId);
+            OpenInternalSubTab(targetTab, scene3DMemoryId);
+        }
+        if (page2DMemoryId != 0) {
+            SetActiveDataTreeBranch(targetTab, page2DMemoryId);
+            OpenInternalSubTab(targetTab, page2DMemoryId);
+        }
+    } else {
+        if (page2DMemoryId != 0) {
+            SetActiveDataTreeBranch(targetTab, page2DMemoryId);
+            OpenInternalSubTab(targetTab, page2DMemoryId);
+        }
+        if (scene3DMemoryId != 0) {
+            SetActiveDataTreeBranch(targetTab, scene3DMemoryId);
+            OpenInternalSubTab(targetTab, scene3DMemoryId);
+        }
     }
 }
 
@@ -2710,13 +2721,13 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
     std::chrono::steady_clock::time_point lastPyramidAddTime;
     lastPyramidAddTime = std::chrono::steady_clock::now();// Initialize the timer
 
-    if (myTab->autoGenerateRandomGeometry || myTab->storageFilePath.empty()) {
+    if (myTab->autoGenerateRandomGeometry.load(std::memory_order_acquire) || myTab->storageFilePath.empty()) {
         EnsureDefaultLogicalHierarchy(myTab);
         OpenInitialLogicalContainerSubTabs(myTab);
     }
 
     // Generate initial random geometry only for unsaved/dev tabs. Loaded .bha tabs keep their stored contents.
-    if (myTab->autoGenerateRandomGeometry) {
+    if (myTab->autoGenerateRandomGeometry.load(std::memory_order_acquire)) {
         for (int k = 0; k < 10; ++k) addRandomGeometryElement(myTab);
     }
 
@@ -2743,7 +2754,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
         
         // Check timer and add a new pyramid every second.
         auto currentTime = std::chrono::steady_clock::now();
-        if (myTab->autoGenerateRandomGeometry &&
+        if (myTab->autoGenerateRandomGeometry.load(std::memory_order_acquire) &&
             std::chrono::duration_cast<std::chrono::seconds>(currentTime - lastPyramidAddTime).count() >= 1) {
             addRandomGeometryElement(myTab);
             ACTION_DETAILS createLine2D{};
@@ -3353,7 +3364,8 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::ZOOM_WINDOW_BEGIN) {
                 BeginZoomWindowMode(myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::TOGGLE_AUTO_RANDOM_GEOMETRY) {
-                myTab->autoGenerateRandomGeometry = !myTab->autoGenerateRandomGeometry;
+                const bool prev = myTab->autoGenerateRandomGeometry.load(std::memory_order_acquire);
+                myTab->autoGenerateRandomGeometry.store(!prev, std::memory_order_release);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::HIDE_SELECTED_OBJECTS) {
                 ApplySceneVisibilityAction(myTab, SceneVisibilityAction::HideSelected);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::HIDE_UNSELECTED_OBJECTS) {

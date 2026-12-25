@@ -178,6 +178,7 @@ constexpr float UI_BUTTON_CORNER_RADIUS_MM = 2.0f;
 // Right-side icon bar + object properties pane (website/content/software/propertiesPane.md).
 constexpr float UI_RIGHT_ICONBAR_WIDTH_MM = 8.0f;
 constexpr float UI_RIGHT_PANE_WIDTH_MM = 64.0f;
+constexpr float UI_STATUS_BAR_HEIGHT_MM = 5.0f;
 
 constexpr uint32_t UI_MAX_ATLAS_TEXTURES = 10;
 constexpr uint32_t UI_ENGLISH_ATLAS_SLOT = 0;
@@ -342,13 +343,15 @@ struct UIColors { // Standard UI Colours (ABGR format for DX12)
     uint32_t actionGroupSeperator = 0xFFD1D1D1; //rgba(209, 209, 209)
     uint32_t actionGroupHoverBackground = 0xFFFF9933; // Orange in Indian Flag
     uint32_t actionText = 0xFF242424; //rgba(36, 36, 36) + Corner smoothening color?
-    //Action icon color is stored inside the button itself. Different icons = different colors.
-    uint32_t actionIconDisabled = 0xFF888888; //rgba(136, 136, 136)
-    /* Background of a LATCHED toggle - a snap kind that is currently on. Every other control in
-    the ribbon is momentary, so this is the one colour that says "still true after you let go".
-    It is the accent the snap icons themselves are drawn with (#0984E3), so the button and its
-    glyph read as one state. ABGR, hence the byte order. */
-    uint32_t actionLatchedBackground = 0xFFE38409; //rgba(9, 132, 227)
+    // Action icon tint when disabled: 35% alpha (0x59) with pure white RGB so RGBA SVG strokes
+    // blend cleanly at 35% opacity onto the ribbon background (UI PSO already has SRC_ALPHA blend).
+    uint32_t actionIconDisabled = 0x59FFFFFF; //rgba(255, 255, 255, 0.35)
+    /* Accent colour for latched snap markers, active internal sub-tab underline, and latched pill
+    borders (#0984E3 in ABGR). Latched ribbon pills themselves use a soft tinted fill + 1 px accent
+    border so dark RGBA SVG icons stay high-contrast against the button background. */
+    uint32_t actionLatchedBackground = 0xFFE38409;     //rgba(9, 132, 227)
+    uint32_t actionLatchedPillBackground = 0xFFFFEEDC; //rgba(220, 238, 255) (#DCEEFF)
+    uint32_t actionLatchedPillBorder = 0xFFE38409;     //rgba(9, 132, 227) (#0984E3)
 };
 
 // The palette every overlay draws with (defined in UserInterface.cpp).
@@ -446,6 +449,9 @@ constexpr UIActionGroupNames topUIActionGroupNames[] = {
     { UITextID::Extension, true, false },       // ACTION GROUP 12: Extensions
 };
 constexpr size_t TotalTopUIActionGroups = std::size(topUIActionGroupNames);
+constexpr int kActionGroupCommon  = 0;
+constexpr int kActionGroup2DBasic = 1;
+constexpr int kActionGroup3DBasic = 3;
 
 // Initially I wanted to discard the idea of sub-grouping the buttons within each action groups.
 // However, realized that during training / support discussion we usually need to explain the user,
@@ -796,6 +802,7 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::GRATING_POLY,           UITextID::GRATING_POLY, U'x', 1, 3, 0, 0, true, false, 4 , 14 },
     { Commands::BOLT_GROUP_RECT,        UITextID::BOLT_GROUP_RECT, U'x', 1, 3, 1, 0, true, false, 4 , 14 },
     { Commands::BOLT_GROUP_CIRCULAR,    UITextID::BOLT_GROUP_CIRCULAR, U'x', 1, 3, 2, 0, true, false, 4 , 14 },
+    { Commands::CREATE_LINE_MEMBER,     UITextID::CREATE_LINE_MEMBER, U'x', 1, 3, 0, 0, true, true, 4 , 14 },
 
     // Subgroup : Reinforcement
     { Commands::RF_SINGLE,              UITextID::RF_SINGLE, U'x', 1, 3, 0, 0, true, false, 4 , 9 }, // Can be either single or in a set.
@@ -813,9 +820,8 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_T,               UITextID::CREATE_T, U'x', 1, 3, 1, 0, true, true, 4 , 11 },
     { Commands::CREATE_Y,               UITextID::CREATE_Y, U'x', 1, 3, 2, 0, true, false, 4 , 11 },
     { Commands::CREATE_FLANGE,          UITextID::CREATE_FLANGE, U'x', 1, 3, 0, 0, true, true, 4 , 11 },
-    { Commands::CREATE_LINE_MEMBER,     UITextID::CREATE_LINE_MEMBER, U'x', 1, 3, 1, 0, true, true, 4 , 11 },
-    { Commands::INSTRUMENT_PG,          UITextID::INSTRUMENT_PG, U'x', 1, 3, 0, 0, true, false, 4 , 11 },
-    { Commands::INSTRUMENT_TG,          UITextID::INSTRUMENT_TG, U'x', 1, 3, 1, 0, true, false, 4 , 11 },
+    { Commands::INSTRUMENT_PG,          UITextID::INSTRUMENT_PG, U'x', 1, 3, 1, 0, true, false, 4 , 11 },
+    { Commands::INSTRUMENT_TG,          UITextID::INSTRUMENT_TG, U'x', 1, 3, 2, 0, true, false, 4 , 11 },
 
     // Subgroup : Modify
     // This workson structural and piping elements both. Dropdown: Pipe Only / Structural Only / Both.
@@ -970,6 +976,7 @@ struct UITopRibbonLayout {
     float totalContentWidthPx = 0.0f;
     float actionGroupNavTotalWidthPx = 0.0f;
     float scrollOffsetPx = 0.0f;
+    int activeActionGroupIndex = 0;
     float dpiX = 0.0f;
     float dpiY = 0.0f;
     bool isValid = false;
