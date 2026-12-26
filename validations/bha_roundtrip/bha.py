@@ -39,7 +39,7 @@ ASSET_2D_TYPES = ("Asset2DDefinition", "Asset2DInsert")
 # Default schema_version per type -- CommonNamedNumbers.h, kGeometry2D*SchemaVersion.
 DEFAULT_SCHEMA_VERSION = {
     "Folder": 1, "Page2D": 1, "Scene3D": 1,
-    "Line2D": 2, "Polyline2D": 2, "Polygon2D": 2, "Text2D": 2, "Circle2D": 2,
+    "Line2D": 2, "Polyline2D": 3, "Polygon2D": 2, "Text2D": 2, "Circle2D": 2,
     "Rectangle2D": 2, "Point2D": 2,
     "Ellipse2D": 3, "Arc2D": 3,          # v2 rotation_radians; v3 style/layer/color_rgba12
     "Layer2D": 1, "Dimension2D": 1, "Leader2D": 1,
@@ -59,7 +59,8 @@ SCHEMAS = {
     "Page2D": {1: ("name", "str"), 2: ("width_mm", "f32"), 3: ("height_mm", "f32"),
                4: ("previous_sequence_no", "u64"), 5: ("next_sequence_no", "u64"),
                6: ("default_print_thickness", "f32"), 7: ("default_print_thickness_mode", "u32"),
-               8: ("default_line_type", "u32"), 9: ("default_color_rgba12", "u64")},
+               8: ("default_line_type", "u32"), 9: ("default_color_rgba12", "u64"),
+               10: ("active_layer_index", "u32")},
     "Scene3D": {1: ("name", "str"), 2: ("previous_sequence_no", "u64"),
                 3: ("next_sequence_no", "u64")},
     "Line2D": {1: ("x1", "f64"), 2: ("y1", "f64"), 3: ("x2", "f64"), 4: ("y2", "f64"),
@@ -71,7 +72,8 @@ SCHEMAS = {
     "Polyline2D": {1: ("points", "rep:Polyline2DPoint"), 2: ("line_weight", "f32"),
                    3: ("line_weight_mode", "u32"), 4: ("color_abgr", "u32"),
                    5: ("line_type", "u32"), 6: ("layer_index", "u32"),
-                   7: ("property_mode", "u32"), 8: ("color_rgba12", "u64")},
+                   7: ("property_mode", "u32"), 8: ("color_rgba12", "u64"),
+                   9: ("is_closed", "u32")},
     "Polygon2D": {1: ("line_segment_count", "u32"), 2: ("center_x", "f64"),
                   3: ("center_y", "f64"), 4: ("radius", "f64"),
                   5: ("rotation_degrees", "f64"), 6: ("line_weight", "f32"),

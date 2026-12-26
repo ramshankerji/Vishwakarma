@@ -214,6 +214,9 @@ void Cad2DRefreshPageForLayer(DATASETTAB& tab, uint64_t pageMemoryId, uint16_t l
 void Cad2DRefreshPageAllObjects(DATASETTAB& tab, uint64_t pageMemoryId);
 void Cad2DCreateNewLayer(DATASETTAB& tab);
 void Cad2DCreateDefaultLayerForPage(DATASETTAB& tab, uint64_t pageMemoryId);
+void Cad2DSetActiveLayer(DATASETTAB& tab, uint64_t layerMemoryId);
+void Cad2DPublishActiveLayerStatus(DATASETTAB& tab);
+uint16_t Cad2DGetActiveLayerIndex(DATASETTAB& tab, uint64_t pageMemoryId);
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
     const ExtensionCommunications::ImportedAsset2DDefinition& definition);
 

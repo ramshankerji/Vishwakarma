@@ -78,10 +78,11 @@ def pack_rgba12(r12, g12, b12, a12=4095, meta=0):
             ((meta & 0xFFFF) << 48))
 
 
-def page(name, width=841.0, height=594.0):
+def page(name, width=841.0, height=594.0, active_layer_index=0):
     return {"name": name, "width_mm": width, "height_mm": height,
             "default_print_thickness": 0.25, "default_print_thickness_mode": PAPER_MM,
-            "default_line_type": 0, "default_color_rgba12": rgba12_from_abgr8(BLACK)}
+            "default_line_type": 0, "default_color_rgba12": rgba12_from_abgr8(BLACK),
+            "active_layer_index": active_layer_index}
 
 
 def line(x1, y1, x2, y2, weight=0.25, mode=PAPER_MM, color=BLACK,
@@ -94,11 +95,13 @@ def line(x1, y1, x2, y2, weight=0.25, mode=PAPER_MM, color=BLACK,
             "property_mode": property_mode, "color_rgba12": c12}
 
 
-def polyline(points, weight=0.25, color=BLACK, line_type=0, layer_index=0, property_mode=0):
+def polyline(points, weight=0.25, color=BLACK, line_type=0, layer_index=0, property_mode=0,
+             is_closed=0):
     return {"points": [{"x": x, "y": y} for x, y in points],
             "line_weight": weight, "line_weight_mode": PAPER_MM, "color_abgr": color,
             "line_type": line_type, "layer_index": layer_index,
-            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color),
+            "is_closed": 1 if is_closed else 0}
 
 
 def polygon(cx, cy, radius, sides=6, rotation=45.0, color=BLACK,
@@ -196,12 +199,14 @@ def leader2d(points, body, thickness=0.25, mode=PAPER_MM, line_type=0,
 def fixture_every_type():
     true_12bit = pack_rgba12(0x123, 0xABC, 0xDEF, 0xFFF, 0)
     return [
-        (1, None, "Page2D", page("Every Type")),
+        (1, None, "Page2D", page("Every Type", active_layer_index=1)),
         (11, 1, "Layer2D", layer2d("Hidden Layer", layer_index=1, thickness=0.35,
                                    line_type=1, color_rgba12=true_12bit, is_visible=1, is_locked=0)),
         (2, 1, "Line2D", line(0.0, 0.0, 100.0, 50.0, line_type=2, layer_index=1,
                               property_mode=(1 | (1 << 3) | (1 << 6)), color_rgba12=true_12bit)),
         (3, 1, "Polyline2D", polyline([(0.0, 0.0), (50.0, 25.0), (100.0, 0.0), (150.0, 40.0)])),
+        (14, 1, "Polyline2D", polyline([(10.0, 10.0), (60.0, 10.0), (40.0, 55.0)],
+                                       layer_index=1, is_closed=1)),
         (4, 1, "Polygon2D", polygon(200.0, 100.0, 40.0, sides=6)),
         (5, 1, "Circle2D", circle(300.0, 100.0, 25.0)),
         (6, 1, "Ellipse2D", ellipse(400.0, 100.0, 50.0, 25.0, rotation=0.7853981633974483)),

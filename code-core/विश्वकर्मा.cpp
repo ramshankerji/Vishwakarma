@@ -512,7 +512,19 @@ static void OpenInternalSubTab(DATASETTAB* targetTab, uint64_t memoryId) {
 
     std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
     ResolvedObject resolved = FindLogicalObject(*targetTab, memoryId);
-    if (!resolved) return;
+    if (!resolved) {
+        ResolvedObject res2D = FindGeometryObject2D(*targetTab, memoryId);
+        if (res2D && res2D.object && !res2D.object->isDeleted &&
+            res2D.objectType == VishwakarmaStorage::ObjectType::Layer2D) {
+            auto* layer = static_cast<const Cad2DLayerRecordCPU*>(res2D.object);
+            ResolvedObject pageRes = FindLogicalObject(*targetTab, layer->memoryIDContainer);
+            if (pageRes && pageRes.object && !pageRes.object->isDeleted &&
+                pageRes.objectType == VishwakarmaStorage::ObjectType::Page2D) {
+                static_cast<PAGE2D*>(pageRes.object)->activeLayerIndex = layer->layerIndex;
+            }
+        }
+        return;
+    }
     if (resolved.objectType != VishwakarmaStorage::ObjectType::Scene3D &&
         resolved.objectType != VishwakarmaStorage::ObjectType::Page2D) {
         return;
@@ -2440,9 +2452,11 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
 #ifdef _DEBUG
     std::cout << "[dxf-import][dbg] received total="
               << (content->lines.size() + content->texts.size() + content->polygons.size() +
+                  content->polylines.size() +
                   content->assetDefinitions.size() + content->assetInserts.size())
               << " (lines=" << content->lines.size() << ", texts=" << content->texts.size()
               << ", polygons=" << content->polygons.size()
+              << ", polylines=" << content->polylines.size()
               << ", assetDefs=" << content->assetDefinitions.size()
               << ", assetInserts=" << content->assetInserts.size()
               << ") -> container " << pageMemoryId << std::endl;
@@ -2451,13 +2465,15 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     const uint64_t approx2DBytes =
         content->lines.size() * sizeof(Cad2DLineRecordCPU) +
         content->texts.size() * sizeof(Cad2DTextRecordCPU) +
-        content->polygons.size() * sizeof(Cad2DPolygonRecordCPU);
+        content->polygons.size() * sizeof(Cad2DPolygonRecordCPU) +
+        content->polylines.size() * sizeof(Cad2DPolylineRecordCPU);
     if (approx2DBytes > 0) {
         cpu.PrecommitPages(myTab->tabNo, ArenaPageType::World2D, approx2DBytes);
     }
 
     std::vector<StoredObject2D> importedObjects;
-    importedObjects.reserve(content->lines.size() + content->texts.size() + content->polygons.size());
+    importedObjects.reserve(content->lines.size() + content->texts.size() +
+        content->polygons.size() + content->polylines.size());
 
     for (const auto& line : content->lines) {
         auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
@@ -2501,6 +2517,22 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         record->colorRGBA12 = kCad2DDefaultColorRGBA12;
         record->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polygon2D, record->memoryID, record });
+    }
+
+    for (const auto& polyline : content->polylines) {
+        if (polyline.points.size() < 2) continue;
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        std::vector<Cad2DPoint2D> pts;
+        pts.reserve(polyline.points.size());
+        for (const auto& pt : polyline.points) pts.push_back({ pt.x, pt.y });
+        record->setPoints(pts);
+        record->isClosed = (polyline.isClosed && pts.size() >= 3) ? 1u : 0u;
+        record->printThickness = 1.0f;
+        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
+        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polyline2D, record->memoryID, record });
     }
 
     TransactionBegin(*myTab, Commands::IMPORT_DXF, TransactionKind::Import);
@@ -2549,7 +2581,8 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
 
     std::cout << "[dxf-importer] Created " << content->lines.size() << " lines, "
               << content->texts.size() << " texts, " << content->polygons.size()
-              << " polygons, " << definitionByKey.size() << " asset definitions and "
+              << " polygons, " << content->polylines.size() << " polylines, "
+              << definitionByKey.size() << " asset definitions and "
               << placedInserts << " inserts in the open Page2D." << std::endl; // Flush: rare event, aids diagnosis.
 
 #ifdef _DEBUG
@@ -3556,6 +3589,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
 
         ProcessPropertyEditCommands(myTab);
         RefreshPropertyPaneSnapshotIfNeeded(myTab);
+        Cad2DPublishActiveLayerStatus(*myTab);
         CleanupReleasedSubTabs(myTab); // Delayed sub-tab slot release once GPU fences passed.
 
         std::this_thread::sleep_for(std::chrono::milliseconds(10));// Sleep to yield CPU

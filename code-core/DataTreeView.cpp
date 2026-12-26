@@ -206,7 +206,8 @@ BuildResult BuildRows(const BuildRequest& request, const StateSnapshot& state) {
 
     size_t logicalRowIndex = 0;
     auto pushRow = [&](RowKind kind, const std::u32string& label, uint32_t depth,
-        bool hasToggle, bool isExpanded, uint64_t objectId, bool canBecomeActiveBranch) {
+        bool hasToggle, bool isExpanded, uint64_t objectId, bool canBecomeActiveBranch,
+        bool isHighlighted) {
         const size_t currentRowIndex = logicalRowIndex++;
         if (currentRowIndex < result.firstVisibleRow) return true;
         if (result.rows.size() >= maxRows) return false;
@@ -220,6 +221,7 @@ BuildResult BuildRows(const BuildRequest& request, const StateSnapshot& state) {
         row.objectId = objectId;
         row.canBecomeActiveBranch = canBecomeActiveBranch;
         row.isActiveBranch = canBecomeActiveBranch && objectId == request.activeBranchObjectId;
+        row.isHighlighted = isHighlighted;
         row.x = layout.contentX + layout.indent * static_cast<float>(depth);
         row.y = layout.y + layout.rowHeight * static_cast<float>(result.rows.size());
         row.width = std::max(0.0f, layout.contentWidth - layout.indent * static_cast<float>(depth));
@@ -237,7 +239,7 @@ BuildResult BuildRows(const BuildRequest& request, const StateSnapshot& state) {
     const bool rootHasChildren = childrenByParent.find(0) != childrenByParent.end();
     const std::u32string tabLabel = WideToDisplayText(request.tabName);
     bool keepBuilding = pushRow(RowKind::TabName, tabLabel, 0,
-        rootHasChildren, state.everythingExpanded, 0, false);
+        rootHasChildren, state.everythingExpanded, 0, false, false);
 
     if (keepBuilding && state.everythingExpanded && request.nodes) {
         std::unordered_set<uint64_t> visited;
@@ -256,7 +258,7 @@ BuildResult BuildRows(const BuildRequest& request, const StateSnapshot& state) {
                     grandchildrenIt != childrenByParent.end() && !grandchildrenIt->second.empty();
                 const bool isExpanded = expandedNodeIds.find(node.objectId) != expandedNodeIds.end();
                 if (!pushRow(RowKind::ObjectNode, node.label, depth, hasChildren, isExpanded,
-                    node.objectId, node.canBecomeActiveBranch)) {
+                    node.objectId, node.canBecomeActiveBranch, node.isHighlighted)) {
                     return false;
                 }
 

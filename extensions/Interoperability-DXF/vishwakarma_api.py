@@ -62,10 +62,11 @@ class HostChannel:
         message.log.text = text
         self._send(message)
 
-    def send_page2d_batch(self, lines=(), texts=(), polygons=()) -> None:
+    def send_page2d_batch(self, lines=(), texts=(), polygons=(), polylines=()) -> None:
         """lines: iterable of (x1, y1, x2, y2);
         texts: iterable of (x, y, height, rotation_radians, justification, text);
-        polygons: iterable of (center_x, center_y, radius, segment_count, rotation_degrees)."""
+        polygons: iterable of (center_x, center_y, radius, segment_count, rotation_degrees);
+        polylines: iterable of (points_xy, is_closed)."""
         message = _pb.WorkerToHost()
         batch = message.create_page2d_batch
         for x1, y1, x2, y2 in lines:
@@ -89,6 +90,13 @@ class HostChannel:
             polygon.radius = radius
             polygon.segment_count = segment_count
             polygon.rotation_degrees = rotation_degrees
+        for points_xy, is_closed in polylines:
+            polyline = batch.polylines.add()
+            polyline.is_closed = bool(is_closed)
+            for px, py in points_xy:
+                pt = polyline.points.add()
+                pt.x = px
+                pt.y = py
         self._send(message)
 
     def send_asset2d_batch(self, definitions=(), inserts=()) -> None:
@@ -132,6 +140,13 @@ class HostChannel:
                 polygon.radius = radius
                 polygon.segment_count = segment_count
                 polygon.rotation_degrees = rotation_degrees
+            for points_xy, is_closed in definition.get("polylines", ()):
+                polyline = record.polylines.add()
+                polyline.is_closed = bool(is_closed)
+                for px, py in points_xy:
+                    pt = polyline.points.add()
+                    pt.x = px
+                    pt.y = py
         for key, x, y, scale_x, scale_y, rotation_degrees in inserts:
             insert = batch.inserts.add()
             insert.asset_key = key

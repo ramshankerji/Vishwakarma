@@ -165,6 +165,7 @@ bool Cad2DPolylineRecordCPU::encode(std::vector<uint8_t>& payload, std::string* 
     message.set_layer_index(layerIndex);
     message.set_property_mode(propertyMode);
     message.set_color_rgba12(colorRGBA12);
+    message.set_is_closed(isClosed != 0 && count >= 3);
     return SerializeMessage(message, payload, errorMessage);
 }
 
@@ -402,6 +403,7 @@ bool Cad2DPolylineRecordCPU::decode(const std::vector<uint8_t>& payload) {
     layerIndex = static_cast<uint16_t>(message.layer_index());
     propertyMode = message.property_mode();
     colorRGBA12 = DecodeColorRGBA12(message.color_rgba12(), message.color_abgr());
+    isClosed = (message.is_closed() && points.count() >= 3) ? 1u : 0u;
     return points.count() >= 2;
 }
 
@@ -732,6 +734,13 @@ const PropertyFieldDescriptor kLine2DFields[] = {
 };
 
 const PropertyFieldDescriptor kPolyline2DFields[] = {
+    { PropertyID::IsClosed, UITextID::PropClosed,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPolylineRecordCPU*>(o)->isClosed != 0 ? 1.0 : 0.0; },
+        [](META_DATA* o, double v) {
+            auto* r = static_cast<Cad2DPolylineRecordCPU*>(o);
+            r->isClosed = (v != 0.0 && r->points.count() >= 3) ? 1u : 0u;
+        },
+        PropertyFieldKind::Bool, 0.0, 1.0 },
     CAD2D_STROKED_STYLE_FIELDS(Cad2DPolylineRecordCPU),
 };
 

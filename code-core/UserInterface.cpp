@@ -2280,6 +2280,20 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     };
 
                     for (uint64_t pageId : page2DIds) {
+                        uint16_t pageActiveLayerIdx = 0;
+                        {
+                            ResolvedObject pageRes = FindLogicalObject(tab, pageId);
+                            if (pageRes && pageRes.object && !pageRes.object->isDeleted &&
+                                pageRes.objectType == VishwakarmaStorage::ObjectType::Page2D) {
+                                const uint16_t rawIdx = static_cast<const PAGE2D*>(pageRes.object)->activeLayerIndex;
+                                for (const Cad2DLayerRecordCPU* l : tab.layers2D) {
+                                    if (l && !l->isDeleted && l->memoryIDContainer == pageId && l->layerIndex == rawIdx) {
+                                        pageActiveLayerIdx = rawIdx;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         size_t counts[14] = {};
                         for (const StoredObject2D& e : tab.storageObjects2D) {
                             if (!e.object || e.object->isDeleted) continue;
@@ -2330,6 +2344,11 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             if (e.objectType == VishwakarmaStorage::ObjectType::Layer2D) {
                                 const auto* layer = static_cast<const Cad2DLayerRecordCPU*>(e.object);
                                 std::string lbl = layer->name[0] ? layer->name : "Layer";
+                                const bool isActiveLayer = (layer->layerIndex == pageActiveLayerIdx);
+                                if (isActiveLayer) {
+                                    lbl += " [Active]";
+                                    item.isHighlighted = true;
+                                }
                                 if (!layer->isVisible) lbl += " [Hidden]";
                                 if (layer->isLocked) lbl += " [Locked]";
                                 item.label = DataTreeView::AsciiToDisplayText(lbl.c_str());
@@ -2501,10 +2520,11 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             for (const DataTreeView::Row& row : treeRows) {
                 const bool rowToggleHovered = toggleHovered && row.objectId == hoveredToggleObjectId;
                 const bool rowBranchHovered = branchHovered && row.objectId == hoveredBranchObjectId;
-                const uint32_t labelColor = row.isActiveBranch
+                const bool rowActive = row.isActiveBranch || row.isHighlighted;
+                const uint32_t labelColor = rowActive
                     ? dataTreeActiveColor
                     : (rowBranchHovered ? dataTreeHoverColor : dataTreeTextColor);
-                const uint32_t toggleColor = row.isActiveBranch
+                const uint32_t toggleColor = rowActive
                     ? dataTreeActiveColor
                     : (rowToggleHovered ? dataTreeHoverColor : dataTreeTextColor);
                 const float baselineY = textBaselineY(row.y, row.height, uiTextScale);
@@ -2516,7 +2536,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 }
 
                 pushTextClipped(row.textX, baselineY, row.label.c_str(), row.textMaxWidth,
-                    labelColor, uiTextScale, row.isActiveBranch);
+                    labelColor, uiTextScale, rowActive);
             }
         }
 
@@ -4130,7 +4150,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     activeToolHint = "Pick start and end points (click Line again to exit)";
                 } else if (tab.cad2d->polylineCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Polyline 2D";
-                    activeToolHint = "Pick vertices, right-click to finish";
+                    activeToolHint = "Pick vertices, C or click start to close, Right-click/Enter to finish";
                 } else if (tab.cad2d->polygonCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Polygon 2D";
                     activeToolHint = "Pick center and radius point";
@@ -4232,6 +4252,26 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             PushWidgetText(ctx, uiRes, coordX, baseY, coordBuf, coordW + 2.0f,
                 uiActiveColors.actionText, textScaleStatus);
             rightReserveW = coordW + 16.0f;
+        }
+
+        if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS &&
+            !ApplicationTab::IsApplicationTab(static_cast<uint64_t>(activeTabIndex)) &&
+            activeInternalSubTabType == VishwakarmaStorage::ObjectType::Page2D &&
+            allTabs[activeTabIndex].cad2d) {
+            const auto layerSnap = allTabs[activeTabIndex].cad2d->activeLayerStatus.Read();
+            if (layerSnap.pageMemoryId != 0) {
+                std::string layerLabel = "Layer: ";
+                layerLabel += layerSnap.name[0] ? layerSnap.name : "Default";
+                const bool layerWarn = (!layerSnap.isVisible || layerSnap.isLocked);
+                if (!layerSnap.isVisible) layerLabel += " [Hidden]";
+                if (layerSnap.isLocked) layerLabel += " [Locked]";
+                const float layerW = measureAsciiWidth(layerLabel.c_str(), textScaleStatus);
+                const float layerX = std::max(padX, W - padX - rightReserveW - layerW);
+                const uint32_t layerColor = layerWarn ? 0xFF005CB8u : uiActiveColors.actionText; // Dark amber ABGR on warning
+                PushWidgetText(ctx, uiRes, layerX, baseY, layerLabel.c_str(), layerW + 2.0f,
+                    layerColor, textScaleStatus);
+                rightReserveW += layerW + 18.0f;
+            }
         }
 
         PushWidgetText(ctx, uiRes, padX, baseY, statusLine.c_str(),

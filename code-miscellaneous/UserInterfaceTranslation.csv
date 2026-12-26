@@ -440,3 +440,4 @@ WordID,ShortWordName,English,Comments
 1509,PropDimVertical,Vertical,Dimension2D kind enum option.
 1510,PropDimAligned,Aligned,Dimension2D kind enum option.
 1511,PropDimRadius,Radius,Dimension2D kind enum option.
+1512,PropClosed,Closed,Properties pane field label. Whether a polyline is closed.

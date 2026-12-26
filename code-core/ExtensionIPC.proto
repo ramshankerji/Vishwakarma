@@ -94,10 +94,21 @@ message Page2DPolygon {
   double rotation_degrees = 5;
 }
 
+message Page2DPolylinePoint {
+  double x = 1;
+  double y = 2;
+}
+
+message Page2DPolyline {
+  repeated Page2DPolylinePoint points = 1;
+  bool is_closed = 2;
+}
+
 message CreatePage2DBatch {
   repeated Page2DLine lines = 1;
   repeated Page2DText texts = 2;
   repeated Page2DPolygon polygons = 3;
+  repeated Page2DPolyline polylines = 4;
 }
 
 // A 2D asset (DXF "block") definition with its master geometry. asset_key is a
@@ -113,6 +124,7 @@ message Asset2DDefinitionImport {
   repeated Page2DLine lines = 5;
   repeated Page2DText texts = 6;
   repeated Page2DPolygon polygons = 7;
+  repeated Page2DPolyline polylines = 8;
 }
 
 // One placed instance of a definition on the currently open Page2D. The host bakes the

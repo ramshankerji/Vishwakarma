@@ -520,24 +520,31 @@ Cad2DLineGPURecord ToGpuLineRecord(const Cad2DLineRecordCPU& line,
 void AppendPolylineLineRecords(const Cad2DPoint2D* pts, uint32_t count,
     float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
     std::vector<Cad2DLineGPURecord>& gpuLines,
-    Cad2DLineType lineType = Cad2DLineType::Solid) {
+    Cad2DLineType lineType = Cad2DLineType::Solid,
+    bool isClosed = false) {
     if (!pts || count < 2) return;
-    gpuLines.reserve(gpuLines.size() + count - 1);
+    const bool closeLoop = isClosed && count >= 3;
+    gpuLines.reserve(gpuLines.size() + (closeLoop ? count : (count - 1)));
     for (uint32_t i = 1; i < count; ++i) {
         gpuLines.push_back(ToGpuLineRecord(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y,
+            lineWeight, mode, colorABGR, lineType));
+    }
+    if (closeLoop) {
+        gpuLines.push_back(ToGpuLineRecord(pts[count - 1].x, pts[count - 1].y, pts[0].x, pts[0].y,
             lineWeight, mode, colorABGR, lineType));
     }
 }
 
 void AppendPolylineLineRecords(const Cad2DPolylineRecordCPU& polyline,
     std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    const bool closed = polyline.isClosed != 0;
     if (style) {
         AppendPolylineLineRecords(polyline.points.data(), polyline.points.count(),
-            style->printThickness, style->printThicknessMode, style->colorABGR, gpuLines, style->lineType);
+            style->printThickness, style->printThicknessMode, style->colorABGR, gpuLines, style->lineType, closed);
     } else {
         AppendPolylineLineRecords(polyline.points.data(), polyline.points.count(),
             polyline.printThickness, polyline.printThicknessMode, Cad2DColorToABGR8(polyline.colorRGBA12),
-            gpuLines, polyline.lineType);
+            gpuLines, polyline.lineType, closed);
     }
 }
 
@@ -1274,6 +1281,68 @@ void CommitPendingPolylineDraft(DATASETTAB& tab) {
 
 void ResetNumericInput2D(DATASETTAB& tab);
 void PublishNumericOverlay2D(DATASETTAB& tab);
+void ClearLineCreationState(DATASETTAB& tab);
+
+bool CloseAndCommitPendingPolylineDraft(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex) return false;
+    TabCad2DStorage& storage = *tab.cad2d;
+    uint64_t polyId = 0;
+    {
+        std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
+        if (storage.polylineCreationPoints.size() < 3 || storage.polylineCreationObjectId == 0) {
+            return false;
+        }
+        polyId = storage.polylineCreationObjectId;
+    }
+
+    Cad2DPolylineRecordCPU* poly = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        ResolvedObject res = FindGeometryObject2D(tab, polyId);
+        if (res && res.object && !res.object->isDeleted &&
+            res.objectType == VishwakarmaStorage::ObjectType::Polyline2D) {
+            poly = static_cast<Cad2DPolylineRecordCPU*>(res.object);
+            if (poly->points.count() >= 3) {
+                poly->isClosed = 1;
+                ++poly->dataVersion;
+            }
+        }
+    }
+    if (poly) {
+        Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Polyline2D, poly, true);
+    }
+    CommitPendingPolylineDraft(tab);
+    Cad2DClearPreview(storage);
+    ResetNumericInput2D(tab);
+    PublishNumericOverlay2D(tab);
+    return true;
+}
+
+void FinishOpenPendingPolylineDraft(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& storage = *tab.cad2d;
+    size_t pointCount = 0;
+    {
+        std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
+        pointCount = storage.polylineCreationPoints.size();
+        if (pointCount == 1) {
+            storage.polylineCreationPoints.clear();
+            storage.polylineCreationObjectId = 0;
+        }
+    }
+    if (pointCount >= 2) {
+        CommitPendingPolylineDraft(tab);
+        Cad2DClearPreview(storage);
+        ResetNumericInput2D(tab);
+        PublishNumericOverlay2D(tab);
+    } else if (pointCount == 1) {
+        Cad2DClearPreview(storage);
+        ResetNumericInput2D(tab);
+        PublishNumericOverlay2D(tab);
+    } else {
+        ClearLineCreationState(tab);
+    }
+}
 
 void ClearLineCreationState(DATASETTAB& tab) {
     if (!tab.cad2d) return;
@@ -1476,6 +1545,7 @@ void HandleLineCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* line = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
     line->memoryIDContainer = page2DMemoryId;
+    line->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     line->x1 = p.x1;
     line->y1 = p.y1;
     line->x2 = p.x2;
@@ -1499,21 +1569,40 @@ void HandlePolylineCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     const uint64_t page2DMemoryId = Cad2DFindTargetPage2DMemoryId(tab);
     if (page2DMemoryId == 0) return;
 
+    const Cad2DViewState& view = Cad2DInputView(tab);
+    const double zoom = (std::max)(static_cast<double>(view.zoomPixelsPerCU.load(std::memory_order_acquire)),
+        static_cast<double>(kCad2DZoomMinPixelsPerCU));
+    const double closeTolCU = (std::max)(1.0e-6, 6.0 / zoom);
+
     std::vector<Cad2DPoint2D> pts;
     uint64_t existingId = 0;
+    bool shouldClose = false;
     {
         TabCad2DStorage& storage = *tab.cad2d;
         std::lock_guard<std::mutex> lock(storage.toolDraftMutex);
-        storage.polylineCreationPoints.push_back({ xCU, yCU });
-        if (storage.polylineCreationPoints.size() < 2) return;
-        existingId = storage.polylineCreationObjectId;
-        pts.reserve(storage.polylineCreationPoints.size());
-        for (const Cad2DDouble2& p : storage.polylineCreationPoints) pts.push_back({ p.x, p.y });
+        if (storage.polylineCreationPoints.size() >= 3 && storage.polylineCreationObjectId != 0) {
+            const Cad2DDouble2& first = storage.polylineCreationPoints.front();
+            if (std::hypot(xCU - first.x, yCU - first.y) <= closeTolCU) {
+                shouldClose = true;
+            }
+        }
+        if (!shouldClose) {
+            storage.polylineCreationPoints.push_back({ xCU, yCU });
+            if (storage.polylineCreationPoints.size() < 2) return;
+            existingId = storage.polylineCreationObjectId;
+            pts.reserve(storage.polylineCreationPoints.size());
+            for (const Cad2DDouble2& p : storage.polylineCreationPoints) pts.push_back({ p.x, p.y });
+        }
+    }
+    if (shouldClose) {
+        CloseAndCommitPendingPolylineDraft(tab);
+        return;
     }
 
     if (existingId == 0) {
         auto* poly = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
         poly->memoryIDContainer = page2DMemoryId;
+        poly->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
         poly->setPoints(pts);
         poly->printThickness = 1.0f;
         poly->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
@@ -1559,6 +1648,7 @@ void HandlePolygonCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* polygon = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
     polygon->memoryIDContainer = page2DMemoryId;
+    polygon->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     polygon->lineSegmentCount = p.segs;
     polygon->centerX = p.cx;
     polygon->centerY = p.cy;
@@ -1598,6 +1688,7 @@ void HandleRectangleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* rect = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
     rect->memoryIDContainer = page2DMemoryId;
+    rect->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     rect->centerX = (x0 + xCU) * 0.5;
     rect->centerY = (y0 + yCU) * 0.5;
     rect->width = width;
@@ -1623,6 +1714,7 @@ void HandlePointCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* pt = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
     pt->memoryIDContainer = page2DMemoryId;
+    pt->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     pt->x = xCU;
     pt->y = yCU;
     pt->sizePx = 5.0f;
@@ -1653,6 +1745,7 @@ void HandleCircleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* circle = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
     circle->memoryIDContainer = page2DMemoryId;
+    circle->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     circle->centerX = p.cx;
     circle->centerY = p.cy;
     circle->radius = p.radius;
@@ -1700,6 +1793,7 @@ void HandleEllipseCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* ellipse = new (tab.tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();
     ellipse->memoryIDContainer = page2DMemoryId;
+    ellipse->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     ellipse->centerX = p.cx;
     ellipse->centerY = p.cy;
     ellipse->radiusX = p.rx;
@@ -1747,6 +1841,7 @@ void HandleArcCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     auto* arc = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
     arc->memoryIDContainer = page2DMemoryId;
+    arc->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
     arc->centerX = p.cx;
     arc->centerY = p.cy;
     arc->radiusX = p.radius;
@@ -1822,6 +1917,7 @@ bool HandleTextCreationChar(DATASETTAB& tab, int charCode) {
         if (existingId == 0) {
             auto* text = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
             text->memoryIDContainer = page2DMemoryId;
+            text->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
             text->x = storage.textCreationXCU.load(std::memory_order_acquire);
             text->y = storage.textCreationYCU.load(std::memory_order_acquire);
             text->textHeightCU = kDefaultTextHeightCU;
@@ -2181,6 +2277,11 @@ void Cad2DCreateNewLayer(DATASETTAB& tab) {
     {
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
         tab.selectedLogicalObjectId = layer->memoryID;
+        ResolvedObject pageRes = FindLogicalObject(tab, pageId);
+        if (pageRes && pageRes.object && !pageRes.object->isDeleted &&
+            pageRes.objectType == VishwakarmaStorage::ObjectType::Page2D) {
+            static_cast<PAGE2D*>(pageRes.object)->activeLayerIndex = layer->layerIndex;
+        }
         const uint64_t layersFolderId = DataTreeView::MakePage2DCategoryNodeId(
             pageId, DataTreeView::Page2DCategoryTag::Layers);
         if (std::find(tab.expandedDataTreeNodeIds.begin(), tab.expandedDataTreeNodeIds.end(), pageId) ==
@@ -2191,6 +2292,80 @@ void Cad2DCreateNewLayer(DATASETTAB& tab) {
             tab.expandedDataTreeNodeIds.end()) {
             tab.expandedDataTreeNodeIds.push_back(layersFolderId);
         }
+    }
+    Cad2DPublishActiveLayerStatus(tab);
+}
+
+uint16_t Cad2DGetActiveLayerIndex(DATASETTAB& tab, uint64_t pageMemoryId) {
+    if (pageMemoryId == 0 || !tab.storageObjectsMutex) return 0;
+    std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+    ResolvedObject pageRes = FindLogicalObject(tab, pageMemoryId);
+    if (!pageRes || !pageRes.object || pageRes.object->isDeleted ||
+        pageRes.objectType != VishwakarmaStorage::ObjectType::Page2D) {
+        return 0;
+    }
+    const uint16_t idx = static_cast<const PAGE2D*>(pageRes.object)->activeLayerIndex;
+    if (FindLayer2DLocked(tab, pageMemoryId, idx) != nullptr) return idx;
+    return 0;
+}
+
+void Cad2DSetActiveLayer(DATASETTAB& tab, uint64_t layerMemoryId) {
+    if (layerMemoryId == 0 || !tab.storageObjectsMutex) return;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        ResolvedObject layerRes = FindGeometryObject2D(tab, layerMemoryId);
+        if (!layerRes || !layerRes.object || layerRes.object->isDeleted ||
+            layerRes.objectType != VishwakarmaStorage::ObjectType::Layer2D) {
+            return;
+        }
+        const auto* layer = static_cast<const Cad2DLayerRecordCPU*>(layerRes.object);
+        ResolvedObject pageRes = FindLogicalObject(tab, layer->memoryIDContainer);
+        if (!pageRes || !pageRes.object || pageRes.object->isDeleted ||
+            pageRes.objectType != VishwakarmaStorage::ObjectType::Page2D) {
+            return;
+        }
+        static_cast<PAGE2D*>(pageRes.object)->activeLayerIndex = layer->layerIndex;
+    }
+    Cad2DPublishActiveLayerStatus(tab);
+}
+
+void Cad2DPublishActiveLayerStatus(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex) return;
+    TabCad2DStorage::ActiveLayerStatusSnapshot snap{};
+    const uint64_t pageId = Cad2DIsActivePage2D(tab) ? Cad2DFindTargetPage2DMemoryId(tab) : 0;
+    if (pageId != 0) {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        snap.pageMemoryId = pageId;
+        uint16_t activeIdx = 0;
+        ResolvedObject pageRes = FindLogicalObject(tab, pageId);
+        if (pageRes && pageRes.object && !pageRes.object->isDeleted &&
+            pageRes.objectType == VishwakarmaStorage::ObjectType::Page2D) {
+            activeIdx = static_cast<const PAGE2D*>(pageRes.object)->activeLayerIndex;
+        }
+        const Cad2DLayerRecordCPU* layer = FindLayer2DLocked(tab, pageId, activeIdx);
+        if (!layer && activeIdx != 0) {
+            activeIdx = 0;
+            layer = FindLayer2DLocked(tab, pageId, 0);
+        }
+        snap.layerIndex = activeIdx;
+        if (layer) {
+            snap.isVisible = layer->isVisible;
+            snap.isLocked = layer->isLocked;
+            std::snprintf(snap.name, sizeof(snap.name), "%s",
+                layer->name[0] ? layer->name : "Default");
+        } else {
+            snap.isVisible = 1;
+            snap.isLocked = 0;
+            std::snprintf(snap.name, sizeof(snap.name), "Default");
+        }
+    }
+    const auto prev = tab.cad2d->activeLayerStatus.Read();
+    if (prev.pageMemoryId != snap.pageMemoryId ||
+        prev.layerIndex != snap.layerIndex ||
+        prev.isVisible != snap.isVisible ||
+        prev.isLocked != snap.isLocked ||
+        std::strncmp(prev.name, snap.name, sizeof(snap.name)) != 0) {
+        tab.cad2d->activeLayerStatus.Publish(snap);
     }
 }
 
@@ -2529,9 +2704,13 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                 const Cad2DLineType lt = r.lineType;
                 const uint16_t li = r.layerIndex;
                 const uint32_t pm = r.propertyMode;
+                const bool closed = r.isClosed != 0 && cnt >= 3;
                 hideAndSoftDelete(res);
                 for (uint32_t i = 1; i < cnt; ++i) {
                     pushNewLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, lw, lwm, col, lt, li, pm);
+                }
+                if (closed) {
+                    pushNewLine(pts[cnt - 1].x, pts[cnt - 1].y, pts[0].x, pts[0].y, lw, lwm, col, lt, li, pm);
                 }
                 break;
             }
@@ -2845,6 +3024,7 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DPolylineRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
             m->setPoints(orig.points.data(), orig.points.count());
+            m->isClosed = orig.isClosed;
             m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
             m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
             m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
@@ -3681,6 +3861,15 @@ void Cad2DGatherSnapPointsLocked(const DATASETTAB& tab, uint64_t container,
                 }
                 if (g.NearBox(p.x, p.y, p.x, p.y)) g.Offer(p.x, p.y, SnapKind::End, 14, r.memoryID);
             }
+            if (r.isClosed && cnt >= 3) {
+                const Cad2DPoint2D& p = pts[cnt - 1];
+                const Cad2DPoint2D& q = pts[0];
+                if (g.NearBox((std::min)(p.x, q.x), (std::min)(p.y, q.y),
+                    (std::max)(p.x, q.x), (std::max)(p.y, q.y))) {
+                    g.Offer((p.x + q.x) * 0.5, (p.y + q.y) * 0.5, SnapKind::Mid, 12, r.memoryID);
+                    scene.AddSegment(p.x, p.y, q.x, q.y, r.memoryID);
+                }
+            }
             break;
         }
         case VishwakarmaStorage::ObjectType::Polygon2D: {
@@ -3999,7 +4188,7 @@ void HandleDimensionCreationClick(DATASETTAB& tab, double xCU, double yCU) {
         dim->printThickness = 0.25f;
         dim->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
         dim->lineType = Cad2DLineType::Solid;
-        dim->layerIndex = 0;
+        dim->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
         dim->propertyMode = kCad2DPropertyModeAllByLayer;
         dim->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
         Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim);
@@ -4059,7 +4248,7 @@ void HandleRadiusDimCreationClick(DATASETTAB& tab, double xCU, double yCU) {
         dim->printThickness = 0.25f;
         dim->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
         dim->lineType = Cad2DLineType::Solid;
-        dim->layerIndex = 0;
+        dim->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
         dim->propertyMode = kCad2DPropertyModeAllByLayer;
         dim->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
         Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim);
@@ -4102,7 +4291,7 @@ void CommitLeaderDraft(DATASETTAB& tab) {
     ld->printThickness = 0.25f;
     ld->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
     ld->lineType = Cad2DLineType::Solid;
-    ld->layerIndex = 0;
+    ld->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
     ld->propertyMode = kCad2DPropertyModeAllByLayer;
     ld->schemaVersion = VishwakarmaStorage::kGeometry2DLeaderSchemaVersion;
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Leader2D, ld);
@@ -4607,6 +4796,10 @@ void Cad2DHandleSelectionClick(DATASETTAB& tab, double xCU, double yCU) {
                     consider(DistPointToSegment(xCU, yCU, pts[i - 1].x, pts[i - 1].y,
                         pts[i].x, pts[i].y), r.memoryID, r.memoryIDGenerator);
                 }
+                if (r.isClosed && cnt >= 3) {
+                    consider(DistPointToSegment(xCU, yCU, pts[cnt - 1].x, pts[cnt - 1].y,
+                        pts[0].x, pts[0].y), r.memoryID, r.memoryIDGenerator);
+                }
                 break;
             }
             case VishwakarmaStorage::ObjectType::Polygon2D: {
@@ -4801,6 +4994,10 @@ void Cad2DHandleMarqueeSelection(DATASETTAB& tab, double axCU, double ayCU, doub
                         return true;
                     }
                 }
+                if (r.isClosed && cnt >= 3 &&
+                    SegmentIntersectsBox2D(pts[cnt - 1].x, pts[cnt - 1].y, pts[0].x, pts[0].y, box)) {
+                    return true;
+                }
                 return false;
             }
             case VishwakarmaStorage::ObjectType::Polygon2D: {
@@ -4982,6 +5179,9 @@ void CollectTrimExtendBoundariesLocked(const DATASETTAB& tab, const TabCad2DStor
             const uint32_t cnt = r.points.count();
             for (uint32_t i = 1; i < cnt; ++i) {
                 out.segments.push_back({ pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, r.memoryID });
+            }
+            if (r.isClosed && cnt >= 3) {
+                out.segments.push_back({ pts[cnt - 1].x, pts[cnt - 1].y, pts[0].x, pts[0].y, r.memoryID });
             }
             break;
         }
@@ -5269,11 +5469,14 @@ bool FindNearestTrimTargetLocked(const DATASETTAB& tab, uint64_t container,
         }
         case VishwakarmaStorage::ObjectType::Polyline2D: {
             const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(entry.object);
+            if (forExtend && r.isClosed) break;
             const Cad2DPoint2D* pts = r.points.data();
             const uint32_t cnt = r.points.count();
-            for (uint32_t i = 1; i < cnt; ++i) {
-                const double d = DistPointToSegment(xCU, yCU, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
-                if (d < bestDist) { bestDist = d; out = { entry.objectType, entry.object, i - 1 }; }
+            const uint32_t segCount = (r.isClosed && cnt >= 3) ? cnt : (cnt >= 2 ? cnt - 1 : 0);
+            for (uint32_t i = 0; i < segCount; ++i) {
+                const uint32_t j = (i + 1) % cnt;
+                const double d = DistPointToSegment(xCU, yCU, pts[i].x, pts[i].y, pts[j].x, pts[j].y);
+                if (d < bestDist) { bestDist = d; out = { entry.objectType, entry.object, i }; }
             }
             break;
         }
@@ -5357,9 +5560,12 @@ void AppendTrimHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, dou
     case VishwakarmaStorage::ObjectType::Polyline2D: {
         const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(target.obj);
         const Cad2DPoint2D* pts = r.points.data();
-        if (target.segIndex + 1 < r.points.count()) {
+        const uint32_t cnt = r.points.count();
+        const uint32_t segCount = (r.isClosed && cnt >= 3) ? cnt : (cnt >= 2 ? cnt - 1 : 0);
+        if (target.segIndex < segCount) {
+            const uint32_t nextIdx = (target.segIndex + 1) % cnt;
             previewSeg({ pts[target.segIndex].x, pts[target.segIndex].y,
-                         pts[target.segIndex + 1].x, pts[target.segIndex + 1].y, r.memoryID });
+                         pts[nextIdx].x, pts[nextIdx].y, r.memoryID });
         }
         break;
     }
@@ -5473,6 +5679,7 @@ void AppendExtendHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, d
     }
     case VishwakarmaStorage::ObjectType::Polyline2D: {
         const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(target.obj);
+        if (r.isClosed) break;
         const uint32_t cnt = r.points.count();
         if (cnt < 2) break;
         const Cad2DPoint2D* pts = r.points.data();
@@ -5585,13 +5792,39 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
         case VishwakarmaStorage::ObjectType::Polyline2D: {
             auto* r = static_cast<Cad2DPolylineRecordCPU*>(target.obj);
             const uint32_t cnt = r->points.count();
-            if (target.segIndex + 1 >= cnt) return;
+            const bool wasClosed = r->isClosed != 0 && cnt >= 3;
+            const uint32_t segCount = wasClosed ? cnt : (cnt >= 2 ? cnt - 1 : 0);
+            if (target.segIndex >= segCount) return;
             std::vector<Cad2DPoint2D> pts(r->points.data(), r->points.data() + cnt);
             const uint32_t si = target.segIndex;
-            const Cad2DSnapSegment seg{ pts[si].x, pts[si].y, pts[si + 1].x, pts[si + 1].y, r->memoryID };
+            const uint32_t sj = (si + 1) % cnt;
+            const Cad2DSnapSegment seg{ pts[si].x, pts[si].y, pts[sj].x, pts[sj].y, r->memoryID };
             double tLo = 0.0, tHi = 1.0;
             if (!BracketSegmentTrim(seg, xCU, yCU, bounds, tLo, tHi)) return;
             const double dx = seg.bx - seg.ax, dy = seg.by - seg.ay;
+
+            if (wasClosed) {
+                std::vector<Cad2DPoint2D> openedPts;
+                openedPts.reserve(cnt + 2);
+                if (tHi < 1.0 - 1.0e-6) openedPts.push_back({ seg.ax + tHi * dx, seg.ay + tHi * dy });
+                for (uint32_t k = 1; k <= cnt; ++k) {
+                    openedPts.push_back(pts[(si + k) % cnt]);
+                }
+                if (tLo > 1.0e-6) openedPts.push_back({ seg.ax + tLo * dx, seg.ay + tLo * dy });
+
+                TransactionBegin(tab, Commands::EDIT_TRIM, TransactionKind::UserEdit);
+                if (openedPts.size() >= 2) {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, target.type);
+                    r->isClosed = 0;
+                    r->setPoints(openedPts);
+                    updateTarget();
+                } else {
+                    hideTarget();
+                }
+                TransactionCommit(tab);
+                break;
+            }
+
             std::vector<Cad2DPoint2D> leftPts(pts.begin(), pts.begin() + si + 1);
             if (tLo > 1.0e-6) leftPts.push_back({ seg.ax + tLo * dx, seg.ay + tLo * dy });
             std::vector<Cad2DPoint2D> rightPts;
@@ -5840,6 +6073,7 @@ void HandleExtend2DClick(DATASETTAB& tab, double xCU, double yCU) {
         }
         case VishwakarmaStorage::ObjectType::Polyline2D: {
             auto* r = static_cast<Cad2DPolylineRecordCPU*>(target.obj);
+            if (r->isClosed) return;
             const uint32_t cnt = r->points.count();
             if (cnt < 2) return;
             Cad2DPoint2D* pts = r->points.data();
@@ -5898,18 +6132,22 @@ struct Cad2DPointMapper {
 
 // Offset side for a polyline: +1 = left of the direction of travel, -1 = right, decided by which
 // side of the segment nearest to the pick point the pick falls on.
-bool PolylineOffsetSideFromPick(const std::vector<Cad2DPoint2D>& points, double px, double py,
-    double& outSign) {
+bool PolylineOffsetSideFromPick(const std::vector<Cad2DPoint2D>& points, bool isClosed,
+    double px, double py, double& outSign) {
+    const size_t n = points.size();
+    if (n < 2) return false;
+    const size_t segCount = (isClosed && n >= 3) ? n : (n - 1);
     double bestDist = 0.0;
-    size_t bestSegment = points.size(); // Sentinel: no segment found yet.
-    for (size_t i = 0; i + 1 < points.size(); ++i) {
+    size_t bestSegment = segCount; // Sentinel: no segment found yet.
+    for (size_t i = 0; i < segCount; ++i) {
+        const size_t j = (i + 1) % n;
         const double d = DistPointToSegment(px, py, points[i].x, points[i].y,
-            points[i + 1].x, points[i + 1].y);
-        if (bestSegment == points.size() || d < bestDist) { bestDist = d; bestSegment = i; }
+            points[j].x, points[j].y);
+        if (bestSegment == segCount || d < bestDist) { bestDist = d; bestSegment = i; }
     }
-    if (bestSegment == points.size()) return false;
+    if (bestSegment == segCount) return false;
     const Cad2DPoint2D& a = points[bestSegment];
-    const Cad2DPoint2D& b = points[bestSegment + 1];
+    const Cad2DPoint2D& b = points[(bestSegment + 1) % n];
     const double side = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
     if (std::abs(side) <= 1.0e-12) return false; // Pick exactly on the line: side undefined.
     outSign = side > 0.0 ? 1.0 : -1.0;
@@ -5928,16 +6166,19 @@ std::vector<Cad2DPoint2D> CleanPolylinePoints(const Cad2DPoint2D* points, uint32
     return cleaned;
 }
 
-// Offsets an open polyline to one side (sign: +1 left of travel, -1 right) with miter joins.
+// Offsets an open or closed polyline to one side (sign: +1 left of travel, -1 right) with miter joins.
 // Returns false when a segment is degenerate.
-bool OffsetPolylinePoints(const std::vector<Cad2DPoint2D>& points, double distance, double sign,
-    std::vector<Cad2DPoint2D>& outPoints) {
-    if (points.size() < 2) return false;
-    const size_t segmentCount = points.size() - 1;
+bool OffsetPolylinePoints(const std::vector<Cad2DPoint2D>& points, bool isClosed,
+    double distance, double sign, std::vector<Cad2DPoint2D>& outPoints) {
+    const size_t n = points.size();
+    if (n < 2) return false;
+    const bool closedLoop = isClosed && n >= 3;
+    const size_t segmentCount = closedLoop ? n : (n - 1);
     std::vector<Cad2DPoint2D> dirs(segmentCount);   // Unit segment directions.
     std::vector<Cad2DPoint2D> starts(segmentCount); // Offset segment start points.
     for (size_t i = 0; i < segmentCount; ++i) {
-        const double dx = points[i + 1].x - points[i].x, dy = points[i + 1].y - points[i].y;
+        const size_t j = (i + 1) % n;
+        const double dx = points[j].x - points[i].x, dy = points[j].y - points[i].y;
         const double len = std::hypot(dx, dy);
         if (len <= 1.0e-12) return false;
         dirs[i] = { dx / len, dy / len };
@@ -5945,23 +6186,31 @@ bool OffsetPolylinePoints(const std::vector<Cad2DPoint2D>& points, double distan
                       points[i].y + dirs[i].x * sign * distance };
     }
 
-    outPoints.resize(points.size());
-    outPoints.front() = starts.front();
-    outPoints.back() = { points.back().x - dirs.back().y * sign * distance,
-                         points.back().y + dirs.back().x * sign * distance };
-    for (size_t j = 1; j < segmentCount; ++j) {
-        const Cad2DPoint2D& d0 = dirs[j - 1];
-        const Cad2DPoint2D& d1 = dirs[j];
+    auto miterJoin = [&](size_t prevSeg, size_t nextSeg) -> Cad2DPoint2D {
+        const Cad2DPoint2D& d0 = dirs[prevSeg];
+        const Cad2DPoint2D& d1 = dirs[nextSeg];
         const double cross = d0.x * d1.y - d0.y * d1.x;
         if (std::abs(cross) <= 1.0e-9) { // Nearly collinear: plain perpendicular offset.
-            outPoints[j] = starts[j];
-            continue;
+            return starts[nextSeg];
         }
-        // Miter join: intersect offset lines (starts[j-1] + t*d0) and (starts[j] + u*d1).
-        const double wx = starts[j].x - starts[j - 1].x;
-        const double wy = starts[j].y - starts[j - 1].y;
+        const double wx = starts[nextSeg].x - starts[prevSeg].x;
+        const double wy = starts[nextSeg].y - starts[prevSeg].y;
         const double t = (wx * d1.y - wy * d1.x) / cross;
-        outPoints[j] = { starts[j - 1].x + d0.x * t, starts[j - 1].y + d0.y * t };
+        return { starts[prevSeg].x + d0.x * t, starts[prevSeg].y + d0.y * t };
+    };
+
+    outPoints.resize(n);
+    if (closedLoop) {
+        for (size_t j = 0; j < n; ++j) {
+            outPoints[j] = miterJoin((j + n - 1) % n, j);
+        }
+    } else {
+        outPoints.front() = starts.front();
+        outPoints.back() = { points.back().x - dirs.back().y * sign * distance,
+                             points.back().y + dirs.back().x * sign * distance };
+        for (size_t j = 1; j < segmentCount; ++j) {
+            outPoints[j] = miterJoin(j - 1, j);
+        }
     }
     return true;
 }
@@ -6040,10 +6289,15 @@ bool TransformLineGeometry(const Cad2DLineRecordCPU& r, const Cad2DTransformPara
 bool TransformPolylineGeometry(const Cad2DPolylineRecordCPU& r, const Cad2DTransformParams& tp,
     std::vector<Cad2DPoint2D>& outPoints) {
     if (tp.kind == Cad2DTransformKind::Offset) {
-        const std::vector<Cad2DPoint2D> cleaned = CleanPolylinePoints(r.points.data(), r.points.count());
+        std::vector<Cad2DPoint2D> cleaned = CleanPolylinePoints(r.points.data(), r.points.count());
+        const bool closed = r.isClosed != 0 && cleaned.size() >= 3;
+        if (closed && std::hypot(cleaned.back().x - cleaned.front().x,
+            cleaned.back().y - cleaned.front().y) <= 1.0e-12) {
+            cleaned.pop_back();
+        }
         double sign = 0.0;
-        if (!PolylineOffsetSideFromPick(cleaned, tp.p2x, tp.p2y, sign)) return false;
-        return OffsetPolylinePoints(cleaned, tp.offsetDistance, sign, outPoints);
+        if (!PolylineOffsetSideFromPick(cleaned, closed, tp.p2x, tp.p2y, sign)) return false;
+        return OffsetPolylinePoints(cleaned, closed, tp.offsetDistance, sign, outPoints);
     }
     const uint32_t cnt = r.points.count();
     const Cad2DPoint2D* pts = r.points.data();
@@ -6263,7 +6517,8 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
             if (TransformPolylineGeometry(r, tp, polyPts)) {
                 AppendPolylineLineRecords(polyPts.data(), (uint32_t)polyPts.size(),
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines,
+                    Cad2DLineType::Solid, r.isClosed != 0);
             }
             break;
         }
@@ -6485,6 +6740,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
                     c->setPoints(polyPts);
+                    c->isClosed = (r->isClosed != 0 && polyPts.size() >= 3) ? 1u : 0u;
                     c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
                     c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
                     c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
@@ -7590,6 +7846,7 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 std::vector<Cad2DPoint2D> mapped(cnt);
                 for (uint32_t i = 0; i < cnt; ++i) mapped[i] = mapPoint(pts[i].x, pts[i].y);
                 m->setPoints(mapped);
+                m->isClosed = r.isClosed;
                 m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
                 m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
                 m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
@@ -7712,7 +7969,7 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
     const ExtensionCommunications::ImportedAsset2DDefinition& src) {
     if (!tab.cad2d || !tab.storageObjectsMutex) return 0;
-    if (src.lines.empty() && src.texts.empty() && src.polygons.empty()) return 0;
+    if (src.lines.empty() && src.texts.empty() && src.polygons.empty() && src.polylines.empty()) return 0;
 
     std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
 
@@ -7774,6 +8031,22 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
         m->colorRGBA12 = kCad2DDefaultColorRGBA12;
         m->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
         appendLocked(VishwakarmaStorage::ObjectType::Polygon2D, m);
+    }
+    for (const auto& pline : src.polylines) {
+        if (pline.points.size() < 2) continue;
+        auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+        m->memoryIDGenerator = def->memoryID;
+        m->memoryIDContainer = 0;
+        std::vector<Cad2DPoint2D> pts;
+        pts.reserve(pline.points.size());
+        for (const auto& pt : pline.points) pts.push_back({ pt.x, pt.y });
+        m->setPoints(pts);
+        m->isClosed = (pline.isClosed && pts.size() >= 3) ? 1u : 0u;
+        m->printThickness = 1.0f;
+        m->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+        m->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        m->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
+        appendLocked(VishwakarmaStorage::ObjectType::Polyline2D, m);
     }
     return def->memoryID;
 }
@@ -7866,6 +8139,10 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         if (input.x == VK_RETURN && tab.cad2d->numericActive) {
             return CommitNumericInput2D(tab);
         }
+        if (input.x == VK_RETURN && tab.cad2d->polylineCreationMode.load(std::memory_order_acquire)) {
+            FinishOpenPendingPolylineDraft(tab);
+            return true;
+        }
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
             tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire)) {
             return true;
@@ -7901,6 +8178,13 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) &&
             tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
             return HandleLeaderCreationChar(tab, input.x);
+        }
+        if (tab.cad2d->polylineCreationMode.load(std::memory_order_acquire) &&
+            !tab.cad2d->numericActive && !tab.isCtrlDown &&
+            (input.x == 'c' || input.x == 'C')) {
+            if (CloseAndCommitPendingPolylineDraft(tab)) {
+                return true;
+            }
         }
         if (HandleNumericInputChar2D(tab, input.x)) {
             return true;
@@ -8140,7 +8424,9 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         return true;
     case ACTION_TYPE::RBUTTONDOWN:
         tab.mouseRightDown = true;
-        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
+        if (tab.cad2d->polylineCreationMode.load(std::memory_order_acquire)) {
+            FinishOpenPendingPolylineDraft(tab);
+        } else if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
             if (!tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
                 bool canEnterText = false;
                 {

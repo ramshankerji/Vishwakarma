@@ -216,6 +216,7 @@ enum class UITextID : uint32_t
     PropDimVertical = 1509,
     PropDimAligned = 1510,
     PropDimRadius = 1511,
+    PropClosed = 1512,
     SNAP2D_END = 1089496252,
     SNAP3D_END = 1415961681,
     SNAP2D_ORTHO = 1742594271,

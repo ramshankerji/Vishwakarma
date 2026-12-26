@@ -45,6 +45,8 @@ constexpr size_t    kMaxProfileDesignationBytes = 64; // Longest catalog designa
 constexpr size_t    kMaxImported2DLines    = 4'000'000;
 constexpr size_t    kMaxImported2DTexts    = 500'000;
 constexpr size_t    kMaxImported2DPolygons = 500'000;
+constexpr size_t    kMaxImported2DPolylines = 500'000;
+constexpr size_t    kMaxImported2DPolylinePoints = 200'000;
 constexpr size_t    kMaxImported2DTextBytes = 4096;            // Per text element.
 constexpr uint32_t  kMaxPolygonSegments = 512;
 constexpr size_t    kMaxImported2DAssetDefinitions = 8'192;
@@ -464,6 +466,28 @@ bool ConvertValidated2DPolygon(const vishwakarma::extension::v1::Page2DPolygon& 
     return true;
 }
 
+bool ConvertValidated2DPolyline(const vishwakarma::extension::v1::Page2DPolyline& polyline,
+    std::vector<ImportedPage2DPolyline>& out, std::string& error) {
+    const int count = polyline.points_size();
+    if (count < 2 || static_cast<size_t>(count) > kMaxImported2DPolylinePoints) {
+        error = "Worker sent a 2D polyline with invalid point count";
+        return false;
+    }
+    ImportedPage2DPolyline converted;
+    converted.points.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const auto& pt = polyline.points(i);
+        if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+            error = "Worker sent a 2D polyline with non-finite coordinates";
+            return false;
+        }
+        converted.points.push_back({ pt.x(), pt.y() });
+    }
+    converted.isClosed = polyline.is_closed() && converted.points.size() >= 3;
+    out.push_back(std::move(converted));
+    return true;
+}
+
 bool AppendValidatedPage2DBatch(const vishwakarma::extension::v1::CreatePage2DBatch& batch,
     ImportedPage2DContent& content, std::string& error) {
     if (content.lines.size() + batch.lines_size() > kMaxImported2DLines) {
@@ -478,6 +502,10 @@ bool AppendValidatedPage2DBatch(const vishwakarma::extension::v1::CreatePage2DBa
         error = "Worker exceeded the 2D polygon cap";
         return false;
     }
+    if (content.polylines.size() + batch.polylines_size() > kMaxImported2DPolylines) {
+        error = "Worker exceeded the 2D polyline cap";
+        return false;
+    }
     for (const auto& line : batch.lines()) {
         if (!ConvertValidated2DLine(line, content.lines, error)) return false;
     }
@@ -486,6 +514,9 @@ bool AppendValidatedPage2DBatch(const vishwakarma::extension::v1::CreatePage2DBa
     }
     for (const auto& polygon : batch.polygons()) {
         if (!ConvertValidated2DPolygon(polygon, content.polygons, error)) return false;
+    }
+    for (const auto& polyline : batch.polylines()) {
+        if (!ConvertValidated2DPolyline(polyline, content.polylines, error)) return false;
     }
     return true;
 }
@@ -502,7 +533,7 @@ bool AppendValidatedAsset2DBatch(const vishwakarma::extension::v1::CreateAsset2D
     }
     for (const auto& definition : batch.definitions()) {
         const size_t masterCount = (size_t)definition.lines_size() +
-            definition.texts_size() + definition.polygons_size();
+            definition.texts_size() + definition.polygons_size() + definition.polylines_size();
         if (masterCount == 0 || masterCount > kMaxImported2DAssetMasters) {
             error = "Worker sent an asset definition with no / too many master elements";
             return false;
@@ -523,6 +554,9 @@ bool AppendValidatedAsset2DBatch(const vishwakarma::extension::v1::CreateAsset2D
         }
         for (const auto& polygon : definition.polygons()) {
             if (!ConvertValidated2DPolygon(polygon, out.polygons, error)) return false;
+        }
+        for (const auto& polyline : definition.polylines()) {
+            if (!ConvertValidated2DPolyline(polyline, out.polylines, error)) return false;
         }
         content.assetDefinitions.push_back(std::move(out));
     }
@@ -787,10 +821,12 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
     }
     content->assetInserts = std::move(validInserts);
 
-    const size_t total = content->lines.size() + content->texts.size() + content->polygons.size();
+    const size_t total = content->lines.size() + content->texts.size() +
+                         content->polygons.size() + content->polylines.size();
     WriteImportResultMarker(kDxfImporter, "OK: " + std::to_string(content->lines.size()) + " lines, " +
                             std::to_string(content->texts.size()) + " texts, " +
                             std::to_string(content->polygons.size()) + " polygons, " +
+                            std::to_string(content->polylines.size()) + " polylines, " +
                             std::to_string(content->assetDefinitions.size()) + " assets (" +
                             std::to_string(content->assetInserts.size()) + " inserts) from " +
                             Utf8FromWide(*path));
