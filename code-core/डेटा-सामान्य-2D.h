@@ -189,17 +189,19 @@ struct ArenaUtf8Text {
         return p ? std::string_view(p, blob.size) : std::string_view{};
     }
 
-    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, const char* src, uint32_t byteLen) {
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, const char* src, uint32_t byteLen,
+        DynamicBlobSlotKind kind = DynamicBlobSlotKind::TextUtf8, uint16_t subIndex = 0) {
         release();
         if (!src || byteLen == 0) return;
         if (byteLen > Optional64::kMaxDynamicPropertyBytes) return;
         std::byte* dst = cpu.AllocateDynamicBlob(byteLen, memoryGroupNo,
-            ownerMemoryID, DynamicBlobSlotKind::TextUtf8, 0);
+            ownerMemoryID, kind, subIndex);
         std::memcpy(dst, src, byteLen);
         blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), byteLen };
     }
-    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, std::string_view sv) {
-        assign(memoryGroupNo, ownerMemoryID, sv.data(), static_cast<uint32_t>(sv.size()));
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, std::string_view sv,
+        DynamicBlobSlotKind kind = DynamicBlobSlotKind::TextUtf8, uint16_t subIndex = 0) {
+        assign(memoryGroupNo, ownerMemoryID, sv.data(), static_cast<uint32_t>(sv.size()), kind, subIndex);
     }
 
     void release() {
@@ -208,6 +210,299 @@ struct ArenaUtf8Text {
         }
         blob = { राम::kInvalidChunkIndex, 0, 0 };
     }
+};
+
+struct ArenaDoubleArray {
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 };
+
+    uint32_t count() const { return blob.size / static_cast<uint32_t>(sizeof(double)); }
+    bool empty() const { return count() == 0; }
+
+    const double* data() const {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const double*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    double* data() {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<double*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID,
+        const double* src, uint32_t n, DynamicBlobSlotKind kind, uint16_t subIndex = 0) {
+        release();
+        if (!src || n == 0) return;
+        const uint64_t bytes = static_cast<uint64_t>(n) * sizeof(double);
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, kind, subIndex);
+        std::memcpy(dst, src, static_cast<size_t>(bytes));
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+enum class Cad2DHatchPattern : uint16_t {
+    Solid      = 0,
+    Ansi31     = 1,
+    Ansi32     = 2,
+    Cross      = 3,
+    DiagCross  = 4,
+    Horizontal = 5,
+    Vertical   = 6,
+    Dots       = 7,
+};
+
+struct ArenaHatchLoops {
+    // Packed layout: uint32_t loopCount, uint32_t totalPts, uint32_t starts[loopCount + 1],
+    // padded to 8B, then Cad2DPoint2D pts[totalPts]. Loop 0 = outer CCW, loops 1..N-1 = holes CW.
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 };
+
+    const uint8_t* raw() const {
+        if (blob.size < 8 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const uint8_t*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    uint32_t loopCount() const {
+        const uint8_t* p = raw();
+        return p ? *reinterpret_cast<const uint32_t*>(p) : 0u;
+    }
+    uint32_t totalPointCount() const {
+        const uint8_t* p = raw();
+        return p ? *reinterpret_cast<const uint32_t*>(p + 4) : 0u;
+    }
+    const uint32_t* starts() const {
+        const uint8_t* p = raw();
+        return p ? reinterpret_cast<const uint32_t*>(p + 8) : nullptr;
+    }
+    const Cad2DPoint2D* points() const {
+        const uint8_t* p = raw();
+        if (!p) return nullptr;
+        const uint32_t lc = *reinterpret_cast<const uint32_t*>(p);
+        const size_t off = (static_cast<size_t>(8 + (lc + 1) * 4) + 7ULL) & ~7ULL;
+        if (off > blob.size) return nullptr;
+        return reinterpret_cast<const Cad2DPoint2D*>(p + off);
+    }
+    void unpack(std::vector<std::vector<Cad2DPoint2D>>& out) const {
+        out.clear();
+        const uint32_t lc = loopCount();
+        const uint32_t tc = totalPointCount();
+        const uint32_t* st = starts();
+        const Cad2DPoint2D* pts = points();
+        if (lc == 0 || !st || !pts) return;
+        out.reserve(lc);
+        for (uint32_t i = 0; i < lc; ++i) {
+            const uint32_t a = st[i], b = st[i + 1];
+            if (b > tc || b < a) break;
+            out.emplace_back(pts + a, pts + b);
+        }
+    }
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID,
+        const std::vector<std::vector<Cad2DPoint2D>>& loops) {
+        release();
+        if (loops.empty()) return;
+        uint32_t total = 0;
+        for (const auto& l : loops) total += static_cast<uint32_t>(l.size());
+        if (total == 0) return;
+        const uint32_t lc = static_cast<uint32_t>(loops.size());
+        const size_t ptsOff = (static_cast<size_t>(8 + (lc + 1) * 4) + 7ULL) & ~7ULL;
+        const uint64_t bytes = ptsOff + static_cast<uint64_t>(total) * sizeof(Cad2DPoint2D);
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::HatchLoops, 0);
+        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
+        std::memset(p, 0, ptsOff);
+        *reinterpret_cast<uint32_t*>(p) = lc;
+        *reinterpret_cast<uint32_t*>(p + 4) = total;
+        uint32_t* st = reinterpret_cast<uint32_t*>(p + 8);
+        Cad2DPoint2D* pts = reinterpret_cast<Cad2DPoint2D*>(p + ptsOff);
+        uint32_t cur = 0;
+        for (uint32_t i = 0; i < lc; ++i) {
+            st[i] = cur;
+            const auto& l = loops[i];
+            if (!l.empty()) std::memcpy(pts + cur, l.data(), l.size() * sizeof(Cad2DPoint2D));
+            cur += static_cast<uint32_t>(l.size());
+        }
+        st[lc] = cur;
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+struct Cad2DNurbsControlPoint {
+    double x = 0.0;
+    double y = 0.0;
+    double weight = 1.0;
+};
+
+struct ArenaNurbsControlPointArray {
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 };
+
+    uint32_t count() const { return blob.size / static_cast<uint32_t>(sizeof(Cad2DNurbsControlPoint)); }
+    bool empty() const { return count() == 0; }
+    const Cad2DNurbsControlPoint* data() const {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const Cad2DNurbsControlPoint*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    Cad2DNurbsControlPoint* data() {
+        if (blob.size == 0 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<Cad2DNurbsControlPoint*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID,
+        const Cad2DNurbsControlPoint* src, uint32_t n) {
+        release();
+        if (!src || n == 0) return;
+        const uint64_t bytes = static_cast<uint64_t>(n) * sizeof(Cad2DNurbsControlPoint);
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::NurbsControlPoints, 0);
+        std::memcpy(dst, src, static_cast<size_t>(bytes));
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+struct Cad2DTableMerge {
+    uint16_t row = 0;
+    uint16_t col = 0;
+    uint16_t rowSpan = 1;
+    uint16_t colSpan = 1;
+};
+
+struct ArenaTableLayoutBlob {
+    // Layout: uint32_t colCount, rowCount, mergeCount, pad; float colW[colCount]; float rowH[rowCount]; Cad2DTableMerge merges[mergeCount]
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 };
+
+    const uint8_t* raw() const {
+        if (blob.size < 16 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const uint8_t*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    void unpack(std::vector<float>& colW, std::vector<float>& rowH, std::vector<Cad2DTableMerge>& merges) const {
+        colW.clear(); rowH.clear(); merges.clear();
+        const uint8_t* p = raw();
+        if (!p) return;
+        const uint32_t cc = *reinterpret_cast<const uint32_t*>(p);
+        const uint32_t rc = *reinterpret_cast<const uint32_t*>(p + 4);
+        const uint32_t mc = *reinterpret_cast<const uint32_t*>(p + 8);
+        const size_t colOff = 16;
+        const size_t rowOff = colOff + static_cast<size_t>(cc) * sizeof(float);
+        const size_t mOff = (rowOff + static_cast<size_t>(rc) * sizeof(float) + 3ULL) & ~3ULL;
+        if (mOff + static_cast<size_t>(mc) * sizeof(Cad2DTableMerge) > blob.size) return;
+        if (cc > 0) colW.assign(reinterpret_cast<const float*>(p + colOff), reinterpret_cast<const float*>(p + colOff) + cc);
+        if (rc > 0) rowH.assign(reinterpret_cast<const float*>(p + rowOff), reinterpret_cast<const float*>(p + rowOff) + rc);
+        if (mc > 0) merges.assign(reinterpret_cast<const Cad2DTableMerge*>(p + mOff), reinterpret_cast<const Cad2DTableMerge*>(p + mOff) + mc);
+    }
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID,
+        const std::vector<float>& colW, const std::vector<float>& rowH, const std::vector<Cad2DTableMerge>& merges) {
+        release();
+        const uint32_t cc = static_cast<uint32_t>(colW.size());
+        const uint32_t rc = static_cast<uint32_t>(rowH.size());
+        const uint32_t mc = static_cast<uint32_t>(merges.size());
+        const size_t colOff = 16;
+        const size_t rowOff = colOff + static_cast<size_t>(cc) * sizeof(float);
+        const size_t mOff = (rowOff + static_cast<size_t>(rc) * sizeof(float) + 3ULL) & ~3ULL;
+        const uint64_t bytes = mOff + static_cast<uint64_t>(mc) * sizeof(Cad2DTableMerge);
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::TableLayout, 0);
+        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
+        std::memset(p, 0, static_cast<size_t>(bytes));
+        *reinterpret_cast<uint32_t*>(p) = cc;
+        *reinterpret_cast<uint32_t*>(p + 4) = rc;
+        *reinterpret_cast<uint32_t*>(p + 8) = mc;
+        if (cc > 0) std::memcpy(p + colOff, colW.data(), cc * sizeof(float));
+        if (rc > 0) std::memcpy(p + rowOff, rowH.data(), rc * sizeof(float));
+        if (mc > 0) std::memcpy(p + mOff, merges.data(), mc * sizeof(Cad2DTableMerge));
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+struct ArenaTableCellsBlob {
+    // Layout: uint32_t cellCount; uint32_t offsets[cellCount + 1]; char utf8[offsets[cellCount]]
+    ByteArrayData blob{ राम::kInvalidChunkIndex, 0, 0 };
+
+    const uint8_t* raw() const {
+        if (blob.size < 4 || blob.chunkIndex == राम::kInvalidChunkIndex) return nullptr;
+        return reinterpret_cast<const uint8_t*>(cpu.AddressOf(blob.chunkIndex, blob.offset));
+    }
+    uint32_t cellCount() const {
+        const uint8_t* p = raw();
+        return p ? *reinterpret_cast<const uint32_t*>(p) : 0u;
+    }
+    std::string_view cellView(uint32_t index) const {
+        const uint8_t* p = raw();
+        if (!p) return {};
+        const uint32_t n = *reinterpret_cast<const uint32_t*>(p);
+        if (index >= n) return {};
+        const size_t strBase = 4 + static_cast<size_t>(n + 1) * 4;
+        if (strBase > blob.size) return {};
+        const uint32_t* off = reinterpret_cast<const uint32_t*>(p + 4);
+        const uint32_t a = off[index], b = off[index + 1];
+        if (b < a || strBase + b > blob.size) return {};
+        return std::string_view(reinterpret_cast<const char*>(p + strBase + a), b - a);
+    }
+    void unpack(std::vector<std::string>& out) const {
+        out.clear();
+        const uint32_t n = cellCount();
+        out.reserve(n);
+        for (uint32_t i = 0; i < n; ++i) out.emplace_back(cellView(i));
+    }
+    void assign(uint32_t memoryGroupNo, uint64_t ownerMemoryID, const std::vector<std::string>& cells) {
+        release();
+        if (cells.empty()) return;
+        const uint32_t n = static_cast<uint32_t>(cells.size());
+        uint32_t totalBytes = 0;
+        for (const auto& s : cells) totalBytes += static_cast<uint32_t>(s.size());
+        const size_t strBase = 4 + static_cast<size_t>(n + 1) * 4;
+        const uint64_t bytes = strBase + totalBytes;
+        if (bytes > Optional64::kMaxDynamicPropertyBytes) return;
+        std::byte* dst = cpu.AllocateDynamicBlob(static_cast<uint32_t>(bytes), memoryGroupNo,
+            ownerMemoryID, DynamicBlobSlotKind::TableCells, 0);
+        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
+        *reinterpret_cast<uint32_t*>(p) = n;
+        uint32_t* off = reinterpret_cast<uint32_t*>(p + 4);
+        char* strDst = reinterpret_cast<char*>(p + strBase);
+        uint32_t cur = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            off[i] = cur;
+            const auto& s = cells[i];
+            if (!s.empty()) std::memcpy(strDst + cur, s.data(), s.size());
+            cur += static_cast<uint32_t>(s.size());
+        }
+        off[n] = cur;
+        blob = { cpu.ChunkIndexOf(dst), cpu.OffsetInChunkOf(dst), static_cast<uint32_t>(bytes) };
+    }
+    void release() {
+        if (blob.size != 0 && blob.chunkIndex != राम::kInvalidChunkIndex) {
+            cpu.Free(cpu.AddressOf(blob.chunkIndex, blob.offset));
+        }
+        blob = { राम::kInvalidChunkIndex, 0, 0 };
+    }
+};
+
+enum class Cad2DArrayKind : uint8_t {
+    Rectangular = 0,
+    Polar       = 1,
 };
 
 /* ALL NINE 2D RECORD TYPES DERIVE META_DATA AND LIVE IN THE CPU RAM ARENA (ArenaPageType::World2D).
@@ -521,8 +816,218 @@ struct Cad2DAssetInsertRecordCPU : META_DATA {
     bool decode(const std::vector<uint8_t>& payload, uint64_t& outDefinitionId);
 };
 
+// ---- Option A 2D Engineering Primitives (ArenaPageType::World2D, trivially destructible) ----
+
+struct Cad2DHatchRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Hatch2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DHatchSchemaVersion;
+    Cad2DHatchRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Hatch2D); }
+    ArenaHatchLoops loops;
+    double originX = 0.0;
+    double originY = 0.0;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float patternScale = 1.0f;
+    float patternAngleDeg = 0.0f;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    uint8_t flags = 0;
+    Cad2DHatchPattern pattern = Cad2DHatchPattern::Ansi31;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+
+    void setLoops(const std::vector<std::vector<Cad2DPoint2D>>& src) {
+        loops.assign(cpu.MemoryGroupOf(this), memoryID, src);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DNurbsRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Nurbs2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DNurbsSchemaVersion;
+    Cad2DNurbsRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Nurbs2D); }
+    ArenaNurbsControlPointArray controlPoints;
+    ArenaDoubleArray knots; // Empty = canonical clamped/periodic uniform knots.
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+    uint8_t degree = 3;
+    uint8_t isClosed = 0;
+
+    void setControlPoints(const std::vector<Cad2DNurbsControlPoint>& src) {
+        controlPoints.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()));
+    }
+    void setKnots(const std::vector<double>& src) {
+        knots.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()),
+            DynamicBlobSlotKind::NurbsKnots, 0);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DGridRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Grid2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DGridSchemaVersion;
+    Cad2DGridRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Grid2D); }
+    double originX = 0.0;
+    double originY = 0.0;
+    double rotationRadians = 0.0;
+    ArenaDoubleArray xSpacings;
+    ArenaDoubleArray ySpacings;
+    ArenaUtf8Text xLabels;
+    ArenaUtf8Text yLabels;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    float bubbleRadiusCU = 400.0f;
+    float extensionCU = 1200.0f;
+    float textHeightCU = 350.0f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Center;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+    uint8_t bubbleSides = 0x0Fu; // bit0=Bottom, bit1=Top, bit2=Left, bit3=Right
+
+    void setXSpacings(const std::vector<double>& src) {
+        xSpacings.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()),
+            DynamicBlobSlotKind::GridSpacings, 0);
+    }
+    void setYSpacings(const std::vector<double>& src) {
+        ySpacings.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()),
+            DynamicBlobSlotKind::GridSpacings, 1);
+    }
+    void setXLabels(std::string_view sv) {
+        xLabels.assign(cpu.MemoryGroupOf(this), memoryID, sv, DynamicBlobSlotKind::GridLabels, 0);
+    }
+    void setYLabels(std::string_view sv) {
+        yLabels.assign(cpu.MemoryGroupOf(this), memoryID, sv, DynamicBlobSlotKind::GridLabels, 1);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DRevCloudRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::RevCloud2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DRevCloudSchemaVersion;
+    Cad2DRevCloudRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::RevCloud2D); }
+    ArenaPoint2DArray points;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    float arcLengthCU = 15.0f;
+    float bulgeRatio = 0.5f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+    uint8_t isClosed = 1;
+    uint8_t invertBulge = 0;
+
+    void setPoints(const std::vector<Cad2DPoint2D>& src) {
+        points.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()));
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DTableRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Table2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DTableSchemaVersion;
+    Cad2DTableRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Table2D); }
+    double x = 0.0;
+    double y = 0.0;
+    float rotationRadians = 0.0f;
+    uint16_t rowCount = 3;
+    uint16_t colCount = 3;
+    float defaultColWidthCU = 30.0f;
+    float defaultRowHeightCU = 8.0f;
+    float textHeightCU = 3.5f;
+    float cellPaddingCU = 1.5f;
+    uint8_t headerRowCount = 1;
+    uint8_t tableFlags = 0;
+    // Transient UI cursor for Properties Pane cell editing (not persisted).
+    uint16_t activeEditRow = 0;
+    uint16_t activeEditCol = 0;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+    ArenaTableLayoutBlob layoutBlob;
+    ArenaTableCellsBlob cellsBlob;
+
+    void setLayout(const std::vector<float>& colW, const std::vector<float>& rowH,
+        const std::vector<Cad2DTableMerge>& merges) {
+        layoutBlob.assign(cpu.MemoryGroupOf(this), memoryID, colW, rowH, merges);
+    }
+    void setCells(const std::vector<std::string>& cells) {
+        cellsBlob.assign(cpu.MemoryGroupOf(this), memoryID, cells);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DParagraphRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Paragraph2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DParagraphSchemaVersion;
+    Cad2DParagraphRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Paragraph2D); }
+    double x = 0.0;
+    double y = 0.0;
+    float textHeightCU = 3.5f;
+    float rotationRadians = 0.0f;
+    float boxWidthCU = 60.0f;
+    float lineSpacingFactor = 1.25f;
+    float borderPaddingCU = 1.5f;
+    uint32_t font = 0;
+    Cad2DTextJustification justification = Cad2DTextJustification::TopLeft;
+    uint8_t showBorder = 0;
+    ArenaUtf8Text text;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+
+    void setText(std::string_view sv) {
+        text.assign(cpu.MemoryGroupOf(this), memoryID, sv);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+// Parametric associative Array2D generator (Option 1B). Virtual container owning prototype + copies
+// via memoryIDGenerator = this->memoryID (same container model as Asset2DInsert).
+struct Cad2DArrayRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Array2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kArray2DSchemaVersion;
+    Cad2DArrayRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Array2D); }
+    Cad2DArrayKind arrayKind = Cad2DArrayKind::Rectangular;
+    uint8_t polarUseStepAngle = 0;
+    uint8_t polarRotateItems = 1;
+    uint8_t pad0 = 0;
+    uint32_t rows = 2;
+    uint32_t cols = 3;
+    double spacingXCU = 20.0;
+    double spacingYCU = 20.0;
+    double angleDeg = 0.0;
+    uint32_t polarCount = 6;
+    uint32_t prototypeCount = 0;
+    double polarCenterXCU = 0.0;
+    double polarCenterYCU = 0.0;
+    double polarTotalAngleDeg = 360.0;
+    double polarStepAngleDeg = 60.0;
+    double prototypeCentroidXCU = 0.0;
+    double prototypeCentroidYCU = 0.0;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
 // Arena decommit never invokes C++ destructors (notifyTabClosed decommits whole 4 MB chunks).
-// Asserting trivial destructibility guarantees zero CRT-heap leaks across all nine 2D types.
+// Asserting trivial destructibility guarantees zero CRT-heap leaks across all 2D types.
 static_assert(std::is_trivially_destructible_v<Cad2DLineRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DPolylineRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DPolygonRecordCPU>);
@@ -537,6 +1042,13 @@ static_assert(std::is_trivially_destructible_v<Cad2DDimensionRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DLeaderRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetDefinitionRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetInsertRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DHatchRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DNurbsRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DGridRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DRevCloudRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DTableRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DParagraphRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DArrayRecordCPU>);
 
 /* ================================================================================================
    PART 2 - THE ORIGINAL 2D SCHEMA. NOT IN SERVICE. KEPT FOR THE MERGE.

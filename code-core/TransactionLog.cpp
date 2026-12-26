@@ -189,7 +189,9 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                     if (objType == ObjectType::Text2D) {
                         dirtyTextContainers2D.insert(obj->memoryIDContainer);
                     } else {
-                        if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                        if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D ||
+                            objType == ObjectType::Grid2D || objType == ObjectType::Table2D ||
+                            objType == ObjectType::Paragraph2D) {
                             dirtyTextContainers2D.insert(obj->memoryIDContainer);
                         }
                         CommandToCopyThread2D cmd{};
@@ -229,7 +231,9 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                         if (objType == ObjectType::Text2D) {
                             dirtyTextContainers2D.insert(obj->memoryIDContainer);
                         } else {
-                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D ||
+                                objType == ObjectType::Grid2D || objType == ObjectType::Table2D ||
+                                objType == ObjectType::Paragraph2D) {
                                 dirtyTextContainers2D.insert(obj->memoryIDContainer);
                             }
                             CommandToCopyThread2D cmd{};
@@ -243,7 +247,9 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                         if (objType == ObjectType::Text2D) {
                             dirtyTextContainers2D.insert(obj->memoryIDContainer);
                         } else {
-                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D ||
+                                objType == ObjectType::Grid2D || objType == ObjectType::Table2D ||
+                                objType == ObjectType::Paragraph2D) {
                                 dirtyTextContainers2D.insert(obj->memoryIDContainer);
                             }
                             CommandToCopyThread2D cmd{};

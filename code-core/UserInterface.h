@@ -507,6 +507,11 @@ constexpr uint32_t kIconSnapMemberMid = 1365587230u;
 constexpr uint32_t kIconSnapEdgeMid = 2576371696u;
 constexpr uint32_t kIconSnapFaceCenter = 4274121661u;
 constexpr uint32_t kIconSnapObjectDefined = 4127554659u;
+constexpr uint32_t kIconSnapGridObject = 3204314225u;
+
+// UIAction IDs for Tool Settings pane Array2D Apply/Cancel buttons.
+constexpr uint32_t kCommitArray2DUIAction = 0xE0000040u;
+constexpr uint32_t kCancelArray2DUIAction = 0xE0000041u;
 constexpr uint32_t kIconSnapAmbientGrid = 1809721117u;
 constexpr uint32_t kIconSnapWorkPlaneX = 3153611554u;
 constexpr uint32_t kIconSnapWorkPlaneY = 1979457375u;
@@ -544,6 +549,7 @@ constexpr SnapCommandBinding kSnapCommandBindings[] = {
     { Commands::SNAP2D_TANGENT,        false, SnapBindingKind::MaskBit, (uint8_t)SnapKind::Tangent },
     { Commands::SNAP2D_NEAREST,        false, SnapBindingKind::MaskBit, (uint8_t)SnapKind::Nearest },
     { Commands::SNAP2D_INSERTION,      false, SnapBindingKind::MaskBit, (uint8_t)SnapKind::Insertion },
+    { Commands::SNAP2D_GRID_OBJECT,    false, SnapBindingKind::MaskBit, (uint8_t)SnapKind::GridObject },
 
     { Commands::SNAP3D_TOGGLE,         true,  SnapBindingKind::MasterSwitch,  0 },
     { Commands::SNAP3D_ORTHO,          true,  SnapBindingKind::Ortho,         0 },
@@ -624,20 +630,21 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_ELLIPSE,        UITextID::CREATE_ELLIPSE, UIIconForCommand(Commands::CREATE_ELLIPSE), 1, 3, 2, 0, true, true, 1 , 5 },
     // Nurbs are very powerfull!
     // They generalize Bezier Curves, B-Splines, Conic Sections (Circle/ellipses/parabola/hyperbola)
-    { Commands::CREATE_NURBS,           UITextID::CREATE_NURBS, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
+    { Commands::CREATE_NURBS,           UITextID::CREATE_NURBS, UIIconForCommand(Commands::CREATE_NURBS), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_TEXT,            UITextID::CREATE_TEXT, U'x', 1, 3, 1, 0, true, true, 1 , 5 },
-    { Commands::CREATE_SPECIALTEXT,     UITextID::CREATE_SPECIALTEXT, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
+    { Commands::CREATE_SPECIALTEXT,     UITextID::CREATE_SPECIALTEXT, UIIconForCommand(Commands::CREATE_SPECIALTEXT), 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_DIMENSION,       UITextID::CREATE_DIMENSION, UIIconForCommand(Commands::CREATE_DIMENSION), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_LEADER,          UITextID::CREATE_LEADER, UIIconForCommand(Commands::CREATE_LEADER), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_RADIUS,          UITextID::CREATE_RADIUS, UIIconForCommand(Commands::CREATE_RADIUS), 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_BLOCK,           UITextID::CREATE_BLOCK, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
-    { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
+    { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, UIIconForCommand(Commands::CREATE_CLOUD), 1, 3, 1, 0, true, true, 1 , 5 },
 
-    { Commands::CREATE_HATCH,           UITextID::CREATE_HATCH, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
-    { Commands::CREATE_ARRAY,           UITextID::CREATE_ARRAY, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
-    { Commands::CREATE_GRID2D,          UITextID::CREATE_GRID2D, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
-    { Commands::CREATE_ASSET2D,         UITextID::CREATE_ASSET2D, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
-    { Commands::INSERT_ASSET2D,         UITextID::INSERT_ASSET2D, U'x', 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_HATCH,           UITextID::CREATE_HATCH, UIIconForCommand(Commands::CREATE_HATCH), 1, 3, 2, 0, true, true, 1 , 5 },
+    { Commands::CREATE_ARRAY,           UITextID::CREATE_ARRAY, UIIconForCommand(Commands::CREATE_ARRAY), 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_GRID2D,          UITextID::CREATE_GRID2D, UIIconForCommand(Commands::CREATE_GRID2D), 1, 3, 1, 0, true, true, 1 , 5 },
+    { Commands::CREATE_TABLE,           UITextID::CREATE_TABLE, UIIconForCommand(Commands::CREATE_TABLE), 1, 3, 2, 0, true, true, 1 , 5 },
+    { Commands::CREATE_ASSET2D,         UITextID::CREATE_ASSET2D, U'x', 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::INSERT_ASSET2D,         UITextID::INSERT_ASSET2D, U'x', 1, 3, 1, 0, true, true, 1 , 5 },
 
     // SubGroup: Modify
     { Commands::EDIT_COPY,              UITextID::EDIT_COPY, U'x', 1, 3, 0, 0, true, true, 1 , 3 },
@@ -673,6 +680,7 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::SNAP2D_PERPENDICULAR,   UITextID::SNAP2D_PERPENDICULAR, SVGIconRenderer::IconForID(kIconSnapPerpendicular), 1, 3, 0, 0, true, true, 1 , 24 },
     { Commands::SNAP2D_TANGENT,         UITextID::SNAP2D_TANGENT, SVGIconRenderer::IconForID(kIconSnapTangent), 1, 3, 1, 0, true, true, 1 , 24 },
     { Commands::SNAP2D_NEAREST,         UITextID::SNAP2D_NEAREST, SVGIconRenderer::IconForID(kIconSnapNearest), 1, 3, 2, 0, true, true, 1 , 24 },
+    { Commands::SNAP2D_GRID_OBJECT,     UITextID::SNAP2D_GRID_OBJECT, SVGIconRenderer::IconForID(kIconSnapGridObject), 1, 3, 0, 0, true, true, 1 , 24 },
 
     // ACTION GROUP 2: (2D) Advanced
     // Subgroup : Process Equipments

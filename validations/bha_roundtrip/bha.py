@@ -28,12 +28,15 @@ OBJECT_TYPES = {
     22: "Asset2DDefinition", 23: "Asset2DInsert", 24: "Elbow", 25: "Tee", 26: "Flange",
     27: "LineMember", 28: "Rectangle2D", 29: "Point2D", 30: "Layer2D", 31: "Dimension2D",
     32: "Leader2D",
+    33: "Hatch2D", 34: "Nurbs2D", 35: "Grid2D", 36: "RevCloud2D",
+    37: "Table2D", 38: "Paragraph2D", 39: "Array2D",
 }
 
 TYPE_NUMBERS = {name: number for number, name in OBJECT_TYPES.items()}
 
 GEOMETRY_2D_TYPES = ("Line2D", "Polyline2D", "Polygon2D", "Text2D", "Circle2D", "Ellipse2D",
-                     "Arc2D", "Rectangle2D", "Point2D", "Dimension2D", "Leader2D")
+                     "Arc2D", "Rectangle2D", "Point2D", "Dimension2D", "Leader2D",
+                     "Hatch2D", "Nurbs2D", "Grid2D", "RevCloud2D", "Table2D", "Paragraph2D")
 ASSET_2D_TYPES = ("Asset2DDefinition", "Asset2DInsert")
 
 # Default schema_version per type -- CommonNamedNumbers.h, kGeometry2D*SchemaVersion.
@@ -44,6 +47,8 @@ DEFAULT_SCHEMA_VERSION = {
     "Ellipse2D": 3, "Arc2D": 3,          # v2 rotation_radians; v3 style/layer/color_rgba12
     "Layer2D": 1, "Dimension2D": 1, "Leader2D": 1,
     "Asset2DDefinition": 1, "Asset2DInsert": 2,   # v2 added scale/rotation
+    "Hatch2D": 1, "Nurbs2D": 1, "Grid2D": 1, "RevCloud2D": 1,
+    "Table2D": 1, "Paragraph2D": 1, "Array2D": 1,
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -136,6 +141,63 @@ SCHEMAS = {
     "Asset2DInsert": {1: ("definition_id", "u64"), 2: ("x", "f64"), 3: ("y", "f64"),
                       4: ("scale_x", "f64"), 5: ("scale_y", "f64"),
                       6: ("rotation_degrees", "f64")},
+    "Hatch2DPoint": {1: ("x", "f64"), 2: ("y", "f64")},
+    "Hatch2DLoop": {1: ("points", "rep:Hatch2DPoint")},
+    "Hatch2D": {1: ("loops", "rep:Hatch2DLoop"), 2: ("pattern", "u32"),
+                3: ("pattern_scale", "f32"), 4: ("pattern_angle_deg", "f32"),
+                5: ("origin_x", "f64"), 6: ("origin_y", "f64"),
+                7: ("print_thickness", "f32"), 8: ("print_thickness_mode", "u32"),
+                9: ("layer_index", "u32"), 10: ("property_mode", "u32"),
+                11: ("color_rgba12", "u64")},
+    "Nurbs2DControlPoint": {1: ("x", "f64"), 2: ("y", "f64"), 3: ("weight", "f64")},
+    "Nurbs2D": {1: ("control_points", "rep:Nurbs2DControlPoint"), 2: ("knots", "repf64"),
+                3: ("degree", "u32"), 4: ("is_closed", "u32"),
+                5: ("print_thickness", "f32"), 6: ("print_thickness_mode", "u32"),
+                7: ("line_type", "u32"), 8: ("layer_index", "u32"),
+                9: ("property_mode", "u32"), 10: ("color_rgba12", "u64")},
+    "Grid2D": {1: ("origin_x", "f64"), 2: ("origin_y", "f64"), 3: ("rotation_radians", "f64"),
+               4: ("x_spacings", "repf64"), 5: ("y_spacings", "repf64"),
+               6: ("x_labels", "str"), 7: ("y_labels", "str"),
+               8: ("bubble_radius_cu", "f32"), 9: ("extension_cu", "f32"),
+               10: ("text_height_cu", "f32"), 11: ("bubble_sides", "u32"),
+               12: ("print_thickness", "f32"), 13: ("print_thickness_mode", "u32"),
+               14: ("line_type", "u32"), 15: ("layer_index", "u32"),
+               16: ("property_mode", "u32"), 17: ("color_rgba12", "u64")},
+    "RevCloud2DPoint": {1: ("x", "f64"), 2: ("y", "f64")},
+    "RevCloud2D": {1: ("points", "rep:RevCloud2DPoint"), 2: ("arc_length_cu", "f32"),
+                   3: ("bulge_ratio", "f32"), 4: ("is_closed", "u32"),
+                   5: ("invert_bulge", "u32"), 6: ("print_thickness", "f32"),
+                   7: ("print_thickness_mode", "u32"), 8: ("line_type", "u32"),
+                   9: ("layer_index", "u32"), 10: ("property_mode", "u32"),
+                   11: ("color_rgba12", "u64")},
+    "Table2DMerge": {1: ("row", "u32"), 2: ("col", "u32"),
+                     3: ("row_span", "u32"), 4: ("col_span", "u32")},
+    "Table2D": {1: ("x", "f64"), 2: ("y", "f64"), 3: ("rotation_radians", "f32"),
+                4: ("row_count", "u32"), 5: ("col_count", "u32"),
+                6: ("default_col_width_cu", "f32"), 7: ("default_row_height_cu", "f32"),
+                8: ("text_height_cu", "f32"), 9: ("cell_padding_cu", "f32"),
+                10: ("header_row_count", "u32"), 11: ("table_flags", "u32"),
+                12: ("col_widths", "repf32"), 13: ("row_heights", "repf32"),
+                14: ("merges", "rep:Table2DMerge"), 15: ("cells", "repstr"),
+                16: ("print_thickness", "f32"), 17: ("print_thickness_mode", "u32"),
+                18: ("line_type", "u32"), 19: ("layer_index", "u32"),
+                20: ("property_mode", "u32"), 21: ("color_rgba12", "u64")},
+    "Paragraph2D": {1: ("x", "f64"), 2: ("y", "f64"), 3: ("text_height_cu", "f32"),
+                    4: ("rotation_radians", "f32"), 5: ("box_width_cu", "f32"),
+                    6: ("line_spacing_factor", "f32"), 7: ("border_padding_cu", "f32"),
+                    8: ("font", "u32"), 9: ("justification", "u32"),
+                    10: ("show_border", "u32"), 11: ("text_utf8", "str"),
+                    12: ("print_thickness", "f32"), 13: ("print_thickness_mode", "u32"),
+                    14: ("line_type", "u32"), 15: ("layer_index", "u32"),
+                    16: ("property_mode", "u32"), 17: ("color_rgba12", "u64")},
+    "Array2D": {1: ("array_kind", "u32"), 2: ("rows", "u32"), 3: ("cols", "u32"),
+                4: ("spacing_x_cu", "f64"), 5: ("spacing_y_cu", "f64"),
+                6: ("angle_deg", "f64"), 7: ("polar_count", "u32"),
+                8: ("polar_center_x_cu", "f64"), 9: ("polar_center_y_cu", "f64"),
+                10: ("polar_total_angle_deg", "f64"), 11: ("polar_step_angle_deg", "f64"),
+                12: ("polar_use_step_angle", "u32"), 13: ("polar_rotate_items", "u32"),
+                14: ("prototype_count", "u32"), 15: ("prototype_centroid_x_cu", "f64"),
+                16: ("prototype_centroid_y_cu", "f64")},
 }
 
 # Kind -> the zero proto3 elides. Decoding fills these in so a written-out zero and an omitted
@@ -226,6 +288,27 @@ def decode(blob, message_name):
             sub = kind[4:]
             out[name] = [decode(value, sub) for _, value in present]
             continue
+        if kind == "repf64":
+            vals = []
+            for wt, value in present:
+                if wt == 2:
+                    vals.extend(struct.unpack("<%dd" % (len(value) // 8), value))
+                else:
+                    vals.append(struct.unpack("<d", value)[0])
+            out[name] = vals
+            continue
+        if kind == "repf32":
+            vals = []
+            for wt, value in present:
+                if wt == 2:
+                    vals.extend(struct.unpack("<%df" % (len(value) // 4), value))
+                else:
+                    vals.append(struct.unpack("<f", value)[0])
+            out[name] = vals
+            continue
+        if kind == "repstr":
+            out[name] = [value.decode("utf-8") for _, value in present]
+            continue
         if not present:
             out[name] = ZEROS[kind]
             continue
@@ -257,6 +340,21 @@ def encode(values, message_name):
             for item in value:
                 payload = encode(item, kind[4:])
                 out += _write_varint(number << 3 | 2) + _write_varint(len(payload)) + payload
+            continue
+        if kind == "repf64":
+            if value:
+                packed = b"".join(struct.pack("<d", v) for v in value)
+                out += _write_varint(number << 3 | 2) + _write_varint(len(packed)) + packed
+            continue
+        if kind == "repf32":
+            if value:
+                packed = b"".join(struct.pack("<f", v) for v in value)
+                out += _write_varint(number << 3 | 2) + _write_varint(len(packed)) + packed
+            continue
+        if kind == "repstr":
+            for s in value:
+                raw = s.encode("utf-8")
+                out += _write_varint(number << 3 | 2) + _write_varint(len(raw)) + raw
             continue
         if value == ZEROS[kind]:
             continue                                  # proto3 elides defaults
@@ -416,7 +514,7 @@ def write(path, rows, object_counter_next=None):
                 ("file_format_version", "bha-mvp-3"),
                 ("file_kind", "bha"),
                 ("last_saved_by_application", "Vishwakarma"),
-                ("schema_catalog_version", "10"),
+                ("schema_catalog_version", "11"),
                 ("object_counter_next", str(object_counter_next or highest + 1))):
             connection.execute("INSERT OR REPLACE INTO file_info(key, value) VALUES(?, ?);",
                                (key, value.encode("utf-8")))

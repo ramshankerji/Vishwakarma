@@ -192,6 +192,88 @@ def leader2d(points, body, thickness=0.25, mode=PAPER_MM, line_type=0,
             "property_mode": property_mode, "color_rgba12": c12}
 
 
+def hatch2d(loops, pattern=1, scale=1.0, angle_deg=0.0, ox=0.0, oy=0.0,
+            layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"loops": [{"points": [{"x": x, "y": y} for x, y in lp]} for lp in loops],
+            "pattern": pattern, "pattern_scale": scale, "pattern_angle_deg": angle_deg,
+            "origin_x": ox, "origin_y": oy, "print_thickness": 0.25,
+            "print_thickness_mode": PAPER_MM, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def nurbs2d(cps, knots=(), degree=3, is_closed=0, line_type=0, layer_index=0,
+            property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"control_points": [{"x": x, "y": y, "weight": w} for x, y, w in cps],
+            "knots": list(knots), "degree": degree, "is_closed": 1 if is_closed else 0,
+            "print_thickness": 0.25, "print_thickness_mode": PAPER_MM,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def grid2d(ox, oy, x_spacings, y_spacings, x_labels="A,B,C,D", y_labels="1,2,3",
+           bubble_radius=400.0, extension=1200.0, text_height=350.0, bubble_sides=0x0F,
+           line_type=4, layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"origin_x": ox, "origin_y": oy, "rotation_radians": 0.0,
+            "x_spacings": list(x_spacings), "y_spacings": list(y_spacings),
+            "x_labels": x_labels, "y_labels": y_labels,
+            "bubble_radius_cu": bubble_radius, "extension_cu": extension,
+            "text_height_cu": text_height, "bubble_sides": bubble_sides,
+            "print_thickness": 0.25, "print_thickness_mode": PAPER_MM,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def revcloud2d(points, arc_length=15.0, bulge_ratio=0.5, is_closed=1, invert_bulge=0,
+               layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"points": [{"x": x, "y": y} for x, y in points],
+            "arc_length_cu": arc_length, "bulge_ratio": bulge_ratio,
+            "is_closed": 1 if is_closed else 0, "invert_bulge": 1 if invert_bulge else 0,
+            "print_thickness": 0.25, "print_thickness_mode": PAPER_MM,
+            "line_type": 0, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def table2d(x, y, rows, cols, col_widths, row_heights, cells, merges=(),
+            header_rows=1, layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"x": x, "y": y, "rotation_radians": 0.0, "row_count": rows, "col_count": cols,
+            "default_col_width_cu": 30.0, "default_row_height_cu": 8.0,
+            "text_height_cu": 3.5, "cell_padding_cu": 1.5,
+            "header_row_count": header_rows, "table_flags": 0,
+            "col_widths": list(col_widths), "row_heights": list(row_heights),
+            "merges": [{"row": r, "col": c, "row_span": rs, "col_span": cs} for r, c, rs, cs in merges],
+            "cells": list(cells), "print_thickness": 0.25, "print_thickness_mode": PAPER_MM,
+            "line_type": 0, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def paragraph2d(x, y, body, box_width=60.0, text_height=3.5, show_border=1,
+                layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"x": x, "y": y, "text_height_cu": text_height, "rotation_radians": 0.0,
+            "box_width_cu": box_width, "line_spacing_factor": 1.25, "border_padding_cu": 1.5,
+            "font": 0, "justification": 0, "show_border": 1 if show_border else 0,
+            "text_utf8": body, "print_thickness": 0.25, "print_thickness_mode": PAPER_MM,
+            "line_type": 0, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def array2d(kind=0, rows=2, cols=3, sx=25.0, sy=25.0, angle_deg=0.0,
+            polar_count=6, cx=0.0, cy=0.0, total_deg=360.0, step_deg=60.0,
+            use_step=0, rotate_items=1, proto_count=1, cent_x=0.0, cent_y=0.0):
+    return {"array_kind": kind, "rows": rows, "cols": cols,
+            "spacing_x_cu": sx, "spacing_y_cu": sy, "angle_deg": angle_deg,
+            "polar_count": polar_count, "polar_center_x_cu": cx, "polar_center_y_cu": cy,
+            "polar_total_angle_deg": total_deg, "polar_step_angle_deg": step_deg,
+            "polar_use_step_angle": use_step, "polar_rotate_items": rotate_items,
+            "prototype_count": proto_count,
+            "prototype_centroid_x_cu": cent_x, "prototype_centroid_y_cu": cent_y}
+
+
 # -------------------------------------------------------------------------------------------
 # 01 -- one of every 2D record type, on a single page.
 # -------------------------------------------------------------------------------------------
@@ -216,6 +298,23 @@ def fixture_every_type():
         (10, 1, "Point2D", point2d(240.0, 220.0, size_px=6.0)),
         (12, 1, "Dimension2D", dimension2d(2, 0.0, 0.0, 100.0, 50.0, 50.0, 75.0, text_override="111.8")),
         (13, 1, "Leader2D", leader2d([(100.0, 50.0), (130.0, 80.0), (160.0, 80.0)], "Note A")),
+        (15, 1, "Hatch2D", hatch2d([[(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)],
+                                    [(10.0, 10.0), (10.0, 20.0), (20.0, 20.0), (20.0, 10.0)]],
+                                   pattern=1, scale=1.5, angle_deg=45.0, ox=0.0, oy=0.0)),
+        (16, 1, "Nurbs2D", nurbs2d([(0.0, 0.0, 1.0), (20.0, 40.0, 1.0),
+                                    (60.0, 40.0, 1.5), (80.0, 0.0, 1.0)],
+                                   knots=[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                                   degree=3, is_closed=0)),
+        (17, 1, "Grid2D", grid2d(100.0, -50.0, [5000.0, 5000.0, 6000.0], [5000.0, 5000.0])),
+        (18, 1, "RevCloud2D", revcloud2d([(200.0, 200.0), (280.0, 200.0), (280.0, 250.0), (200.0, 250.0)])),
+        (19, 1, "Table2D", table2d(320.0, 260.0, 2, 2, [30.0, 40.0], [8.0, 10.0],
+                                   ["Item", "Qty", "Bolt", "12"],
+                                   merges=[(0, 0, 1, 1)])),
+        (20, 1, "Paragraph2D", paragraph2d(420.0, 260.0, "Line 1\nLine 2 wrapped note.")),
+        (21, 1, "Array2D", array2d(kind=0, rows=2, cols=3, sx=25.0, sy=20.0,
+                                   proto_count=1, cent_x=500.0, cent_y=300.0)),
+        (22, 21, "Circle2D", circle(500.0, 300.0, 4.0)),
+        (23, 21, "Circle2D", circle(525.0, 300.0, 4.0)),
     ]
 
 

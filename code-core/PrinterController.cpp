@@ -161,6 +161,20 @@ void Record2DDraws(ID3D12GraphicsCommandList* cmd, DATASETTAB& tab, uint64_t con
     constants.minLineWeightPx = (std::max)(1.0f, static_cast<float>(kPrintDPI) / 96.0f);
     memcpy(pViewConstantData, &constants, sizeof(constants));
 
+    if (storage.dx.fillRootSignature && storage.dx.fillPSO && storage.dx.fillCommandSignature) {
+        cmd->SetGraphicsRootSignature(storage.dx.fillRootSignature.Get());
+        cmd->SetPipelineState(storage.dx.fillPSO.Get());
+        cmd->SetGraphicsRootConstantBufferView(0, viewConstantBuffer->GetGPUVirtualAddress());
+        cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+        for (const Print2DPage& page : pages) {
+            if (page.kind != Cad2DPageKind::Fill || !page.buffer || !page.indirectBuffer) continue;
+            cmd->SetGraphicsRootShaderResourceView(1, page.buffer->GetGPUVirtualAddress());
+            cmd->ExecuteIndirect(storage.dx.fillCommandSignature.Get(), 1,
+                page.indirectBuffer.Get(), 0, nullptr, 0);
+        }
+    }
+
     if (storage.dx.lineRootSignature && storage.dx.linePSO && storage.dx.lineCommandSignature) {
         cmd->SetGraphicsRootSignature(storage.dx.lineRootSignature.Get());
         cmd->SetPipelineState(storage.dx.linePSO.Get());

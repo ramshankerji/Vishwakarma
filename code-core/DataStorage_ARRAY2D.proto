@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package vishwakarma.storage;
+
+option optimize_for = LITE_RUNTIME;
+
+message Array2D {
+  uint32 array_kind = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+  double spacing_x_cu = 4;
+  double spacing_y_cu = 5;
+  double angle_deg = 6;
+  uint32 polar_count = 7;
+  double polar_center_x_cu = 8;
+  double polar_center_y_cu = 9;
+  double polar_total_angle_deg = 10;
+  double polar_step_angle_deg = 11;
+  bool polar_use_step_angle = 12;
+  bool polar_rotate_items = 13;
+  uint32 prototype_count = 14;
+  double prototype_centroid_x_cu = 15;
+  double prototype_centroid_y_cu = 16;
+}

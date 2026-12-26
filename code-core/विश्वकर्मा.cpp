@@ -328,7 +328,8 @@ static void SetActiveDataTreeBranch(DATASETTAB* targetTab, uint64_t memoryId) {
             if (res2D && res2D.object && !res2D.object->isDeleted) {
                 objType = res2D.objectType;
                 containerId = res2D.object->memoryIDContainer;
-                if (objType == VishwakarmaStorage::ObjectType::Layer2D) {
+                if (objType == VishwakarmaStorage::ObjectType::Layer2D ||
+                    objType == VishwakarmaStorage::ObjectType::Array2D) {
                     targetTab->selectedLogicalObjectId = memoryId;
                     kind = BranchKind::Layer2D;
                 } else {
@@ -363,7 +364,10 @@ static void SetActiveDataTreeBranch(DATASETTAB* targetTab, uint64_t memoryId) {
         EnqueueCad2DSelectionSnapshot(targetTab->tabID, pageId, { memoryId });
         if (pageId != 0 && (objType == VishwakarmaStorage::ObjectType::Text2D ||
                             objType == VishwakarmaStorage::ObjectType::Dimension2D ||
-                            objType == VishwakarmaStorage::ObjectType::Leader2D)) {
+                            objType == VishwakarmaStorage::ObjectType::Leader2D ||
+                            objType == VishwakarmaStorage::ObjectType::Grid2D ||
+                            objType == VishwakarmaStorage::ObjectType::Table2D ||
+                            objType == VishwakarmaStorage::ObjectType::Paragraph2D)) {
             Cad2DRebuildContainerTextForGpu(*targetTab, pageId);
         }
     }
@@ -1016,6 +1020,7 @@ static void CollectActivePropertyTargets(DATASETTAB& tab,
     if (!ids.empty()) {
         // Active geometry selection takes precedence; clear stale logical fallback.
         tab.selectedLogicalObjectId = 0;
+        std::unordered_set<uint64_t> seenArrays;
         outTargets.reserve(ids.size());
         for (uint64_t id : ids) {
             ResolvedObject res = outIs2DView
@@ -1025,6 +1030,16 @@ static void CollectActivePropertyTargets(DATASETTAB& tab,
             outTargets.push_back({ res.objectType, res.object });
             selSig = foldU64(selSig, id);
             verDig = foldU64(verDig, res.object->dataVersion);
+            if (outIs2DView && res.object->memoryIDGenerator != 0 &&
+                seenArrays.insert(res.object->memoryIDGenerator).second) {
+                ResolvedObject arrRes = FindGeometryObject2D(tab, res.object->memoryIDGenerator);
+                if (arrRes && arrRes.object && !arrRes.object->isDeleted &&
+                    arrRes.objectType == VishwakarmaStorage::ObjectType::Array2D) {
+                    outTargets.push_back({ arrRes.objectType, arrRes.object });
+                    selSig = foldU64(selSig, arrRes.object->memoryID);
+                    verDig = foldU64(verDig, arrRes.object->dataVersion);
+                }
+            }
         }
     } else if (tab.selectedLogicalObjectId != 0) {
         ResolvedObject res = FindLogicalObject(tab, tab.selectedLogicalObjectId);
@@ -1153,6 +1168,7 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
         std::vector<uint64_t> dirtyText2DContainers;
         std::vector<std::pair<uint64_t, uint16_t>> dirtyLayers2D;
         std::vector<uint64_t> dirtyAllPages2D;
+        std::vector<uint64_t> dirtyArrays2D;
         std::vector<ResolvedObject> dirty3DTargets;
 
         TransactionBegin(*myTab, Commands::INVALID, TransactionKind::UserEdit);
@@ -1178,6 +1194,11 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
                     if (layer->memoryIDContainer != 0) {
                         dirtyLayers2D.push_back({ layer->memoryIDContainer, layer->layerIndex });
                     }
+                } else if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Array2D) {
+                    const uint64_t aid = vt.resolved.object->memoryID;
+                    if (std::find(dirtyArrays2D.begin(), dirtyArrays2D.end(), aid) == dirtyArrays2D.end()) {
+                        dirtyArrays2D.push_back(aid);
+                    }
                 } else if (VishwakarmaStorage::IsGeometry2DObjectType(vt.resolved.objectType)) {
                     if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Text2D) {
                         const uint64_t cid = vt.resolved.object->memoryIDContainer;
@@ -1187,7 +1208,10 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
                         }
                     } else {
                         if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
-                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Leader2D ||
+                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Grid2D ||
+                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Table2D ||
+                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) {
                             const uint64_t cid = vt.resolved.object->memoryIDContainer;
                             if (cid != 0 && std::find(dirtyText2DContainers.begin(),
                                 dirtyText2DContainers.end(), cid) == dirtyText2DContainers.end()) {
@@ -1246,6 +1270,9 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
         }
         for (uint64_t pageId : dirtyAllPages2D) {
             Cad2DRefreshPageAllObjects(*myTab, pageId);
+        }
+        for (uint64_t arrId : dirtyArrays2D) {
+            Cad2DRegenerateArray2D(*myTab, arrId);
         }
     }
 }
@@ -3400,6 +3427,9 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
         the 2D publisher no-ops when the view is not a Page2D. On the 2D side the same resolved
         point also publishes the in-progress creation preview, which is why it is the only one of
         the two that says "AndPreview". */
+        if (myTab->cad2d && myTab->cad2d->arrayPreviewDirty.exchange(false, std::memory_order_acq_rel)) {
+            Cad2DRefreshArrayPreviewIfDirty(*myTab);
+        }
         if (myTab->snapHoverPending) {
             myTab->snapHoverPending = false;
             if (Cad2DIsActivePage2D(*myTab)) {
@@ -3515,6 +3545,31 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_CHAMFER2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginChamfer2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_ARRAY2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginArray2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::COMMIT_ARRAY2D) {
+                Cad2DCommitArray2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::CANCEL_ARRAY2D) {
+                Cad2DCancelArray2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_HATCH_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginHatchCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_NURBS_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginNurbsCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_GRID2D_CREATION) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginGrid2DCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_REVCLOUD_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginRevCloudCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_SPECIALTEXT_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginSpecialTextCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_TABLE_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginTableCreation(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_LAYER2D) {
                 Cad2DCreateNewLayer(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_ASSET2D_FROM_SELECTION) {

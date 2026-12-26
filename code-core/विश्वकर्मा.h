@@ -494,8 +494,9 @@ struct SingleUIWindow {
     // slot with the properties pane. Its dropdown picks the asset the next Page2D clicks place.
     bool assetInsertPaneOpen = false;
     UIDropdownState assetInsertDropdown;
-    // Right-side tool-settings pane for EDIT_FILLET / EDIT_CHAMFER (shares the right slot).
+    // Right-side tool-settings pane for 2D modal tools (shares the right slot).
     bool toolSettingsPaneOpen = false;
+    uint8_t lastToolSettingsMode = 0; // Edge-triggered open/close (avoids same-frame auto-close).
     UITextEditState textEditState;                    // In-progress property-field edit (render thread owned).
     std::atomic<uint64_t> uiKeyboardCaptureCount{ 0 }; // != 0 while a UI text field has focus (WndProc suppresses shortcuts).
     std::atomic<uint32_t> rightOverlayWidthPx{ 0 };    // Icon bar (+ pane) width in px; input guards read it.

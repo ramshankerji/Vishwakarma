@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package vishwakarma.storage;
+
+option optimize_for = LITE_RUNTIME;
+
+message Nurbs2DControlPoint {
+  double x = 1;
+  double y = 2;
+  double weight = 3;
+}
+
+message Nurbs2D {
+  repeated Nurbs2DControlPoint control_points = 1;
+  repeated double knots = 2;
+  uint32 degree = 3;
+  bool is_closed = 4;
+  float print_thickness = 5;
+  uint32 print_thickness_mode = 6;
+  uint32 line_type = 7;
+  uint32 layer_index = 8;
+  uint32 property_mode = 9;
+  uint64 color_rgba12 = 10;
+}

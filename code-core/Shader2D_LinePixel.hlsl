@@ -11,6 +11,7 @@ struct PSInput {
     nointerpolation float segLenCU : TEXCOORD4;
     nointerpolation uint lineType : TEXCOORD5;
     nointerpolation float zoomPxPerCU : TEXCOORD6;
+    nointerpolation float dashPhaseCU : TEXCOORD7;
 };
 
 float4 DecodeABGR(uint colorABGR) {
@@ -79,7 +80,7 @@ float4 main(PSInput input) : SV_TARGET {
     float aa = max(fwidth(distanceToSegment), 0.0001);
     float coverage = saturate((input.halfWidthPx + aa * 0.5 - distanceToSegment) / aa);
     if (input.lineType != 0u) {
-        coverage *= EvaluateLineTypeCoverage(t * input.segLenCU, input.lineType, input.zoomPxPerCU);
+        coverage *= EvaluateLineTypeCoverage(input.dashPhaseCU + t * input.segLenCU, input.lineType, input.zoomPxPerCU);
     }
     float4 color = DecodeABGR(input.colorABGR);
     return float4(color.rgb, color.a * coverage);

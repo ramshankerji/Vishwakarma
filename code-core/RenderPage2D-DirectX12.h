@@ -28,13 +28,14 @@ using Microsoft::WRL::ComPtr;
 /* A Page2D GPU page: ONE container, ONE record class, fixed capacity. One class per page because
 no 2D object emits more than one, so a page never mixes strides.
 Design and measurements: 2Drendering.md, "Page2D memory paging". */
-enum class Cad2DPageKind : uint8_t { Line = 0, Curve = 1, Text = 2 };
+enum class Cad2DPageKind : uint8_t { Line = 0, Curve = 1, Text = 2, Fill = 3 };
 
-/* 1 MB of records per page: 32,768 lines, 16,384 curves or 10,922 glyph quads. An object needing
+/* 1 MB of records per page: 32,768 lines, 16,384 curves, 16,384 fill triangles or 10,922 glyph quads. An object needing
 more than this gets a page sized to fit it - a 40,000-segment polyline has to land somewhere. */
 constexpr uint32_t kCad2DPageBytes = 1u << 20;
 constexpr uint32_t kCad2DLinePageCapacity = kCad2DPageBytes / sizeof(Cad2DLineGPURecord);
 constexpr uint32_t kCad2DCurvePageCapacity = kCad2DPageBytes / sizeof(Cad2DCurveGPURecord);
+constexpr uint32_t kCad2DFillPageCapacity = kCad2DPageBytes / sizeof(Cad2DFillGPURecord);
 // Rounded down to whole quads, with the index region sized to match exactly: 6 indices per 4
 // vertices, so neither region can fill before the other.
 constexpr uint32_t kCad2DTextPageVertexCapacity =
@@ -50,6 +51,7 @@ preview is the whole selection, and a selection whose preview would not fit simp
 previewed. The COMMIT is never capped - only the picture of it. */
 constexpr uint32_t kCad2DPreviewMaxLines = 4096;
 constexpr uint32_t kCad2DPreviewMaxCurves = 1024;
+constexpr uint32_t kCad2DPreviewMaxFills = 8192;
 // 1024 glyphs. Text is dropped from the preview rather than truncated when it overflows: the
 // indices are absolute into the vertex array, so half a glyph run is not a drawable thing.
 constexpr uint32_t kCad2DPreviewMaxTextVertices = 4096;
@@ -127,6 +129,10 @@ struct DX12Resources2DPerTab {
     ComPtr<ID3D12RootSignature> curveRootSignature;
     ComPtr<ID3D12PipelineState> curvePSO;
     ComPtr<ID3D12CommandSignature> curveCommandSignature;
+
+    ComPtr<ID3D12RootSignature> fillRootSignature;
+    ComPtr<ID3D12PipelineState> fillPSO;
+    ComPtr<ID3D12CommandSignature> fillCommandSignature;
 
     ComPtr<ID3D12RootSignature> textRootSignature;
     ComPtr<ID3D12PipelineState> textPSO;
@@ -273,6 +279,87 @@ struct TabCad2DStorage {
     uint64_t filletChamferFirstLineId = 0;
     double filletChamferFirstClickXCU = 0.0;
     double filletChamferFirstClickYCU = 0.0;
+
+    // CREATE_ARRAY (1B parametric Array2D) mode state + tool-settings parameters.
+    std::atomic<bool> arrayMode{ false };
+    std::atomic<uint32_t> arrayKind{ 0 }; // 0=Rectangular, 1=Polar
+    std::atomic<uint32_t> arrayRows{ 2 };
+    std::atomic<uint32_t> arrayCols{ 3 };
+    std::atomic<double> arraySpacingXCU{ 25.0 };
+    std::atomic<double> arraySpacingYCU{ 25.0 };
+    std::atomic<double> arrayAngleDeg{ 0.0 };
+    std::atomic<uint32_t> arrayPolarCount{ 6 };
+    std::atomic<double> arrayPolarTotalAngleDeg{ 360.0 };
+    std::atomic<double> arrayPolarStepAngleDeg{ 60.0 };
+    std::atomic<bool> arrayPolarUseStepAngle{ false };
+    std::atomic<bool> arrayPolarRotateItems{ true };
+    std::atomic<bool> arrayPolarHasCenter{ false };
+    std::atomic<double> arrayPolarCenterXCU{ 0.0 };
+    std::atomic<double> arrayPolarCenterYCU{ 0.0 };
+    std::atomic<bool> arrayPreviewDirty{ false };
+    std::vector<uint64_t> arraySourceIds; // Engineering-thread private.
+    double arraySourceCentroidXCU = 0.0;
+    double arraySourceCentroidYCU = 0.0;
+
+    // CREATE_HATCH (2A) mode state + tool-settings parameters.
+    std::atomic<bool> hatchCreationMode{ false };
+    std::atomic<uint32_t> hatchInputMode{ 0 }; // 0=Select Closed Entities, 1=Pick Internal Point
+    std::atomic<uint32_t> hatchPattern{ 1 };   // Default Ansi31 (0=Solid)
+    std::atomic<double> hatchScale{ 1.0 };
+    std::atomic<double> hatchAngleDeg{ 0.0 };
+    std::atomic<double> hatchOpacityPct{ 35.0 }; // Solid default 35% opacity (2A)
+    std::vector<uint64_t> hatchBoundaryIds;      // Guarded by toolDraftMutex.
+    std::atomic<bool> hatchPreviewDirty{ false };
+
+    // CREATE_NURBS (3A) mode state + tool-settings parameters.
+    std::atomic<bool> nurbsCreationMode{ false };
+    std::atomic<uint32_t> nurbsMethod{ 0 }; // 0=Control Vertices, 1=Fit Points
+    std::atomic<uint32_t> nurbsDegree{ 3 };
+    std::vector<Cad2DDouble2> nurbsCreationPoints; // Guarded by toolDraftMutex.
+
+    // CREATE_GRID2D (4A) mode state + tool-settings parameters.
+    std::atomic<bool> grid2DCreationMode{ false };
+    std::atomic<double> grid2DBubbleRadiusCU{ 400.0 };
+    std::atomic<double> grid2DExtensionCU{ 1200.0 };
+    std::atomic<double> grid2DTextHeightCU{ 350.0 };
+    std::atomic<uint32_t> grid2DBubbleSides{ 0x0Fu };
+    std::string grid2DXSpacingsDraft = "5000, 5000, 6000"; // Guarded by toolDraftMutex.
+    std::string grid2DYSpacingsDraft = "5000, 5000";       // Guarded by toolDraftMutex.
+    std::string grid2DXLabelsDraft = "A,B,C,D";            // Guarded by toolDraftMutex.
+    std::string grid2DYLabelsDraft = "1,2,3";              // Guarded by toolDraftMutex.
+
+    // CREATE_CLOUD (4A) mode state + tool-settings parameters.
+    std::atomic<bool> revCloudCreationMode{ false };
+    std::atomic<uint32_t> revCloudInputMode{ 0 }; // 0=Rectangular, 1=Polygonal, 2=Freehand
+    std::atomic<double> revCloudArcLengthCU{ 15.0 };
+    std::atomic<bool> revCloudInvertBulge{ false };
+    std::atomic<bool> revCloudClosed{ true };
+    std::atomic<bool> revCloudHasFirstCorner{ false };
+    std::atomic<double> revCloudFirstXCU{ 0.0 };
+    std::atomic<double> revCloudFirstYCU{ 0.0 };
+    bool revCloudFreehandDragging = false;
+    std::vector<Cad2DDouble2> revCloudPoints; // Guarded by toolDraftMutex.
+
+    // CREATE_SPECIALTEXT (5B Paragraph2D) mode state + tool-settings parameters.
+    std::atomic<bool> paragraphCreationMode{ false };
+    std::atomic<uint32_t> paragraphCreationStep{ 0 }; // 0=anchor, 1=width box, 2=typing
+    std::atomic<double> paragraphAnchorXCU{ 0.0 };
+    std::atomic<double> paragraphAnchorYCU{ 0.0 };
+    std::atomic<double> paragraphBoxWidthCU{ 60.0 };
+    std::atomic<double> paragraphTextHeightCU{ 3.5 };
+    std::atomic<double> paragraphLineSpacing{ 1.25 };
+    std::atomic<bool> paragraphShowBorder{ false };
+    uint64_t paragraphCreationObjectId = 0; // Guarded by toolDraftMutex.
+    std::string paragraphCreationDraft;     // Guarded by toolDraftMutex.
+
+    // CREATE_TABLE (5B Table2D) mode state + tool-settings parameters.
+    std::atomic<bool> tableCreationMode{ false };
+    std::atomic<uint32_t> tableRows{ 3 };
+    std::atomic<uint32_t> tableCols{ 3 };
+    std::atomic<double> tableColWidthCU{ 30.0 };
+    std::atomic<double> tableRowHeightCU{ 8.0 };
+    std::atomic<double> tableTextHeightCU{ 3.5 };
+    std::atomic<uint32_t> tableHeaderRows{ 1 };
 
     // Asset-insert mode: armed by Commands::INSERT_ASSET2D; each Page2D click places an instance.
     // The selected definition id is written by the UI thread (Insert Asset pane dropdown) and read

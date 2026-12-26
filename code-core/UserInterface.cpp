@@ -1230,6 +1230,7 @@ static uint32_t SnapMarkerIconForKind(SnapKind kind) {
     case SnapKind::EdgeMid:       return kIconSnapEdgeMid;
     case SnapKind::FaceCenter:    return kIconSnapFaceCenter;
     case SnapKind::ObjectDefined: return kIconSnapObjectDefined;
+    case SnapKind::GridObject:    return kIconSnapGridObject;
     default:                      return kIconSnapAmbientGrid;   // Includes the always-on grid.
     }
 }
@@ -1254,6 +1255,7 @@ static UITextID SnapMarkerLabelForKind(SnapKind kind) {
     case SnapKind::EdgeMid:       return UITextID::SNAP3D_EDGE_MID;
     case SnapKind::FaceCenter:    return UITextID::SNAP3D_FACE_CENTER;
     case SnapKind::ObjectDefined: return UITextID::SNAP3D_OBJECT_DEFINED;
+    case SnapKind::GridObject:    return UITextID::SNAP2D_GRID_OBJECT;
     // The ambient grid has no ribbon button - it cannot be switched off - so it carries its own
     // label rather than borrowing one that would name the wrong thing.
     default:                      return UITextID::SnapAmbientGrid;
@@ -1908,10 +1910,6 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     window.assetInsertPaneOpen = true;
                     window.rightPaneOpen = false; // The panes share the right-side slot.
                     window.toolSettingsPaneOpen = false;
-                } else if (ctrl.action == Commands::EDIT_FILLET || ctrl.action == Commands::EDIT_CHAMFER) {
-                    window.toolSettingsPaneOpen = true;
-                    window.rightPaneOpen = false;
-                    window.assetInsertPaneOpen = false;
                 }
             }
 
@@ -2271,12 +2269,21 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                         case VishwakarmaStorage::ObjectType::Dimension2D:   return static_cast<int>(Page2DCategoryTag::Dimensions);
                         case VishwakarmaStorage::ObjectType::Leader2D:      return static_cast<int>(Page2DCategoryTag::Leaders);
                         case VishwakarmaStorage::ObjectType::Asset2DInsert: return static_cast<int>(Page2DCategoryTag::Assets);
+                        case VishwakarmaStorage::ObjectType::Hatch2D:       return static_cast<int>(Page2DCategoryTag::Hatches);
+                        case VishwakarmaStorage::ObjectType::Nurbs2D:       return static_cast<int>(Page2DCategoryTag::Nurbs);
+                        case VishwakarmaStorage::ObjectType::Grid2D:        return static_cast<int>(Page2DCategoryTag::Grids);
+                        case VishwakarmaStorage::ObjectType::RevCloud2D:    return static_cast<int>(Page2DCategoryTag::RevClouds);
+                        case VishwakarmaStorage::ObjectType::Paragraph2D:   return static_cast<int>(Page2DCategoryTag::Paragraphs);
+                        case VishwakarmaStorage::ObjectType::Table2D:       return static_cast<int>(Page2DCategoryTag::Tables);
+                        case VishwakarmaStorage::ObjectType::Array2D:       return static_cast<int>(Page2DCategoryTag::Arrays);
                         default:                                            return 0;
                         }
                     };
-                    static constexpr const char* kCatNames[14] = {
+                    static constexpr int kCatCount = static_cast<int>(Page2DCategoryTag::Count);
+                    static constexpr const char* kCatNames[kCatCount] = {
                         "", "Layers", "Lines", "Polylines", "Polygons", "Rectangles", "Points",
-                        "Circles", "Ellipses", "Arcs", "Texts", "Dimensions", "Leaders", "Assets"
+                        "Circles", "Ellipses", "Arcs", "Texts", "Dimensions", "Leaders", "Assets",
+                        "Hatches", "Nurbs", "Grids", "RevClouds", "Paragraphs", "Tables", "Arrays"
                     };
 
                     for (uint64_t pageId : page2DIds) {
@@ -2294,21 +2301,22 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                                 }
                             }
                         }
-                        size_t counts[14] = {};
+                        size_t counts[kCatCount] = {};
                         for (const StoredObject2D& e : tab.storageObjects2D) {
                             if (!e.object || e.object->isDeleted) continue;
                             if (e.object->memoryIDContainer != pageId) continue;
                             if (e.objectType != VishwakarmaStorage::ObjectType::Layer2D &&
                                 e.objectType != VishwakarmaStorage::ObjectType::Asset2DInsert &&
+                                e.objectType != VishwakarmaStorage::ObjectType::Array2D &&
                                 e.object->memoryIDGenerator != 0) {
-                                continue; // Asset members live under their Asset2DInsert.
+                                continue; // Asset/Array members live under their generator.
                             }
                             const int tag = tagForType(e.objectType);
-                            if (tag > 0 && tag < 14) counts[tag]++;
+                            if (tag > 0 && tag < kCatCount) counts[tag]++;
                         }
 
                         bool anyExpanded = false;
-                        for (int tag = 1; tag < 14; ++tag) {
+                        for (int tag = 1; tag < kCatCount; ++tag) {
                             if (counts[tag] == 0) continue;
                             const uint64_t catId = DataTreeView::MakePage2DCategoryNodeId(
                                 pageId, static_cast<Page2DCategoryTag>(tag));
@@ -2328,11 +2336,12 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                             if (e.object->memoryIDContainer != pageId) continue;
                             if (e.objectType != VishwakarmaStorage::ObjectType::Layer2D &&
                                 e.objectType != VishwakarmaStorage::ObjectType::Asset2DInsert &&
+                                e.objectType != VishwakarmaStorage::ObjectType::Array2D &&
                                 e.object->memoryIDGenerator != 0) {
                                 continue;
                             }
                             const int tag = tagForType(e.objectType);
-                            if (tag <= 0 || tag >= 14) continue;
+                            if (tag <= 0 || tag >= kCatCount) continue;
                             const uint64_t catId = DataTreeView::MakePage2DCategoryNodeId(
                                 pageId, static_cast<Page2DCategoryTag>(tag));
                             if (expandedSet.count(catId) == 0) continue;
@@ -2660,25 +2669,38 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         UITextEditState& edit = window.textEditState;
         float paneWidthPx = 0.0f;
 
-        // Auto-close tool settings pane when Fillet/Chamfer mode exits (e.g. via Esc or another tool).
-        if (window.toolSettingsPaneOpen) {
-            bool active = false;
-            if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS && allTabs[activeTabIndex].cad2d) {
-                active = allTabs[activeTabIndex].cad2d->filletMode.load(std::memory_order_acquire) ||
-                         allTabs[activeTabIndex].cad2d->chamferMode.load(std::memory_order_acquire);
-            }
-            if (!active) {
+        // Edge-triggered Tool Settings pane (fixes the same-frame auto-close race when switching
+        // into Fillet/Chamfer/Array/Hatch/Nurbs/Grid2D/RevCloud/Paragraph/Table from the ribbon).
+        uint8_t curToolSettingsMode = 0;
+        if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS && allTabs[activeTabIndex].cad2d) {
+            TabCad2DStorage& ts = *allTabs[activeTabIndex].cad2d;
+            if (ts.filletMode.load(std::memory_order_acquire)) curToolSettingsMode = 1;
+            else if (ts.chamferMode.load(std::memory_order_acquire)) curToolSettingsMode = 2;
+            else if (ts.arrayMode.load(std::memory_order_acquire)) curToolSettingsMode = 3;
+            else if (ts.hatchCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 4;
+            else if (ts.nurbsCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 5;
+            else if (ts.grid2DCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 6;
+            else if (ts.revCloudCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 7;
+            else if (ts.paragraphCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 8;
+            else if (ts.tableCreationMode.load(std::memory_order_acquire)) curToolSettingsMode = 9;
+        }
+        if (curToolSettingsMode != window.lastToolSettingsMode) {
+            window.lastToolSettingsMode = curToolSettingsMode;
+            if (curToolSettingsMode != 0) {
+                window.toolSettingsPaneOpen = true;
+                window.rightPaneOpen = false;
+                window.assetInsertPaneOpen = false;
+            } else {
                 window.toolSettingsPaneOpen = false;
-                if (edit.focusedFieldKey >= 0xF1000001ULL && edit.focusedFieldKey <= 0xF1000003ULL) {
-                    edit.focusedFieldKey = 0;
-                }
+            }
+            if (edit.focusedFieldKey >= 0xF1000001ULL && edit.focusedFieldKey <= 0xF10000FFULL) {
+                edit.focusedFieldKey = 0;
             }
         }
 
-        if (window.toolSettingsPaneOpen && activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS &&
-            allTabs[activeTabIndex].cad2d) {
+        if (window.toolSettingsPaneOpen && curToolSettingsMode != 0 &&
+            activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS && allTabs[activeTabIndex].cad2d) {
             TabCad2DStorage& cad2d = *allTabs[activeTabIndex].cad2d;
-            const bool isFillet = cad2d.filletMode.load(std::memory_order_acquire);
             paneWidthPx = rightPaneWidthPx;
             const float paneX = W - rightIconBarWidthPx - rightPaneWidthPx;
             pushRect(paneX, overlayTop, rightPaneWidthPx, overlayHeight, uiActiveColors.actionGroupBackground);
@@ -2689,12 +2711,19 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             const float rowGap = std::max(1.0f, std::round(0.8f * pixelsPerMMy));
             float rowY = overlayTop + pad;
 
+            static constexpr const char32_t* kToolTitles[10] = {
+                U"", U"Fillet Settings", U"Chamfer Settings", U"Array Settings",
+                U"Hatch Settings", U"NURBS Settings", U"Grid 2D Settings",
+                U"RevCloud Settings", U"Paragraph Settings", U"Table Settings"
+            };
             pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale),
-                isFillet ? U"Fillet Settings" : U"Chamfer Settings",
-                rightPaneWidthPx - 2.0f * pad, uiActiveColors.actionText, uiTextScale);
+                kToolTitles[curToolSettingsMode], rightPaneWidthPx - 2.0f * pad,
+                uiActiveColors.actionText, uiTextScale);
             rowY += rowH + rowGap;
 
-            auto drawNumericSetting = [&](const char32_t* label, uint64_t fieldKey, std::atomic<double>& target) {
+            auto drawNumericSetting = [&](const char32_t* label, uint64_t fieldKey,
+                std::atomic<double>& target, bool allowNegative = false,
+                std::atomic<bool>* dirtyFlag = nullptr) {
                 const float labelW = rightPaneWidthPx * 0.48f;
                 const float fieldX = paneX + pad + labelW;
                 const float fieldW = std::max(20.0f, rightPaneWidthPx - 2.0f * pad - labelW);
@@ -2728,38 +2757,34 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                         if (ch == U'\b') {
                             if (edit.caret > 0) {
                                 for (uint8_t k = edit.caret - 1; k + 1 < edit.length; ++k) edit.buffer[k] = edit.buffer[k + 1];
-                                --edit.length;
-                                --edit.caret;
-                                applyNow = true;
+                                --edit.length; --edit.caret; applyNow = true;
                             }
                         } else if (ch == U'\r' || ch == U'\n') {
-                            applyNow = true;
-                            edit.focusedFieldKey = 0;
+                            applyNow = true; edit.focusedFieldKey = 0;
                         } else if (ch == 27u) {
                             edit.focusedFieldKey = 0;
-                        } else if (((ch >= U'0' && ch <= U'9') || ch == U'.') && edit.length < 30) {
+                        } else if (((ch >= U'0' && ch <= U'9') || ch == U'.' || (allowNegative && ch == U'-')) && edit.length < 30) {
                             edit.buffer[edit.length++] = ch;
                             edit.caret = edit.length;
                             applyNow = true;
                         }
                     }
                 }
-
                 if (applyNow) {
                     char ascii[36]{};
                     for (uint8_t k = 0; k < edit.length && k < 35; ++k) ascii[k] = static_cast<char>(edit.buffer[k]);
                     char* endPtr = nullptr;
                     const double val = std::strtod(ascii, &endPtr);
-                    if (endPtr != ascii && std::isfinite(val) && val >= 0.0) {
+                    if (endPtr != ascii && std::isfinite(val) && (allowNegative || val >= 0.0)) {
                         target.store(val, std::memory_order_release);
+                        if (dirtyFlag) dirtyFlag->store(true, std::memory_order_release);
                     }
                 }
 
                 pushRect(fieldX, rowY, fieldW, rowH, focused ? 0xFFFFFFFFu : 0xFFF5F5F5u);
                 pushRect(fieldX, rowY, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
                 pushRect(fieldX, rowY + rowH - 1.0f, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
-
-                if (edit.focusedFieldKey == fieldKey) {
+                if (focused) {
                     std::u32string txt(edit.buffer, edit.buffer + edit.length);
                     pushTextClipped(fieldX + 3.0f, textBaselineY(rowY, rowH, uiTextScale * 0.9f),
                         txt.c_str(), fieldW - 6.0f, uiActiveColors.actionText, uiTextScale * 0.9f);
@@ -2774,17 +2799,298 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 rowY += rowH + rowGap;
             };
 
-            if (isFillet) {
+            auto drawIntSetting = [&](const char32_t* label, uint64_t fieldKey,
+                std::atomic<uint32_t>& target, uint32_t minV, uint32_t maxV,
+                std::atomic<bool>* dirtyFlag = nullptr) {
+                const float labelW = rightPaneWidthPx * 0.48f;
+                const float fieldX = paneX + pad + labelW;
+                const float fieldW = std::max(20.0f, rightPaneWidthPx - 2.0f * pad - labelW);
+                pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.9f),
+                    label, labelW - 2.0f, uiActiveColors.actionText, uiTextScale * 0.9f);
+
+                const bool focused = (edit.focusedFieldKey == fieldKey);
+                const bool hovered = input.mouseX >= fieldX && input.mouseX < fieldX + fieldW &&
+                                     input.mouseY >= rowY && input.mouseY < rowY + rowH;
+                if (input.leftButtonPressedThisFrame) {
+                    if (hovered && !focused) {
+                        edit.focusedFieldKey = fieldKey;
+                        edit.editingSelectionSig = 0;
+                        char buf[16]{};
+                        std::snprintf(buf, sizeof(buf), "%u", target.load(std::memory_order_acquire));
+                        edit.length = 0;
+                        for (const char* p = buf; *p && edit.length < 15; ++p) edit.buffer[edit.length++] = static_cast<char32_t>(*p);
+                        edit.caret = edit.length;
+                    } else if (!hovered && focused) {
+                        edit.focusedFieldKey = 0;
+                    }
+                }
+                bool applyNow = false;
+                if (edit.focusedFieldKey == fieldKey) {
+                    for (uint8_t i = 0; i < input.textInputCount; ++i) {
+                        const char32_t ch = input.textInputThisFrame[i];
+                        if (ch == U'\b') {
+                            if (edit.caret > 0) { --edit.length; --edit.caret; applyNow = true; }
+                        } else if (ch == U'\r' || ch == U'\n') {
+                            applyNow = true; edit.focusedFieldKey = 0;
+                        } else if (ch == 27u) {
+                            edit.focusedFieldKey = 0;
+                        } else if (ch >= U'0' && ch <= U'9' && edit.length < 10) {
+                            edit.buffer[edit.length++] = ch; edit.caret = edit.length; applyNow = true;
+                        }
+                    }
+                }
+                if (applyNow) {
+                    char ascii[16]{};
+                    for (uint8_t k = 0; k < edit.length && k < 15; ++k) ascii[k] = static_cast<char>(edit.buffer[k]);
+                    char* endPtr = nullptr;
+                    const unsigned long v = std::strtoul(ascii, &endPtr, 10);
+                    if (endPtr != ascii) {
+                        target.store(std::clamp(static_cast<uint32_t>(v), minV, maxV), std::memory_order_release);
+                        if (dirtyFlag) dirtyFlag->store(true, std::memory_order_release);
+                    }
+                }
+                pushRect(fieldX, rowY, fieldW, rowH, focused ? 0xFFFFFFFFu : 0xFFF5F5F5u);
+                pushRect(fieldX, rowY, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
+                pushRect(fieldX, rowY + rowH - 1.0f, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
+                if (focused) {
+                    std::u32string txt(edit.buffer, edit.buffer + edit.length);
+                    pushTextClipped(fieldX + 3.0f, textBaselineY(rowY, rowH, uiTextScale * 0.9f),
+                        txt.c_str(), fieldW - 6.0f, uiActiveColors.actionText, uiTextScale * 0.9f);
+                } else {
+                    char buf[16]{};
+                    std::snprintf(buf, sizeof(buf), "%u", target.load(std::memory_order_acquire));
+                    std::u32string txt = DataTreeView::AsciiToDisplayText(buf);
+                    pushTextClipped(fieldX + 3.0f, textBaselineY(rowY, rowH, uiTextScale * 0.9f),
+                        txt.c_str(), fieldW - 6.0f, uiActiveColors.actionText, uiTextScale * 0.9f);
+                }
+                rowY += rowH + rowGap;
+            };
+
+            auto drawStringSetting = [&](const char32_t* label, uint64_t fieldKey, std::string& target) {
+                const float labelW = rightPaneWidthPx * 0.44f;
+                const float fieldX = paneX + pad + labelW;
+                const float fieldW = std::max(20.0f, rightPaneWidthPx - 2.0f * pad - labelW);
+                pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.9f),
+                    label, labelW - 2.0f, uiActiveColors.actionText, uiTextScale * 0.9f);
+
+                const bool focused = (edit.focusedFieldKey == fieldKey);
+                const bool hovered = input.mouseX >= fieldX && input.mouseX < fieldX + fieldW &&
+                                     input.mouseY >= rowY && input.mouseY < rowY + rowH;
+                if (input.leftButtonPressedThisFrame) {
+                    if (hovered && !focused) {
+                        edit.focusedFieldKey = fieldKey;
+                        edit.editingSelectionSig = 0;
+                        std::string cur;
+                        { std::lock_guard<std::mutex> lk(cad2d.toolDraftMutex); cur = target; }
+                        edit.length = 0;
+                        for (unsigned char c : cur) {
+                            if (edit.length >= 120) break;
+                            edit.buffer[edit.length++] = static_cast<char32_t>(c);
+                        }
+                        edit.caret = edit.length;
+                    } else if (!hovered && focused) {
+                        edit.focusedFieldKey = 0;
+                    }
+                }
+                bool applyNow = false;
+                if (edit.focusedFieldKey == fieldKey) {
+                    for (uint8_t i = 0; i < input.textInputCount; ++i) {
+                        const char32_t ch = input.textInputThisFrame[i];
+                        if (ch == U'\b') {
+                            if (edit.caret > 0) { --edit.length; --edit.caret; applyNow = true; }
+                        } else if (ch == U'\r' || ch == U'\n') {
+                            applyNow = true; edit.focusedFieldKey = 0;
+                        } else if (ch == 27u) {
+                            edit.focusedFieldKey = 0;
+                        } else if (ch >= 32u && ch <= 126u && edit.length < 120) {
+                            edit.buffer[edit.length++] = ch; edit.caret = edit.length; applyNow = true;
+                        }
+                    }
+                }
+                if (applyNow) {
+                    std::string out;
+                    out.reserve(edit.length);
+                    for (uint8_t k = 0; k < edit.length; ++k) out.push_back(static_cast<char>(edit.buffer[k]));
+                    std::lock_guard<std::mutex> lk(cad2d.toolDraftMutex);
+                    target = std::move(out);
+                }
+                pushRect(fieldX, rowY, fieldW, rowH, focused ? 0xFFFFFFFFu : 0xFFF5F5F5u);
+                pushRect(fieldX, rowY, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
+                pushRect(fieldX, rowY + rowH - 1.0f, fieldW, 1.0f, focused ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator);
+                if (focused) {
+                    std::u32string txt(edit.buffer, edit.buffer + edit.length);
+                    pushTextClipped(fieldX + 3.0f, textBaselineY(rowY, rowH, uiTextScale * 0.85f),
+                        txt.c_str(), fieldW - 6.0f, uiActiveColors.actionText, uiTextScale * 0.85f);
+                } else {
+                    std::string cur;
+                    { std::lock_guard<std::mutex> lk(cad2d.toolDraftMutex); cur = target; }
+                    std::u32string txt = DataTreeView::AsciiToDisplayText(cur.c_str());
+                    pushTextClipped(fieldX + 3.0f, textBaselineY(rowY, rowH, uiTextScale * 0.85f),
+                        txt.c_str(), fieldW - 6.0f, uiActiveColors.actionText, uiTextScale * 0.85f);
+                }
+                rowY += rowH + rowGap;
+            };
+
+            auto drawPaneButton = [&](float bx, float bw, const char32_t* lbl, bool activeHighlight) -> bool {
+                const bool hov = input.mouseX >= bx && input.mouseX < bx + bw &&
+                                 input.mouseY >= rowY && input.mouseY < rowY + rowH;
+                const uint32_t bg = activeHighlight ? uiActiveColors.actionLatchedPillBackground
+                    : (hov ? uiActiveColors.internalTabHover : 0xFFF0F2F0u);
+                const uint32_t bd = activeHighlight ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionGroupSeperator;
+                pushRect(bx, rowY, bw, rowH, bg);
+                pushRect(bx, rowY, bw, 1.0f, bd);
+                pushRect(bx, rowY + rowH - 1.0f, bw, 1.0f, bd);
+                pushRect(bx, rowY, 1.0f, rowH, bd);
+                pushRect(bx + bw - 1.0f, rowY, 1.0f, rowH, bd);
+                pushTextClipped(bx + 4.0f, textBaselineY(rowY, rowH, uiTextScale * 0.88f),
+                    lbl, bw - 8.0f, uiActiveColors.actionText, uiTextScale * 0.88f);
+                return hov && input.leftButtonPressedThisFrame;
+            };
+
+            const float fullW = rightPaneWidthPx - 2.0f * pad;
+            const float halfW = (fullW - 4.0f) * 0.5f;
+
+            if (curToolSettingsMode == 1) {
                 drawNumericSetting(U"Radius (CU)", 0xF1000001ULL, cad2d.filletRadiusCU);
                 pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.8f),
-                    U"0 = sharp corner join", rightPaneWidthPx - 2.0f * pad,
-                    0xFF666666u, uiTextScale * 0.8f);
-            } else {
+                    U"0 = sharp corner join", fullW, 0xFF666666u, uiTextScale * 0.8f);
+            } else if (curToolSettingsMode == 2) {
                 drawNumericSetting(U"Dist 1 (CU)", 0xF1000002ULL, cad2d.chamferDist1CU);
                 drawNumericSetting(U"Dist 2 (CU)", 0xF1000003ULL, cad2d.chamferDist2CU);
                 pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.8f),
-                    U"0 = sharp corner join", rightPaneWidthPx - 2.0f * pad,
-                    0xFF666666u, uiTextScale * 0.8f);
+                    U"0 = sharp corner join", fullW, 0xFF666666u, uiTextScale * 0.8f);
+            } else if (curToolSettingsMode == 3) {
+                const uint32_t kind = cad2d.arrayKind.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad, halfW, U"Rectangular", kind == 0)) {
+                    cad2d.arrayKind.store(0, std::memory_order_release);
+                    cad2d.arrayPreviewDirty.store(true, std::memory_order_release);
+                }
+                if (drawPaneButton(paneX + pad + halfW + 4.0f, halfW, U"Polar", kind == 1)) {
+                    cad2d.arrayKind.store(1, std::memory_order_release);
+                    cad2d.arrayPreviewDirty.store(true, std::memory_order_release);
+                }
+                rowY += rowH + rowGap;
+                if (kind == 0) {
+                    drawIntSetting(U"Rows", 0xF1000010ULL, cad2d.arrayRows, 1, 200, &cad2d.arrayPreviewDirty);
+                    drawIntSetting(U"Cols", 0xF1000011ULL, cad2d.arrayCols, 1, 200, &cad2d.arrayPreviewDirty);
+                    drawNumericSetting(U"Spacing X", 0xF1000012ULL, cad2d.arraySpacingXCU, true, &cad2d.arrayPreviewDirty);
+                    drawNumericSetting(U"Spacing Y", 0xF1000013ULL, cad2d.arraySpacingYCU, true, &cad2d.arrayPreviewDirty);
+                    drawNumericSetting(U"Angle (deg)", 0xF1000014ULL, cad2d.arrayAngleDeg, true, &cad2d.arrayPreviewDirty);
+                } else {
+                    drawIntSetting(U"Count", 0xF1000015ULL, cad2d.arrayPolarCount, 1, 360, &cad2d.arrayPreviewDirty);
+                    const bool useStep = cad2d.arrayPolarUseStepAngle.load(std::memory_order_acquire);
+                    if (drawPaneButton(paneX + pad, fullW, useStep ? U"Mode: Step Angle" : U"Mode: Total Angle", false)) {
+                        cad2d.arrayPolarUseStepAngle.store(!useStep, std::memory_order_release);
+                        cad2d.arrayPreviewDirty.store(true, std::memory_order_release);
+                    }
+                    rowY += rowH + rowGap;
+                    if (useStep) drawNumericSetting(U"Step (deg)", 0xF1000016ULL, cad2d.arrayPolarStepAngleDeg, true, &cad2d.arrayPreviewDirty);
+                    else drawNumericSetting(U"Total (deg)", 0xF1000017ULL, cad2d.arrayPolarTotalAngleDeg, true, &cad2d.arrayPreviewDirty);
+                    const bool rotItems = cad2d.arrayPolarRotateItems.load(std::memory_order_acquire);
+                    if (drawPaneButton(paneX + pad, fullW, rotItems ? U"Rotate Items: ON" : U"Rotate Items: OFF", rotItems)) {
+                        cad2d.arrayPolarRotateItems.store(!rotItems, std::memory_order_release);
+                        cad2d.arrayPreviewDirty.store(true, std::memory_order_release);
+                    }
+                    rowY += rowH + rowGap;
+                    drawNumericSetting(U"Center X", 0xF1000018ULL, cad2d.arrayPolarCenterXCU, true, &cad2d.arrayPreviewDirty);
+                    drawNumericSetting(U"Center Y", 0xF1000019ULL, cad2d.arrayPolarCenterYCU, true, &cad2d.arrayPreviewDirty);
+                    if (drawPaneButton(paneX + pad, fullW, U"Pick Center on Canvas", !cad2d.arrayPolarHasCenter.load(std::memory_order_acquire))) {
+                        cad2d.arrayPolarHasCenter.store(false, std::memory_order_release);
+                    }
+                    rowY += rowH + rowGap;
+                }
+                if (drawPaneButton(paneX + pad, halfW, U"Apply", true)) {
+                    PushUIAction(kCommitArray2DUIAction);
+                }
+                if (drawPaneButton(paneX + pad + halfW + 4.0f, halfW, U"Cancel", false)) {
+                    PushUIAction(kCancelArray2DUIAction);
+                }
+                rowY += rowH + rowGap;
+            } else if (curToolSettingsMode == 4) {
+                const uint32_t hm = cad2d.hatchInputMode.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad, halfW, U"Select Loop", hm == 0)) {
+                    cad2d.hatchInputMode.store(0, std::memory_order_release);
+                }
+                if (drawPaneButton(paneX + pad + halfW + 4.0f, halfW, U"Pick Point", hm == 1)) {
+                    cad2d.hatchInputMode.store(1, std::memory_order_release);
+                }
+                rowY += rowH + rowGap;
+                static constexpr const char32_t* kPatNames[8] = {
+                    U"Pattern: Solid", U"Pattern: ANSI31", U"Pattern: ANSI32", U"Pattern: Cross",
+                    U"Pattern: DiagCross", U"Pattern: Horizontal", U"Pattern: Vertical", U"Pattern: Dots"
+                };
+                const uint32_t pat = cad2d.hatchPattern.load(std::memory_order_acquire) % 8u;
+                if (drawPaneButton(paneX + pad, fullW, kPatNames[pat], false)) {
+                    cad2d.hatchPattern.store((pat + 1u) % 8u, std::memory_order_release);
+                    cad2d.hatchPreviewDirty.store(true, std::memory_order_release);
+                }
+                rowY += rowH + rowGap;
+                drawNumericSetting(U"Scale", 0xF1000020ULL, cad2d.hatchScale, false, &cad2d.hatchPreviewDirty);
+                drawNumericSetting(U"Angle (deg)", 0xF1000021ULL, cad2d.hatchAngleDeg, true, &cad2d.hatchPreviewDirty);
+                drawNumericSetting(U"Opacity (%)", 0xF1000022ULL, cad2d.hatchOpacityPct, false, &cad2d.hatchPreviewDirty);
+                pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.78f),
+                    hm == 0 ? U"Click closed shapes; Enter finishes" : U"Click inside enclosed region",
+                    fullW, 0xFF666666u, uiTextScale * 0.78f);
+            } else if (curToolSettingsMode == 5) {
+                const uint32_t nm = cad2d.nurbsMethod.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad, halfW, U"Control Verts", nm == 0)) {
+                    cad2d.nurbsMethod.store(0, std::memory_order_release);
+                }
+                if (drawPaneButton(paneX + pad + halfW + 4.0f, halfW, U"Fit Points", nm == 1)) {
+                    cad2d.nurbsMethod.store(1, std::memory_order_release);
+                }
+                rowY += rowH + rowGap;
+                drawIntSetting(U"Degree (1-5)", 0xF1000030ULL, cad2d.nurbsDegree, 1, 5);
+                pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.78f),
+                    U"Enter/RMB: open | C: closed", fullW, 0xFF666666u, uiTextScale * 0.78f);
+            } else if (curToolSettingsMode == 6) {
+                drawStringSetting(U"X Spacings", 0xF1000040ULL, cad2d.grid2DXSpacingsDraft);
+                drawStringSetting(U"Y Spacings", 0xF1000041ULL, cad2d.grid2DYSpacingsDraft);
+                drawStringSetting(U"X Labels", 0xF1000042ULL, cad2d.grid2DXLabelsDraft);
+                drawStringSetting(U"Y Labels", 0xF1000043ULL, cad2d.grid2DYLabelsDraft);
+                drawNumericSetting(U"Bubble Rad.", 0xF1000044ULL, cad2d.grid2DBubbleRadiusCU);
+                drawNumericSetting(U"Extension", 0xF1000045ULL, cad2d.grid2DExtensionCU);
+                drawNumericSetting(U"Text Height", 0xF1000046ULL, cad2d.grid2DTextHeightCU);
+                const uint32_t bs = cad2d.grid2DBubbleSides.load(std::memory_order_acquire);
+                const char32_t* bsLbl = (bs == 0x0Fu) ? U"Bubbles: All 4" : ((bs == 0x05u) ? U"Bubbles: Bot+Left" : U"Bubbles: Top+Right");
+                if (drawPaneButton(paneX + pad, fullW, bsLbl, false)) {
+                    const uint32_t nextBs = (bs == 0x0Fu) ? 0x05u : ((bs == 0x05u) ? 0x0Au : 0x0Fu);
+                    cad2d.grid2DBubbleSides.store(nextBs, std::memory_order_release);
+                }
+            } else if (curToolSettingsMode == 7) {
+                const uint32_t rm = cad2d.revCloudInputMode.load(std::memory_order_acquire);
+                const float thirdW = (fullW - 6.0f) / 3.0f;
+                if (drawPaneButton(paneX + pad, thirdW, U"Rect", rm == 0)) cad2d.revCloudInputMode.store(0, std::memory_order_release);
+                if (drawPaneButton(paneX + pad + thirdW + 3.0f, thirdW, U"Poly", rm == 1)) cad2d.revCloudInputMode.store(1, std::memory_order_release);
+                if (drawPaneButton(paneX + pad + (thirdW + 3.0f) * 2.0f, thirdW, U"Free", rm == 2)) cad2d.revCloudInputMode.store(2, std::memory_order_release);
+                rowY += rowH + rowGap;
+                drawNumericSetting(U"Arc Length", 0xF1000050ULL, cad2d.revCloudArcLengthCU);
+                const bool inv = cad2d.revCloudInvertBulge.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad, halfW, inv ? U"Invert: ON" : U"Invert: OFF", inv)) {
+                    cad2d.revCloudInvertBulge.store(!inv, std::memory_order_release);
+                }
+                const bool cl = cad2d.revCloudClosed.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad + halfW + 4.0f, halfW, cl ? U"Closed: ON" : U"Closed: OFF", cl)) {
+                    cad2d.revCloudClosed.store(!cl, std::memory_order_release);
+                }
+            } else if (curToolSettingsMode == 8) {
+                drawNumericSetting(U"Text Height", 0xF1000060ULL, cad2d.paragraphTextHeightCU);
+                drawNumericSetting(U"Box Width", 0xF1000061ULL, cad2d.paragraphBoxWidthCU);
+                drawNumericSetting(U"Line Space", 0xF1000062ULL, cad2d.paragraphLineSpacing);
+                const bool sb = cad2d.paragraphShowBorder.load(std::memory_order_acquire);
+                if (drawPaneButton(paneX + pad, fullW, sb ? U"Show Border: ON" : U"Show Border: OFF", sb)) {
+                    cad2d.paragraphShowBorder.store(!sb, std::memory_order_release);
+                }
+                rowY += rowH + rowGap;
+                pushTextClipped(paneX + pad, textBaselineY(rowY, rowH, uiTextScale * 0.78f),
+                    U"2 clicks: anchor+width; Ctrl+Enter", fullW, 0xFF666666u, uiTextScale * 0.78f);
+            } else if (curToolSettingsMode == 9) {
+                drawIntSetting(U"Rows", 0xF1000070ULL, cad2d.tableRows, 1, 200);
+                drawIntSetting(U"Cols", 0xF1000071ULL, cad2d.tableCols, 1, 64);
+                drawNumericSetting(U"Col Width", 0xF1000072ULL, cad2d.tableColWidthCU);
+                drawNumericSetting(U"Row Height", 0xF1000073ULL, cad2d.tableRowHeightCU);
+                drawNumericSetting(U"Text Height", 0xF1000074ULL, cad2d.tableTextHeightCU);
+                drawIntSetting(U"Header Rows", 0xF1000075ULL, cad2d.tableHeaderRows, 0, 10);
             }
         } else if (window.assetInsertPaneOpen) {
             edit.focusedFieldKey = 0; // No property edit while the Insert Asset pane is shown.
@@ -3775,12 +4081,28 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             tab.cad2d && tab.cad2d->chamferMode.load(std::memory_order_acquire);
         const bool stretchMode =
             tab.cad2d && tab.cad2d->stretchMode.load(std::memory_order_acquire);
+        const bool arrayMode =
+            tab.cad2d && tab.cad2d->arrayMode.load(std::memory_order_acquire);
+        const bool hatchCreationMode =
+            tab.cad2d && tab.cad2d->hatchCreationMode.load(std::memory_order_acquire);
+        const bool nurbsCreationMode =
+            tab.cad2d && tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire);
+        const bool grid2DCreationMode =
+            tab.cad2d && tab.cad2d->grid2DCreationMode.load(std::memory_order_acquire);
+        const bool revCloudCreationMode =
+            tab.cad2d && tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire);
+        const bool paragraphCreationMode =
+            tab.cad2d && tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire);
+        const bool tableCreationMode =
+            tab.cad2d && tab.cad2d->tableCreationMode.load(std::memory_order_acquire);
         const auto transformKind = static_cast<Cad2DTransformKind>(tab.cad2d
             ? tab.cad2d->transform2DKind.load(std::memory_order_acquire) : 0u);
         if (lineCreationMode || polylineCreationMode || polygonCreationMode ||
             rectangleCreationMode || pointCreationMode || trimMode || extendMode ||
             dimensionCreationMode || radiusDimCreationMode || leaderCreationMode ||
-            filletMode || chamferMode || stretchMode ||
+            filletMode || chamferMode || stretchMode || arrayMode ||
+            hatchCreationMode || nurbsCreationMode || grid2DCreationMode ||
+            revCloudCreationMode || paragraphCreationMode || tableCreationMode ||
             circleCreationMode || ellipseCreationMode || arcCreationMode ||
             transformKind != Cad2DTransformKind::None) {
             const float cursorIconSize = iconSizePx;
@@ -3792,6 +4114,13 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             else if (trimMode) cursorCommand = Commands::EDIT_TRIM;
             else if (extendMode) cursorCommand = Commands::EDIT_EXTEND;
             else if (stretchMode) cursorCommand = Commands::EDIT_STRETCH;
+            else if (arrayMode) cursorCommand = Commands::CREATE_ARRAY;
+            else if (hatchCreationMode) cursorCommand = Commands::CREATE_HATCH;
+            else if (nurbsCreationMode) cursorCommand = Commands::CREATE_NURBS;
+            else if (grid2DCreationMode) cursorCommand = Commands::CREATE_GRID2D;
+            else if (revCloudCreationMode) cursorCommand = Commands::CREATE_CLOUD;
+            else if (paragraphCreationMode) cursorCommand = Commands::CREATE_SPECIALTEXT;
+            else if (tableCreationMode) cursorCommand = Commands::CREATE_TABLE;
             else if (dimensionCreationMode) cursorCommand = Commands::CREATE_DIMENSION;
             else if (radiusDimCreationMode) cursorCommand = Commands::CREATE_RADIUS;
             else if (leaderCreationMode) cursorCommand = Commands::CREATE_LEADER;
@@ -4206,6 +4535,27 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 } else if (tab.cad2d->chamferMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Chamfer 2D";
                     activeToolHint = "Pick two lines to bevel corner (Distances in right pane, Esc to exit)";
+                } else if (tab.cad2d->arrayMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Array 2D";
+                    activeToolHint = "Adjust settings in right pane; Polar: pick center; Apply/Enter to commit";
+                } else if (tab.cad2d->hatchCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Hatch 2D";
+                    activeToolHint = "Select closed shapes + Enter, or switch to Pick Point in right pane";
+                } else if (tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "NURBS 2D";
+                    activeToolHint = "Pick points; Enter/Right-click = open, C = closed (Esc to exit)";
+                } else if (tab.cad2d->grid2DCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Grid 2D";
+                    activeToolHint = "Click origin to place grid (spacings/labels in right pane)";
+                } else if (tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "RevCloud 2D";
+                    activeToolHint = "Rect: 2 clicks | Poly: multi-click + Enter | Free: drag";
+                } else if (tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Paragraph 2D";
+                    activeToolHint = "Pick anchor + width, type text (Enter = newline, Ctrl+Enter = commit)";
+                } else if (tab.cad2d->tableCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Table 2D";
+                    activeToolHint = "Click insertion corner to place table (dimensions in right pane)";
                 } else if (tab.cad2d->assetInsertMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Insert Asset 2D";
                     activeToolHint = "Click on Page2D to place selected asset";

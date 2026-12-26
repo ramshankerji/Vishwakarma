@@ -684,6 +684,24 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_FILLET2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_CHAMFER)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_CHAMFER2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ARRAY)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_ARRAY2D);
+        } else if (action.id == kCommitArray2DUIAction) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::COMMIT_ARRAY2D);
+        } else if (action.id == kCancelArray2DUIAction) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::CANCEL_ARRAY2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_HATCH)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_HATCH_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_NURBS)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_NURBS_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_GRID2D)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_GRID2D_CREATION);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_CLOUD)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_REVCLOUD_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_SPECIALTEXT)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_SPECIALTEXT_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_TABLE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TABLE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXPLODE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::EXPLODE_SELECTION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ASSET2D)) {

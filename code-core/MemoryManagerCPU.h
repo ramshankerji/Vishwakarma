@@ -87,8 +87,16 @@ enum class DynamicBlobSlotKind : uint16_t {
     OptionalFixedX  = 1, // Optional64::x packed fixed-property buffer
     OptionalDynY    = 2, // Optional64::y ByteArrayData descriptor array
     OptionalDynProp = 3, // Optional64 dynamic property payload (slotSubIndex = property index 0..63)
-    PolylinePoints  = 4, // Cad2DPolylineRecordCPU points array
-    TextUtf8        = 5, // Cad2DTextRecordCPU UTF-8 bytes
+    PolylinePoints     = 4,  // Cad2DPolylineRecordCPU points array
+    TextUtf8           = 5,  // Cad2DTextRecordCPU UTF-8 bytes
+    HatchLoops         = 6,  // Cad2DHatchRecordCPU packed outer/inner loops
+    NurbsControlPoints = 7,  // Cad2DNurbsRecordCPU homogeneous control points
+    NurbsKnots         = 8,  // Cad2DNurbsRecordCPU knot vector
+    GridSpacings       = 9,  // Cad2DGridRecordCPU X/Y spacing arrays
+    GridLabels         = 10, // Cad2DGridRecordCPU X/Y comma-separated labels
+    RevCloudPoints     = 11, // Cad2DRevCloudRecordCPU control vertices
+    TableLayout        = 12, // Cad2DTableRecordCPU colWidths/rowHeights/merges
+    TableCells         = 13, // Cad2DTableRecordCPU packed UTF-8 cell strings
 };
 
 struct DynamicBlobHeader {

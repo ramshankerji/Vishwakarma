@@ -30,11 +30,19 @@ enum class Page2DCategoryTag : uint8_t {
     Texts      = 10,
     Dimensions = 11,
     Leaders    = 12,
-    Assets     = 13
+    Assets     = 13,
+    Hatches    = 14,
+    Nurbs      = 15,
+    Grids      = 16,
+    RevClouds  = 17,
+    Paragraphs = 18,
+    Tables     = 19,
+    Arrays     = 20,
+    Count      = 21
 };
 constexpr uint64_t MakePage2DCategoryNodeId(uint64_t pageMemoryId, Page2DCategoryTag tag) noexcept {
-    return kVirtualNodeBit | ((pageMemoryId & 0x00FFFFFFFFFFFFFFULL) << 4) |
-           (static_cast<uint64_t>(tag) & 0x0FULL);
+    return kVirtualNodeBit | ((pageMemoryId & 0x007FFFFFFFFFFFFFULL) << 5) |
+           (static_cast<uint64_t>(tag) & 0x1FULL);
 }
 constexpr bool IsVirtualTreeNodeId(uint64_t id) noexcept {
     return (id & kVirtualNodeBit) != 0;

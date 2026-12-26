@@ -65,6 +65,7 @@ enum class Commands : uint32_t {
     CREATE_POINT = 3332664091,
     CREATE_ARRAY = 3084147119,
     CREATE_GRID2D = 4165978869,
+    CREATE_TABLE = 3812459107,
     CREATE_ASSET2D = 3467346282,
     INSERT_ASSET2D = 3125987404, // Opens the Insert Asset pane and arms asset-insert mode.
 
@@ -277,6 +278,7 @@ enum class Commands : uint32_t {
     SNAP2D_INSERTION = 2368344485,
     SNAP2D_ORTHO = 1742594271,         // Persistent direction constraint (F8), not a mask bit.
     SNAP2D_GRID = 3591827405,          // Toggle grid snap and visible grid lines (F7).
+    SNAP2D_GRID_OBJECT = 3204314225,   // Snap to parametric Grid2D intersections.
 
     SNAP3D_TOGGLE = 2709470176,        // Master object-snap switch for the Scene3D (F3).
     SNAP3D_MEMBER_END = 2432992757,

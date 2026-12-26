@@ -51,6 +51,13 @@ extern const PropertyTypeDescriptor kText2DPropertyTable;
 extern const PropertyTypeDescriptor kLayer2DPropertyTable;
 extern const PropertyTypeDescriptor kDimension2DPropertyTable;
 extern const PropertyTypeDescriptor kLeader2DPropertyTable;
+extern const PropertyTypeDescriptor kHatch2DPropertyTable;
+extern const PropertyTypeDescriptor kNurbs2DPropertyTable;
+extern const PropertyTypeDescriptor kGrid2DPropertyTable;
+extern const PropertyTypeDescriptor kRevCloud2DPropertyTable;
+extern const PropertyTypeDescriptor kTable2DPropertyTable;
+extern const PropertyTypeDescriptor kParagraph2DPropertyTable;
+extern const PropertyTypeDescriptor kArray2DPropertyTable;
 
 namespace {
 
@@ -192,6 +199,13 @@ const PropertyTypeDescriptor* const kPropertyTableRegistry[] = {
     &kLayer2DPropertyTable,
     &kDimension2DPropertyTable,
     &kLeader2DPropertyTable,
+    &kHatch2DPropertyTable,
+    &kNurbs2DPropertyTable,
+    &kGrid2DPropertyTable,
+    &kRevCloud2DPropertyTable,
+    &kTable2DPropertyTable,
+    &kParagraph2DPropertyTable,
+    &kArray2DPropertyTable,
     &kFolderPropertyTable,
     &kPage2DPropertyTable,
     &kScene3DPropertyTable,
