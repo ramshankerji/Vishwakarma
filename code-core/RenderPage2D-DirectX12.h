@@ -289,6 +289,28 @@ struct TabCad2DStorage {
     std::atomic<double> transform2DP2XCU{ 0.0 };
     std::atomic<double> transform2DP2YCU{ 0.0 };
 
+    // EDIT_STRETCH modal state (step 0: window corner 1, step 1: window corner 2,
+    // step 2: base point P1, step 3: destination point P2 with live preview).
+    struct Stretch2DTarget {
+        uint64_t objectId = 0;
+        VishwakarmaStorage::ObjectType objectType = VishwakarmaStorage::ObjectType::Unknown;
+        bool translateOnly = false;
+    };
+    std::atomic<bool> stretchMode{ false };
+    std::atomic<uint32_t> stretchStep{ 0 };
+    std::atomic<double> stretchP1XCU{ 0.0 };
+    std::atomic<double> stretchP1YCU{ 0.0 };
+    bool stretchWindowDragging = false;
+    int32_t stretchDownXPx = 0;
+    int32_t stretchDownYPx = 0;
+    double stretchCorner1XCU = 0.0;
+    double stretchCorner1YCU = 0.0;
+    double stretchBoxMinXCU = 0.0;
+    double stretchBoxMinYCU = 0.0;
+    double stretchBoxMaxXCU = 0.0;
+    double stretchBoxMaxYCU = 0.0;
+    std::vector<Stretch2DTarget> stretchTargets;
+
     // Box / marquee selection drag state (engineering thread writes, UI render thread reads lock-free).
     // Right-to-left (curX < startX) = crossing (green dashed); left-to-right = enclosed (blue solid).
     std::atomic<bool> marqueeActive{ false };

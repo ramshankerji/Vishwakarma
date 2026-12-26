@@ -3773,12 +3773,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             tab.cad2d && tab.cad2d->filletMode.load(std::memory_order_acquire);
         const bool chamferMode =
             tab.cad2d && tab.cad2d->chamferMode.load(std::memory_order_acquire);
+        const bool stretchMode =
+            tab.cad2d && tab.cad2d->stretchMode.load(std::memory_order_acquire);
         const auto transformKind = static_cast<Cad2DTransformKind>(tab.cad2d
             ? tab.cad2d->transform2DKind.load(std::memory_order_acquire) : 0u);
         if (lineCreationMode || polylineCreationMode || polygonCreationMode ||
             rectangleCreationMode || pointCreationMode || trimMode || extendMode ||
             dimensionCreationMode || radiusDimCreationMode || leaderCreationMode ||
-            filletMode || chamferMode ||
+            filletMode || chamferMode || stretchMode ||
             circleCreationMode || ellipseCreationMode || arcCreationMode ||
             transformKind != Cad2DTransformKind::None) {
             const float cursorIconSize = iconSizePx;
@@ -3789,6 +3791,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             else if (pointCreationMode) cursorCommand = Commands::CREATE_POINT;
             else if (trimMode) cursorCommand = Commands::EDIT_TRIM;
             else if (extendMode) cursorCommand = Commands::EDIT_EXTEND;
+            else if (stretchMode) cursorCommand = Commands::EDIT_STRETCH;
             else if (dimensionCreationMode) cursorCommand = Commands::CREATE_DIMENSION;
             else if (radiusDimCreationMode) cursorCommand = Commands::CREATE_RADIUS;
             else if (leaderCreationMode) cursorCommand = Commands::CREATE_LEADER;
@@ -3820,7 +3823,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             const int32_t sy = tab.cad2d->marqueeStartYPx.load(std::memory_order_acquire);
             const int32_t cx = tab.cad2d->marqueeCurXPx.load(std::memory_order_acquire);
             const int32_t cy = tab.cad2d->marqueeCurYPx.load(std::memory_order_acquire);
-            const bool isCrossing = cx < sx;
+            const bool isCrossing = (cx < sx) || stretchMode;
             const float x0 = std::clamp(static_cast<float>((std::min)(sx, cx)), 0.0f, W);
             const float y0 = std::clamp(static_cast<float>((std::min)(sy, cy)), topUITotalHeightPx, std::max(topUITotalHeightPx, H - statusBarHeightPx));
             const float x1 = std::clamp(static_cast<float>((std::max)(sx, cx)), 0.0f, W);
@@ -4166,6 +4169,16 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 } else if (tab.cad2d->extendMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Extend 2D";
                     activeToolHint = "Click near end of line/polyline/arc to extend (Esc to exit)";
+                } else if (tab.cad2d->stretchMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Stretch 2D";
+                    const uint32_t sStep = tab.cad2d->stretchStep.load(std::memory_order_acquire);
+                    if (sStep <= 1) {
+                        activeToolHint = "Drag or click two corners for stretch window (Esc to exit)";
+                    } else if (sStep == 2) {
+                        activeToolHint = "Pick base point (Esc to exit)";
+                    } else {
+                        activeToolHint = "Pick destination point or type displacement (Esc to exit)";
+                    }
                 } else if (tab.cad2d->circleCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Circle 2D";
                     activeToolHint = "Pick center and radius point";

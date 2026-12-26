@@ -645,7 +645,7 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::EDIT_OFFSET,            UITextID::EDIT_OFFSET, U'x', 1, 3, 2, 0, true, true, 1 , 3 },
     { Commands::EDIT_MOVE,              UITextID::EDIT_MOVE, U'x', 1, 3, 0, 0, true, true, 1 , 3 },
     { Commands::EDIT_ROTATE,            UITextID::EDIT_ROTATE, U'x', 1, 3, 1, 0, true, true, 1 , 3 },
-    { Commands::EDIT_STRETCH,           UITextID::EDIT_STRETCH, U'x', 1, 3, 2, 0, true, false, 1 , 3 },
+    { Commands::EDIT_STRETCH,           UITextID::EDIT_STRETCH, UIIconForCommand(Commands::EDIT_STRETCH), 1, 3, 2, 0, true, true, 1 , 3 },
     { Commands::EDIT_SCALE,             UITextID::EDIT_SCALE, UIIconForCommand(Commands::EDIT_SCALE), 1, 3, 0, 0, true, true, 1 , 3 },
     { Commands::EDIT_EXTEND,            UITextID::EDIT_EXTEND, UIIconForCommand(Commands::EDIT_EXTEND), 1, 3, 1, 0, true, true, 1 , 3 },
     { Commands::EDIT_TRIM,              UITextID::EDIT_TRIM, UIIconForCommand(Commands::EDIT_TRIM), 1, 3, 2, 0, true, true, 1 , 3 },

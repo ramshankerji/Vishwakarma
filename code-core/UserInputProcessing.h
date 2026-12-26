@@ -162,7 +162,8 @@ enum class ACTION_TYPE : uint16_t { // Specifying uint16_t ensures that it is of
     BEGIN_LEADER_CREATION2D = 30049,
     BEGIN_FILLET2D = 30050,
     BEGIN_CHAMFER2D = 30051,
-    CREATE_LAYER2D = 30052
+    CREATE_LAYER2D = 30052,
+    BEGIN_STRETCH2D = 30053
 };
 
 /* x values of SNAP_TOGGLE_KIND2D / SNAP_TOGGLE_KIND3D that are not SnapKind values. Chosen above
