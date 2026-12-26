@@ -146,6 +146,7 @@ constexpr uint8_t WINDOW_KIND_VIEW = 1;
 
 struct Cad2DAssetDefinitionRecordCPU;
 struct Cad2DTextRecordCPU;
+struct Cad2DLayerRecordCPU;
 
 struct DATASETTAB {
     uint64_t tabID;
@@ -194,6 +195,12 @@ struct DATASETTAB {
     // and container text re-layout stay O(definitions) / O(texts) instead of scanning all 2D geometry.
     std::vector<Cad2DAssetDefinitionRecordCPU*> assetDefinitions2D;
     std::vector<Cad2DTextRecordCPU*> textObjects2D;
+    std::vector<Cad2DLayerRecordCPU*> layers2D;
+    // File-level defaults used by Cad2DPropertySource::ByFile.
+    uint64_t default2DColorRGBA12 = 0x0000FFF000000000ULL; // Opaque black, 12-bit RGBA
+    float default2DPrintThickness = 0.25f;
+    uint8_t default2DPrintThicknessMode = 2; // PaperMM
+    uint8_t default2DLineType = 0;           // Solid
     std::vector<uint64_t> expandedDataTreeNodeIds; // Expanded logical nodes in the visible data tree.
 
     // Fixed-slot registry of open sub-tabs (views), mirroring the allTabs/activeTabIndexes pattern.
@@ -435,6 +442,8 @@ struct SingleUIWindow {
     // slot with the properties pane. Its dropdown picks the asset the next Page2D clicks place.
     bool assetInsertPaneOpen = false;
     UIDropdownState assetInsertDropdown;
+    // Right-side tool-settings pane for EDIT_FILLET / EDIT_CHAMFER (shares the right slot).
+    bool toolSettingsPaneOpen = false;
     UITextEditState textEditState;                    // In-progress property-field edit (render thread owned).
     std::atomic<uint64_t> uiKeyboardCaptureCount{ 0 }; // != 0 while a UI text field has focus (WndProc suppresses shortcuts).
     std::atomic<uint32_t> rightOverlayWidthPx{ 0 };    // Icon bar (+ pane) width in px; input guards read it.

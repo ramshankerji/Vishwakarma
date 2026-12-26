@@ -6,6 +6,7 @@
 #include "ListOfCommands.h"
 #include "RenderPage2D.h"
 #include "विश्वकर्मा.h"
+#include "डेटा-सामान्य-2D.h"
 #include "डेटा-सामान्य-3D.h"
 
 #include <algorithm>
@@ -24,7 +25,8 @@ using VishwakarmaStorageCodec::EncodeObjectPayload;
 TransactionWorld WorldForObjectType(ObjectType type) {
     if (VishwakarmaStorage::IsGeometry3DObjectType(type)) return TransactionWorld::World3D;
     if (VishwakarmaStorage::IsGeometry2DObjectType(type) ||
-        VishwakarmaStorage::IsAsset2DObjectType(type)) {
+        VishwakarmaStorage::IsAsset2DObjectType(type) ||
+        VishwakarmaStorage::IsLayer2DObjectType(type)) {
         return TransactionWorld::World2D;
     }
     return TransactionWorld::Logical;
@@ -126,6 +128,8 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
     std::vector<Pending3DGpuOp> ops3D;
     std::vector<CommandToCopyThread2D> cmds2D;
     std::unordered_set<uint64_t> dirtyTextContainers2D;
+    std::vector<std::pair<uint64_t, uint16_t>> dirtyLayers2D;
+    std::unordered_set<uint64_t> dirtyAllPages2D;
     std::unordered_set<uint64_t> deleted3DIds;
     std::unordered_set<uint64_t> deleted2DIds;
     std::vector<uint8_t> decodeScratch;
@@ -174,14 +178,22 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                 if (world == TransactionWorld::World3D) {
                     ops3D.push_back({ CommandToCopyThreadType::MODIFY, objType, obj,
                         obj->memoryID, obj->memoryIDContainer });
+                } else if (objType == ObjectType::Layer2D && obj->memoryIDContainer != 0) {
+                    const auto* layer = static_cast<const Cad2DLayerRecordCPU*>(obj);
+                    dirtyLayers2D.push_back({ layer->memoryIDContainer, layer->layerIndex });
+                } else if (objType == ObjectType::Page2D) {
+                    dirtyAllPages2D.insert(obj->memoryID);
                 } else if (world == TransactionWorld::World2D &&
                            VishwakarmaStorage::IsGeometry2DObjectType(objType) &&
                            obj->memoryIDContainer != 0) {
                     if (objType == ObjectType::Text2D) {
                         dirtyTextContainers2D.insert(obj->memoryIDContainer);
                     } else {
+                        if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                            dirtyTextContainers2D.insert(obj->memoryIDContainer);
+                        }
                         CommandToCopyThread2D cmd{};
-                        if (Cad2DBuildGpuCommandForObject(tab.tabID, objType, obj, true, cmd)) {
+                        if (Cad2DBuildGpuCommandForObject(tab, objType, obj, true, cmd)) {
                             cmds2D.push_back(std::move(cmd));
                         }
                     }
@@ -206,6 +218,9 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                         ops3D.push_back({ CommandToCopyThreadType::ADD, objType, obj,
                             obj->memoryID, obj->memoryIDContainer });
                     }
+                } else if (objType == ObjectType::Layer2D && obj->memoryIDContainer != 0) {
+                    const auto* layer = static_cast<const Cad2DLayerRecordCPU*>(obj);
+                    dirtyLayers2D.push_back({ layer->memoryIDContainer, layer->layerIndex });
                 } else if (world == TransactionWorld::World2D &&
                            VishwakarmaStorage::IsGeometry2DObjectType(objType) &&
                            obj->memoryIDContainer != 0) {
@@ -214,6 +229,9 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                         if (objType == ObjectType::Text2D) {
                             dirtyTextContainers2D.insert(obj->memoryIDContainer);
                         } else {
+                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                                dirtyTextContainers2D.insert(obj->memoryIDContainer);
+                            }
                             CommandToCopyThread2D cmd{};
                             cmd.type = CommandToCopyThread2DType::HideObject;
                             cmd.id = obj->memoryID;
@@ -225,8 +243,11 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
                         if (objType == ObjectType::Text2D) {
                             dirtyTextContainers2D.insert(obj->memoryIDContainer);
                         } else {
+                            if (objType == ObjectType::Dimension2D || objType == ObjectType::Leader2D) {
+                                dirtyTextContainers2D.insert(obj->memoryIDContainer);
+                            }
                             CommandToCopyThread2D cmd{};
-                            if (Cad2DBuildGpuCommandForObject(tab.tabID, objType, obj, false, cmd)) {
+                            if (Cad2DBuildGpuCommandForObject(tab, objType, obj, false, cmd)) {
                                 cmds2D.push_back(std::move(cmd));
                             }
                         }
@@ -277,6 +298,12 @@ bool ApplyTransaction(DATASETTAB& tab, bool isUndo) {
     }
     for (uint64_t containerId : dirtyTextContainers2D) {
         Cad2DRebuildContainerTextForGpu(tab, containerId);
+    }
+    for (const auto& lp : dirtyLayers2D) {
+        Cad2DRefreshPageForLayer(tab, lp.first, lp.second);
+    }
+    for (uint64_t pageId : dirtyAllPages2D) {
+        Cad2DRefreshPageAllObjects(tab, pageId);
     }
 
     // Advance ring cursor & publish UI atomics.

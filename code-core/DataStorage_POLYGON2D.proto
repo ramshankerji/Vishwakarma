@@ -16,4 +16,8 @@ message Polygon2D {
   float line_weight = 6;
   uint32 line_weight_mode = 7;
   uint32 color_abgr = 8;
+  uint32 line_type = 9;
+  uint32 layer_index = 10;
+  uint32 property_mode = 11;
+  uint64 color_rgba12 = 12;
 }

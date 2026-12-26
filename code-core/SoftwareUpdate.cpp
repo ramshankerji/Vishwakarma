@@ -1599,7 +1599,7 @@ static void RunUninstall() {
     STARTUPINFOW si{ sizeof(si) };
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(cmdExe.c_str(), line.data(), nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }

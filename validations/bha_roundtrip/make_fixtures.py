@@ -49,61 +49,144 @@ SAMPLE_DIR = os.path.join(REPO_ROOT, "SampleFiles")
 
 BLACK = 0xFF000000
 RED = 0xFF0000FF
-PAPER_MM = 2          # Cad2DLineWeightMode::PaperMM
-SCREEN_PIXEL = 1      # Cad2DLineWeightMode::ScreenPixel
+PAPER_MM = 2          # Cad2DPrintThicknessMode::PaperMM
+SCREEN_PIXEL = 1      # Cad2DPrintThicknessMode::ScreenPixel
+
+
+def rgba12_from_abgr8(abgr):
+    r8 = (abgr >> 0) & 0xFF
+    g8 = (abgr >> 8) & 0xFF
+    b8 = (abgr >> 16) & 0xFF
+    a8 = (abgr >> 24) & 0xFF
+    return (((r8 << 4) | (r8 >> 4)) |
+            (((g8 << 4) | (g8 >> 4)) << 12) |
+            (((b8 << 4) | (b8 >> 4)) << 24) |
+            (((a8 << 4) | (a8 >> 4)) << 36))
+
+
+def abgr8_from_rgba12(rgba12):
+    r8 = (rgba12 >> 4) & 0xFF
+    g8 = (rgba12 >> 16) & 0xFF
+    b8 = (rgba12 >> 28) & 0xFF
+    a8 = (rgba12 >> 40) & 0xFF
+    return r8 | (g8 << 8) | (b8 << 16) | (a8 << 24)
+
+
+def pack_rgba12(r12, g12, b12, a12=4095, meta=0):
+    return ((r12 & 0xFFF) | ((g12 & 0xFFF) << 12) |
+            ((b12 & 0xFFF) << 24) | ((a12 & 0xFFF) << 36) |
+            ((meta & 0xFFFF) << 48))
 
 
 def page(name, width=841.0, height=594.0):
-    return {"name": name, "width_mm": width, "height_mm": height}
+    return {"name": name, "width_mm": width, "height_mm": height,
+            "default_print_thickness": 0.25, "default_print_thickness_mode": PAPER_MM,
+            "default_line_type": 0, "default_color_rgba12": rgba12_from_abgr8(BLACK)}
 
 
-def line(x1, y1, x2, y2, weight=0.25, mode=PAPER_MM, color=BLACK):
+def line(x1, y1, x2, y2, weight=0.25, mode=PAPER_MM, color=BLACK,
+         line_type=0, layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(color) if color_rgba12 is None else color_rgba12
+    c8 = color if color_rgba12 is None else abgr8_from_rgba12(color_rgba12)
     return {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
-            "line_weight": weight, "line_weight_mode": mode, "color_abgr": color}
+            "line_weight": weight, "line_weight_mode": mode, "color_abgr": c8,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
 
 
-def polyline(points, weight=0.25, color=BLACK):
+def polyline(points, weight=0.25, color=BLACK, line_type=0, layer_index=0, property_mode=0):
     return {"points": [{"x": x, "y": y} for x, y in points],
-            "line_weight": weight, "line_weight_mode": PAPER_MM, "color_abgr": color}
+            "line_weight": weight, "line_weight_mode": PAPER_MM, "color_abgr": color,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def polygon(cx, cy, radius, sides=6, rotation=45.0, color=BLACK):
+def polygon(cx, cy, radius, sides=6, rotation=45.0, color=BLACK,
+            line_type=0, layer_index=0, property_mode=0):
     return {"line_segment_count": sides, "center_x": cx, "center_y": cy, "radius": radius,
             "rotation_degrees": rotation, "line_weight": 0.25,
-            "line_weight_mode": PAPER_MM, "color_abgr": color}
+            "line_weight_mode": PAPER_MM, "color_abgr": color,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def rectangle(cx, cy, width, height, rotation=0.0, color=BLACK):
+def rectangle(cx, cy, width, height, rotation=0.0, color=BLACK,
+              line_type=0, layer_index=0, property_mode=0):
     return {"center_x": cx, "center_y": cy, "width": width, "height": height,
             "rotation_radians": rotation, "line_weight": 0.25,
-            "line_weight_mode": PAPER_MM, "color_abgr": color}
+            "line_weight_mode": PAPER_MM, "color_abgr": color,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def point2d(x, y, size_px=5.0, color=BLACK):
-    return {"x": x, "y": y, "size_px": size_px, "color_abgr": color}
+def point2d(x, y, size_px=5.0, color=BLACK, layer_index=0, property_mode=0):
+    return {"x": x, "y": y, "size_px": size_px, "color_abgr": color,
+            "layer_index": layer_index, "property_mode": property_mode,
+            "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def circle(cx, cy, radius, color=BLACK):
+def circle(cx, cy, radius, color=BLACK, line_type=0, layer_index=0, property_mode=0):
     return {"center_x": cx, "center_y": cy, "radius": radius, "line_weight": 0.25,
-            "line_weight_mode": PAPER_MM, "color_abgr": color}
+            "line_weight_mode": PAPER_MM, "color_abgr": color,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def ellipse(cx, cy, rx, ry, rotation=0.0, color=BLACK):
+def ellipse(cx, cy, rx, ry, rotation=0.0, color=BLACK,
+            line_type=0, layer_index=0, property_mode=0):
     return {"center_x": cx, "center_y": cy, "radius_x": rx, "radius_y": ry,
             "line_weight": 0.25, "line_weight_mode": PAPER_MM, "color_abgr": color,
-            "rotation_radians": rotation}
+            "rotation_radians": rotation, "line_type": line_type,
+            "layer_index": layer_index, "property_mode": property_mode,
+            "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def arc(cx, cy, rx, ry, sx, sy, ex, ey, rotation=0.0, color=BLACK):
+def arc(cx, cy, rx, ry, sx, sy, ex, ey, rotation=0.0, color=BLACK,
+        line_type=0, layer_index=0, property_mode=0):
     return {"center_x": cx, "center_y": cy, "radius_x": rx, "radius_y": ry,
             "start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey, "line_weight": 0.25,
-            "line_weight_mode": PAPER_MM, "color_abgr": color, "rotation_radians": rotation}
+            "line_weight_mode": PAPER_MM, "color_abgr": color, "rotation_radians": rotation,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
-def text(x, y, body, height=5.0, rotation=0.0, justification=0, color=BLACK):
+def text(x, y, body, height=5.0, rotation=0.0, justification=0, color=BLACK,
+         layer_index=0, property_mode=0):
     return {"x": x, "y": y, "text_height_cu": height, "rotation_radians": rotation,
             "color_abgr": color, "font": 0, "justification": justification,
-            "x_offset_cu": 0.0, "y_offset_cu": 0.0, "text": body}
+            "x_offset_cu": 0.0, "y_offset_cu": 0.0, "text": body,
+            "layer_index": layer_index, "property_mode": property_mode,
+            "color_rgba12": rgba12_from_abgr8(color)}
+
+
+def layer2d(name, layer_index=0, thickness=0.25, mode=PAPER_MM, line_type=0,
+            color_rgba12=None, is_visible=1, is_locked=0):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"name": name, "layer_index": layer_index, "print_thickness": thickness,
+            "print_thickness_mode": mode, "line_type": line_type,
+            "color_rgba12": c12, "is_visible": is_visible, "is_locked": is_locked}
+
+
+def dimension2d(kind, p1x, p1y, p2x, p2y, dim_x, dim_y, text_override="",
+                thickness=0.25, mode=PAPER_MM, line_type=0, layer_index=0,
+                property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"kind": kind, "p1_x": p1x, "p1_y": p1y, "p2_x": p2x, "p2_y": p2y,
+            "dim_line_x": dim_x, "dim_line_y": dim_y,
+            "text_height_cu": 3.5, "arrow_size_cu": 2.5, "text_override": text_override,
+            "print_thickness": thickness, "print_thickness_mode": mode,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
+
+
+def leader2d(points, body, thickness=0.25, mode=PAPER_MM, line_type=0,
+             layer_index=0, property_mode=0, color_rgba12=None):
+    c12 = rgba12_from_abgr8(BLACK) if color_rgba12 is None else color_rgba12
+    return {"points": [{"x": x, "y": y} for x, y in points], "text": body,
+            "text_height_cu": 3.5, "arrow_size_cu": 2.5,
+            "print_thickness": thickness, "print_thickness_mode": mode,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": c12}
 
 
 # -------------------------------------------------------------------------------------------
@@ -111,9 +194,13 @@ def text(x, y, body, height=5.0, rotation=0.0, justification=0, color=BLACK):
 # -------------------------------------------------------------------------------------------
 
 def fixture_every_type():
+    true_12bit = pack_rgba12(0x123, 0xABC, 0xDEF, 0xFFF, 0)
     return [
         (1, None, "Page2D", page("Every Type")),
-        (2, 1, "Line2D", line(0.0, 0.0, 100.0, 50.0)),
+        (11, 1, "Layer2D", layer2d("Hidden Layer", layer_index=1, thickness=0.35,
+                                   line_type=1, color_rgba12=true_12bit, is_visible=1, is_locked=0)),
+        (2, 1, "Line2D", line(0.0, 0.0, 100.0, 50.0, line_type=2, layer_index=1,
+                              property_mode=(1 | (1 << 3) | (1 << 6)), color_rgba12=true_12bit)),
         (3, 1, "Polyline2D", polyline([(0.0, 0.0), (50.0, 25.0), (100.0, 0.0), (150.0, 40.0)])),
         (4, 1, "Polygon2D", polygon(200.0, 100.0, 40.0, sides=6)),
         (5, 1, "Circle2D", circle(300.0, 100.0, 25.0)),
@@ -122,6 +209,8 @@ def fixture_every_type():
         (8, 1, "Text2D", text(0.0, 200.0, "Every Type Fixture")),
         (9, 1, "Rectangle2D", rectangle(120.0, 220.0, 80.0, 40.0, rotation=0.25)),
         (10, 1, "Point2D", point2d(240.0, 220.0, size_px=6.0)),
+        (12, 1, "Dimension2D", dimension2d(2, 0.0, 0.0, 100.0, 50.0, 50.0, 75.0, text_override="111.8")),
+        (13, 1, "Leader2D", leader2d([(100.0, 50.0), (130.0, 80.0), (160.0, 80.0)], "Note A")),
     ]
 
 

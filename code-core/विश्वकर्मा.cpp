@@ -305,12 +305,66 @@ static void SetActiveDataTreeBranch(DATASETTAB* targetTab, uint64_t memoryId) {
     if (!targetTab || memoryId == 0) return;
     if (!targetTab->storageObjectsMutex) targetTab->storageObjectsMutex = std::make_unique<std::mutex>();
 
-    std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
-    ResolvedObject resolved = FindLogicalObject(*targetTab, memoryId);
-    if (resolved) {
-        targetTab->selectedLogicalObjectId = memoryId;
-        if (resolved.objectType == VishwakarmaStorage::ObjectType::Scene3D) {
-            targetTab->activeScene3DMemoryId = memoryId;
+    if (DataTreeView::IsVirtualTreeNodeId(memoryId)) {
+        ToggleDataTreeNode(targetTab, memoryId);
+        return;
+    }
+
+    enum class BranchKind { None, Logical, Layer2D, Geometry2D };
+    BranchKind kind = BranchKind::None;
+    uint64_t containerId = 0;
+    VishwakarmaStorage::ObjectType objType = VishwakarmaStorage::ObjectType::Unknown;
+    {
+        std::lock_guard<std::mutex> lock(*targetTab->storageObjectsMutex);
+        ResolvedObject resolved = FindLogicalObject(*targetTab, memoryId);
+        if (resolved) {
+            targetTab->selectedLogicalObjectId = memoryId;
+            if (resolved.objectType == VishwakarmaStorage::ObjectType::Scene3D) {
+                targetTab->activeScene3DMemoryId = memoryId;
+            }
+            kind = BranchKind::Logical;
+        } else {
+            ResolvedObject res2D = FindGeometryObject2D(*targetTab, memoryId);
+            if (res2D && res2D.object && !res2D.object->isDeleted) {
+                objType = res2D.objectType;
+                containerId = res2D.object->memoryIDContainer;
+                if (objType == VishwakarmaStorage::ObjectType::Layer2D) {
+                    targetTab->selectedLogicalObjectId = memoryId;
+                    kind = BranchKind::Layer2D;
+                } else {
+                    targetTab->selectedLogicalObjectId = 0;
+                    kind = BranchKind::Geometry2D;
+                }
+            }
+        }
+    }
+
+    if ((kind == BranchKind::Logical || kind == BranchKind::Layer2D) && targetTab->cad2d) {
+        bool cleared = false;
+        {
+            std::lock_guard<std::mutex> selLock(targetTab->cad2d->selection2DMutex);
+            if (!targetTab->cad2d->selectedObjectIds.empty()) {
+                targetTab->cad2d->selectedObjectIds.clear();
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            const uint64_t pageId = Cad2DFindTargetPage2DMemoryId(*targetTab);
+            EnqueueCad2DSelectionSnapshot(targetTab->tabID, pageId, {});
+            if (pageId != 0) Cad2DRebuildContainerTextForGpu(*targetTab, pageId);
+        }
+    } else if (kind == BranchKind::Geometry2D && targetTab->cad2d) {
+        {
+            std::lock_guard<std::mutex> selLock(targetTab->cad2d->selection2DMutex);
+            targetTab->cad2d->selectedObjectIds.clear();
+            targetTab->cad2d->selectedObjectIds.insert(memoryId);
+        }
+        const uint64_t pageId = containerId != 0 ? containerId : Cad2DFindTargetPage2DMemoryId(*targetTab);
+        EnqueueCad2DSelectionSnapshot(targetTab->tabID, pageId, { memoryId });
+        if (pageId != 0 && (objType == VishwakarmaStorage::ObjectType::Text2D ||
+                            objType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                            objType == VishwakarmaStorage::ObjectType::Leader2D)) {
+            Cad2DRebuildContainerTextForGpu(*targetTab, pageId);
         }
     }
 }
@@ -962,6 +1016,7 @@ static void CollectActivePropertyTargets(DATASETTAB& tab,
         }
     } else if (tab.selectedLogicalObjectId != 0) {
         ResolvedObject res = FindLogicalObject(tab, tab.selectedLogicalObjectId);
+        if (!res) res = FindGeometryObject2D(tab, tab.selectedLogicalObjectId);
         if (res && res.object && !res.object->isDeleted) {
             outTargets.push_back({ res.objectType, res.object });
             selSig = foldU64(selSig, res.object->memoryID);
@@ -1084,6 +1139,8 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
 
         std::vector<CommandToCopyThread2D> gpu2DCmds;
         std::vector<uint64_t> dirtyText2DContainers;
+        std::vector<std::pair<uint64_t, uint16_t>> dirtyLayers2D;
+        std::vector<uint64_t> dirtyAllPages2D;
         std::vector<ResolvedObject> dirty3DTargets;
 
         TransactionBegin(*myTab, Commands::INVALID, TransactionKind::UserEdit);
@@ -1104,6 +1161,11 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
 
                 if (VishwakarmaStorage::IsGeometry3DObjectType(vt.resolved.objectType)) {
                     dirty3DTargets.push_back(vt.resolved);
+                } else if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Layer2D) {
+                    const auto* layer = static_cast<const Cad2DLayerRecordCPU*>(vt.resolved.object);
+                    if (layer->memoryIDContainer != 0) {
+                        dirtyLayers2D.push_back({ layer->memoryIDContainer, layer->layerIndex });
+                    }
                 } else if (VishwakarmaStorage::IsGeometry2DObjectType(vt.resolved.objectType)) {
                     if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Text2D) {
                         const uint64_t cid = vt.resolved.object->memoryIDContainer;
@@ -1112,18 +1174,32 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
                             dirtyText2DContainers.push_back(cid);
                         }
                     } else {
+                        if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                            vt.resolved.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                            const uint64_t cid = vt.resolved.object->memoryIDContainer;
+                            if (cid != 0 && std::find(dirtyText2DContainers.begin(),
+                                dirtyText2DContainers.end(), cid) == dirtyText2DContainers.end()) {
+                                dirtyText2DContainers.push_back(cid);
+                            }
+                        }
                         CommandToCopyThread2D gpuCmd{};
-                        if (Cad2DBuildGpuCommandForObject(myTab->tabID, vt.resolved.objectType,
+                        if (Cad2DBuildGpuCommandForObject(*myTab, vt.resolved.objectType,
                             vt.resolved.object, true, gpuCmd)) {
                             gpu2DCmds.push_back(std::move(gpuCmd));
                         }
                     }
-                } else if (VishwakarmaStorage::IsLogicalObjectType(vt.resolved.objectType) &&
-                    cmd.propertyID == PropertyID::Name) {
-                    const int slot = FindPublishedSubTabSlot(*myTab, vt.resolved.object->memoryID);
-                    if (slot >= 0) {
-                        myTab->subTabs[slot].title = LogicalObjectNameForInternalSubTab(
-                            vt.resolved.objectType, vt.resolved.object);
+                } else if (VishwakarmaStorage::IsLogicalObjectType(vt.resolved.objectType)) {
+                    if (cmd.propertyID == PropertyID::Name) {
+                        const int slot = FindPublishedSubTabSlot(*myTab, vt.resolved.object->memoryID);
+                        if (slot >= 0) {
+                            myTab->subTabs[slot].title = LogicalObjectNameForInternalSubTab(
+                                vt.resolved.objectType, vt.resolved.object);
+                        }
+                    }
+                    if (vt.resolved.objectType == VishwakarmaStorage::ObjectType::Page2D &&
+                        (cmd.propertyID == PropertyID::Color || cmd.propertyID == PropertyID::LineType ||
+                         cmd.propertyID == PropertyID::LineWeight || cmd.propertyID == PropertyID::LineWeightMode)) {
+                        dirtyAllPages2D.push_back(vt.resolved.object->memoryID);
                     }
                 }
             }
@@ -1152,6 +1228,12 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
         if (!gpu2DCmds.empty()) EnqueueCad2DGpuCommandBatch(gpu2DCmds);
         for (uint64_t cid : dirtyText2DContainers) {
             Cad2DRebuildContainerTextForGpu(*myTab, cid);
+        }
+        for (const auto& lp : dirtyLayers2D) {
+            Cad2DRefreshPageForLayer(*myTab, lp.first, lp.second);
+        }
+        for (uint64_t pageId : dirtyAllPages2D) {
+            Cad2DRefreshPageAllObjects(*myTab, pageId);
         }
     }
 }
@@ -2357,9 +2439,9 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         record->y1 = line.y1;
         record->x2 = line.x2;
         record->y2 = line.y2;
-        record->lineWeight = 1.0f;
-        record->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        record->colorABGR = 0xFF000000u;
+        record->printThickness = 1.0f;
+        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
+        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
         record->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Line2D, record->memoryID, record });
     }
@@ -2371,7 +2453,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         record->y = text.y;
         record->textHeightCU = text.heightCU;
         record->rotationRadians = text.rotationRadians;
-        record->colorABGR = 0xFF000000u;
+        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
         record->font = 0; // Imported text always renders with the embedded MSDF font.
         record->justification = static_cast<Cad2DTextJustification>(text.justification);
         record->setText(text.textUtf8);
@@ -2387,9 +2469,9 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         record->centerY = polygon.centerY;
         record->radius = polygon.radius;
         record->rotationDegrees = polygon.rotationDegrees;
-        record->lineWeight = 1.0f;
-        record->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        record->colorABGR = 0xFF000000u;
+        record->printThickness = 1.0f;
+        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
+        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
         record->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polygon2D, record->memoryID, record });
     }
@@ -2527,6 +2609,11 @@ static bool HandleZoomWindowInput(DATASETTAB& tab, const ACTION_DETAILS& input) 
          tab.cad2d->pointCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->trimMode.load(std::memory_order_acquire) ||
          tab.cad2d->extendMode.load(std::memory_order_acquire) ||
+         tab.cad2d->dimensionCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->radiusDimCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->filletMode.load(std::memory_order_acquire) ||
+         tab.cad2d->chamferMode.load(std::memory_order_acquire) ||
          tab.cad2d->circleCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->ellipseCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->arcCreationMode.load(std::memory_order_acquire) ||
@@ -3349,6 +3436,23 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_EXTEND2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginExtend2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_DIMENSION_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginDimensionCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_RADIUS_DIM_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginRadiusDimCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_LEADER_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginLeaderCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_FILLET2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginFillet2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_CHAMFER2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginChamfer2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_LAYER2D) {
+                Cad2DCreateNewLayer(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_ASSET2D_FROM_SELECTION) {
                 Cad2DCreateAssetFromSelection(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_ASSET_INSERT2D) {
@@ -3365,6 +3469,9 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                     TransactionBegin(*myTab, logicalCmd, TransactionKind::UserEdit);
                     if (META_DATA* created = CreateLogicalElement(myTab, objectType, 0)) {
                         RecordObjectChange(*myTab, created->memoryID, TransactionOpType::Insert, objectType);
+                        if (objectType == VishwakarmaStorage::ObjectType::Page2D) {
+                            Cad2DCreateDefaultLayerForPage(*myTab, created->memoryID);
+                        }
                     }
                     TransactionCommit(*myTab);
                 }

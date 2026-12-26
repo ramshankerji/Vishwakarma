@@ -13,4 +13,8 @@ message Page2D {
   float height_mm = 3;
   uint64 previous_sequence_no = 4;
   uint64 next_sequence_no = 5;
+  float default_print_thickness = 6;
+  uint32 default_print_thickness_mode = 7;
+  uint32 default_line_type = 8;
+  uint64 default_color_rgba12 = 9;
 }

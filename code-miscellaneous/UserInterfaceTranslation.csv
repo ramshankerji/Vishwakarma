@@ -370,8 +370,8 @@ WordID,ShortWordName,English,Comments
 1443,PropStartY,Start Y,Properties pane field label. ARC2D sweep start point, page coordinates.
 1444,PropEndX,End X,Properties pane field label. ARC2D sweep end point, page coordinates.
 1445,PropEndY,End Y,Properties pane field label. ARC2D sweep end point, page coordinates.
-1446,PropLineWeight,Line Weight,Properties pane field label. 2D stroke thickness.
-1447,PropLineWeightMode,Weight Mode,Properties pane field label. 2D stroke thickness unit mode.
+1446,PropLineWeight,Print Thickness,Properties pane field label. 2D stroke print thickness.
+1447,PropLineWeightMode,Thickness Mode,Properties pane field label. 2D print thickness unit mode.
 1448,PropColor,Color,Properties pane field label. Hex RGB color.
 1449,PropSegmentCount,Sides,Properties pane field label. POLYGON2D side count (3-16).
 1450,PropBendRadius,Bend Radius,Properties pane field label. ELBOW bend radius.
@@ -412,3 +412,31 @@ WordID,ShortWordName,English,Comments
 1842915037,EDIT_UNDO,Undo,Undo last change (Ctrl+Z).
 2719384605,EDIT_REDO,Redo,Redo undone change (Ctrl+Y).
 3648192053,EDIT_DELETE,Delete,Delete selected objects (Delete).
+2768419353,CREATE_LAYER2D,Layer,Create a new 2D layer on the active Page2D.
+1485,PropLayer,Layer,Properties pane field label. 2D layer index.
+1486,PropLineType,Line Type,Properties pane field label. 2D stroke line type.
+1487,PropColorSource,Color Origin,Properties pane field label. Origin mode for Color.
+1488,PropLineTypeSource,LineType Origin,Properties pane field label. Origin mode for Line Type.
+1489,PropThicknessSource,Thick. Origin,Properties pane field label. Origin mode for Print Thickness.
+1490,PropVisible,Visible,Properties pane field label. Layer visibility toggle.
+1491,PropLocked,Locked,Properties pane field label. Layer lock toggle.
+1492,PropLayerIndex,Layer Index,Properties pane field label. Numeric layer index.
+1493,PropDimensionKind,Dim Kind,Properties pane field label. Dimension kind.
+1494,PropArrowSize,Arrow Size,Properties pane field label. Dimension or leader arrowhead size.
+1495,PropTextOverride,Text Override,Properties pane field label. Optional dimension text override.
+1496,PropLineTypeSolid,Solid,LineType enum option.
+1497,PropLineTypeDashed,Dashed,LineType enum option.
+1498,PropLineTypeCenter,Center,LineType enum option.
+1499,PropLineTypeHidden,Hidden,LineType enum option.
+1500,PropLineTypeDashDot,DashDot,LineType enum option.
+1501,PropLineTypeDotted,Dotted,LineType enum option.
+1502,PropLineTypePhantom,Phantom,LineType enum option.
+1503,PropSourceByUser,ByUser,Property source enum option.
+1504,PropSourceByLayer,ByLayer,Property source enum option.
+1505,PropSourceByGenerator,ByGenerator,Property source enum option.
+1506,PropSourceByPage2D,ByPage2D,Property source enum option.
+1507,PropSourceByFile,ByFile,Property source enum option.
+1508,PropDimHorizontal,Horizontal,Dimension2D kind enum option.
+1509,PropDimVertical,Vertical,Dimension2D kind enum option.
+1510,PropDimAligned,Aligned,Dimension2D kind enum option.
+1511,PropDimRadius,Radius,Dimension2D kind enum option.

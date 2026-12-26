@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <random>
 #include <string_view>
@@ -13,6 +14,7 @@
 #include "CommonNamedNumbers.h"
 #include "GPUPlatformSelector.h"
 #include "colors.h"
+#include "DataTreeView.h"
 #include "ExtensionCommunications.h"
 #include "PropertyPane.h"
 #include "RenderPage2D.h"
@@ -44,6 +46,444 @@ constexpr uint32_t kCurveTypeArc = 2;
 constexpr uint32_t kLineWeightModePointX1 = 10u; // Shader2D_LineVertex screen-space 'X' diagonal \.
 constexpr uint32_t kLineWeightModePointX2 = 11u; // Shader2D_LineVertex screen-space 'X' diagonal /.
 
+constexpr uint32_t PackGpuLineWeightAndType(Cad2DPrintThicknessMode mode, Cad2DLineType lineType) noexcept {
+    return (static_cast<uint32_t>(mode) & 0xFFu) |
+           ((static_cast<uint32_t>(lineType) & 0xFFu) << 8);
+}
+
+struct ResolvedCad2DStyle {
+    uint32_t colorABGR = 0xFF000000u;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    bool layerHidden = false;
+    bool layerLocked = false;
+};
+
+const Cad2DLayerRecordCPU* FindLayer2DLocked(const DATASETTAB& tab,
+    uint64_t containerMemoryId, uint16_t layerIndex) {
+    for (const Cad2DLayerRecordCPU* layer : tab.layers2D) {
+        if (!layer || layer->isDeleted) continue;
+        if (layer->memoryIDContainer == containerMemoryId && layer->layerIndex == layerIndex) {
+            return layer;
+        }
+    }
+    return nullptr;
+}
+
+bool IsObjectLayerHiddenLocked(const DATASETTAB& tab, const META_DATA* object, uint16_t layerIndex) {
+    if (!object || object->memoryIDContainer == 0) return false;
+    const Cad2DLayerRecordCPU* layer = FindLayer2DLocked(tab, object->memoryIDContainer, layerIndex);
+    return layer && layer->isVisible == 0;
+}
+
+bool IsObjectLayerLockedLocked(const DATASETTAB& tab, const META_DATA* object, uint16_t layerIndex) {
+    if (!object || object->memoryIDContainer == 0) return false;
+    const Cad2DLayerRecordCPU* layer = FindLayer2DLocked(tab, object->memoryIDContainer, layerIndex);
+    return layer && layer->isLocked != 0;
+}
+
+uint16_t LayerIndexOfObject(VishwakarmaStorage::ObjectType type, const META_DATA* object) {
+    if (!object) return 0;
+    switch (type) {
+    case VishwakarmaStorage::ObjectType::Line2D:      return static_cast<const Cad2DLineRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Polyline2D:  return static_cast<const Cad2DPolylineRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Polygon2D:   return static_cast<const Cad2DPolygonRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Rectangle2D: return static_cast<const Cad2DRectangleRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Point2D:     return static_cast<const Cad2DPointRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Circle2D:    return static_cast<const Cad2DCircleRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Ellipse2D:   return static_cast<const Cad2DEllipseRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Arc2D:       return static_cast<const Cad2DArcRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Text2D:      return static_cast<const Cad2DTextRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Dimension2D: return static_cast<const Cad2DDimensionRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Leader2D:    return static_cast<const Cad2DLeaderRecordCPU*>(object)->layerIndex;
+    default:                                          return 0;
+    }
+}
+
+ResolvedCad2DStyle ResolveCad2DStyleLocked(const DATASETTAB& tab,
+    uint64_t containerMemoryId, uint64_t /*generatorMemoryId*/,
+    uint64_t objColorRGBA12, Cad2DLineType objLineType,
+    float objThickness, Cad2DPrintThicknessMode objThicknessMode,
+    uint16_t layerIndex, uint32_t propertyMode) {
+    ResolvedCad2DStyle out;
+    const Cad2DLayerRecordCPU* layer = FindLayer2DLocked(tab, containerMemoryId, layerIndex);
+    if (layer) {
+        out.layerHidden = (layer->isVisible == 0);
+        out.layerLocked = (layer->isLocked != 0);
+    }
+
+    const PAGE2D* page = nullptr;
+    if (containerMemoryId != 0) {
+        ResolvedObject pRes = FindLogicalObject(tab, containerMemoryId);
+        if (pRes && pRes.objectType == VishwakarmaStorage::ObjectType::Page2D) {
+            page = static_cast<const PAGE2D*>(pRes.object);
+        }
+    }
+
+    // Color
+    uint64_t colorRGBA12 = objColorRGBA12;
+    switch (Cad2DGetColorSource(propertyMode)) {
+    case Cad2DPropertySource::ByLayer:
+        if (layer) colorRGBA12 = layer->colorRGBA12;
+        break;
+    case Cad2DPropertySource::ByPage2D:
+        if (page) colorRGBA12 = page->defaultColorRGBA12;
+        break;
+    case Cad2DPropertySource::ByFile:
+        colorRGBA12 = tab.default2DColorRGBA12;
+        break;
+    case Cad2DPropertySource::ByGenerator:
+    case Cad2DPropertySource::ByUser:
+    default:
+        break;
+    }
+    out.colorABGR = Cad2DColorToABGR8(colorRGBA12);
+
+    // LineType
+    Cad2DLineType lineType = objLineType;
+    switch (Cad2DGetLineTypeSource(propertyMode)) {
+    case Cad2DPropertySource::ByLayer:
+        if (layer) lineType = layer->lineType;
+        break;
+    case Cad2DPropertySource::ByPage2D:
+        if (page && page->defaultLineType <= 6u) lineType = static_cast<Cad2DLineType>(page->defaultLineType);
+        break;
+    case Cad2DPropertySource::ByFile:
+        if (tab.default2DLineType <= 6u) lineType = static_cast<Cad2DLineType>(tab.default2DLineType);
+        break;
+    case Cad2DPropertySource::ByGenerator:
+    case Cad2DPropertySource::ByUser:
+    default:
+        break;
+    }
+    out.lineType = lineType;
+
+    // PrintThickness + Mode
+    float thickness = objThickness;
+    Cad2DPrintThicknessMode thicknessMode = objThicknessMode;
+    switch (Cad2DGetPrintThicknessSource(propertyMode)) {
+    case Cad2DPropertySource::ByLayer:
+        if (layer) {
+            thickness = layer->printThickness;
+            thicknessMode = layer->printThicknessMode;
+        }
+        break;
+    case Cad2DPropertySource::ByPage2D:
+        if (page) {
+            thickness = page->defaultPrintThickness;
+            thicknessMode = static_cast<Cad2DPrintThicknessMode>(page->defaultPrintThicknessMode <= 2u ? page->defaultPrintThicknessMode : 2u);
+        }
+        break;
+    case Cad2DPropertySource::ByFile:
+        thickness = tab.default2DPrintThickness;
+        thicknessMode = static_cast<Cad2DPrintThicknessMode>(tab.default2DPrintThicknessMode <= 2u ? tab.default2DPrintThicknessMode : 2u);
+        break;
+    case Cad2DPropertySource::ByGenerator:
+    case Cad2DPropertySource::ByUser:
+    default:
+        break;
+    }
+    out.printThickness = thickness > 0.0f ? thickness : 0.25f;
+    out.printThicknessMode = thicknessMode;
+    return out;
+}
+
+std::string FormatCad2DNumber(double value) {
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%.2f", value);
+    std::string s(buf);
+    while (s.size() > 1 && s.find('.') != std::string::npos && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+struct Dimension2DTextLayout {
+    double x = 0.0;
+    double y = 0.0;
+    float rotationRadians = 0.0f;
+    Cad2DTextJustification justification = Cad2DTextJustification::BottomCenter;
+    std::string text;
+};
+
+void AppendChevronArrow(double tipX, double tipY, double dirX, double dirY, double sizeCU,
+    float thickness, Cad2DPrintThicknessMode mode, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>& gpuLines) {
+    const double len = std::hypot(dirX, dirY);
+    if (len < 1.0e-9 || sizeCU <= 1.0e-6) return;
+    const double ux = dirX / len;
+    const double uy = dirY / len;
+    const double nx = -uy;
+    const double ny = ux;
+    const double w = sizeCU * 0.35;
+    const double ax = tipX - ux * sizeCU + nx * w;
+    const double ay = tipY - uy * sizeCU + ny * w;
+    const double bx = tipX - ux * sizeCU - nx * w;
+    const double by = tipY - uy * sizeCU - ny * w;
+    Cad2DLineGPURecord l1{};
+    l1.x1 = static_cast<float>(tipX); l1.y1 = static_cast<float>(tipY);
+    l1.x2 = static_cast<float>(ax);   l1.y2 = static_cast<float>(ay);
+    l1.lineWeight = thickness; l1.lineWeightMode = PackGpuLineWeightAndType(mode, Cad2DLineType::Solid);
+    l1.colorABGR = colorABGR;
+    Cad2DLineGPURecord l2 = l1;
+    l2.x2 = static_cast<float>(bx); l2.y2 = static_cast<float>(by);
+    gpuLines.push_back(l1);
+    gpuLines.push_back(l2);
+}
+
+void BuildDimension2DGeometry(Cad2DDimensionKind kind,
+    double p1X, double p1Y, double p2X, double p2Y, double dimLineX, double dimLineY,
+    float textHeightCU, float arrowSizeCU, std::string_view textOverride,
+    float thickness, Cad2DPrintThicknessMode mode, Cad2DLineType lineType, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>* outLines, Dimension2DTextLayout* outText) {
+    const double arrow = arrowSizeCU > 0.0f ? static_cast<double>(arrowSizeCU) : 2.5;
+    const double gap = arrow * 0.35;
+    const double ext = arrow * 0.6;
+    const uint32_t packed = PackGpuLineWeightAndType(mode, lineType);
+    auto pushLine = [&](double ax, double ay, double bx, double by) {
+        if (!outLines) return;
+        Cad2DLineGPURecord gl{};
+        gl.x1 = static_cast<float>(ax); gl.y1 = static_cast<float>(ay);
+        gl.x2 = static_cast<float>(bx); gl.y2 = static_cast<float>(by);
+        gl.lineWeight = thickness; gl.lineWeightMode = packed; gl.colorABGR = colorABGR;
+        outLines->push_back(gl);
+    };
+    const double pi = 3.14159265358979323846;
+
+    if (kind == Cad2DDimensionKind::Radius) {
+        const double dx = p2X - p1X;
+        const double dy = p2Y - p1Y;
+        const double r = std::hypot(dx, dy);
+        if (r < 1.0e-6) return;
+        const double ux = dx / r, uy = dy / r;
+        const double tDim = (dimLineX - p1X) * ux + (dimLineY - p1Y) * uy;
+        const double endX = tDim > r ? (p1X + ux * tDim) : p2X;
+        const double endY = tDim > r ? (p1Y + uy * tDim) : p2Y;
+        pushLine(p1X, p1Y, endX, endY);
+        if (outLines) {
+            AppendChevronArrow(p2X, p2Y, ux, uy, arrow, thickness, mode, colorABGR, *outLines);
+        }
+        if (outText) {
+            double ang = std::atan2(uy, ux);
+            if (ang > pi * 0.5 || ang < -pi * 0.5) ang += pi;
+            const double tx = tDim > r ? (p2X + endX) * 0.5 : (p1X + p2X) * 0.5;
+            const double ty = tDim > r ? (p2Y + endY) * 0.5 : (p1Y + p2Y) * 0.5;
+            const double nx = -std::sin(ang), ny = std::cos(ang);
+            outText->x = tx + nx * (arrow * 0.35);
+            outText->y = ty + ny * (arrow * 0.35);
+            outText->rotationRadians = static_cast<float>(ang);
+            outText->justification = Cad2DTextJustification::BottomCenter;
+            outText->text = textOverride.empty() ? ("R " + FormatCad2DNumber(r)) : std::string(textOverride);
+        }
+        return;
+    }
+
+    double aX = 0.0, aY = 0.0, bX = 0.0, bY = 0.0;
+    double value = 0.0;
+    double angle = 0.0;
+
+    if (kind == Cad2DDimensionKind::LinearHorizontal) {
+        aX = p1X; aY = dimLineY;
+        bX = p2X; bY = dimLineY;
+        const double s1 = (dimLineY >= p1Y) ? 1.0 : -1.0;
+        const double s2 = (dimLineY >= p2Y) ? 1.0 : -1.0;
+        pushLine(p1X, p1Y + s1 * gap, aX, aY + s1 * ext);
+        pushLine(p2X, p2Y + s2 * gap, bX, bY + s2 * ext);
+        value = std::abs(p2X - p1X);
+        angle = 0.0;
+    } else if (kind == Cad2DDimensionKind::LinearVertical) {
+        aX = dimLineX; aY = p1Y;
+        bX = dimLineX; bY = p2Y;
+        const double s1 = (dimLineX >= p1X) ? 1.0 : -1.0;
+        const double s2 = (dimLineX >= p2X) ? 1.0 : -1.0;
+        pushLine(p1X + s1 * gap, p1Y, aX + s1 * ext, aY);
+        pushLine(p2X + s2 * gap, p2Y, bX + s2 * ext, bY);
+        value = std::abs(p2Y - p1Y);
+        angle = pi * 0.5;
+    } else { // Aligned
+        const double dx = p2X - p1X;
+        const double dy = p2Y - p1Y;
+        value = std::hypot(dx, dy);
+        if (value < 1.0e-6) return;
+        const double ux = dx / value, uy = dy / value;
+        const double nx = -uy, ny = ux;
+        const double offset = (dimLineX - p1X) * nx + (dimLineY - p1Y) * ny;
+        const double s = offset >= 0.0 ? 1.0 : -1.0;
+        aX = p1X + nx * offset; aY = p1Y + ny * offset;
+        bX = p2X + nx * offset; bY = p2Y + ny * offset;
+        pushLine(p1X + nx * s * gap, p1Y + ny * s * gap, aX + nx * s * ext, aY + ny * s * ext);
+        pushLine(p2X + nx * s * gap, p2Y + ny * s * gap, bX + nx * s * ext, bY + ny * s * ext);
+        angle = std::atan2(uy, ux);
+        if (angle > pi * 0.5 || angle < -pi * 0.5) angle += pi;
+    }
+
+    pushLine(aX, aY, bX, bY);
+    if (outLines) {
+        const double dx = bX - aX, dy = bY - aY;
+        const double len = std::hypot(dx, dy);
+        if (len > 1.0e-6) {
+            AppendChevronArrow(aX, aY, -dx, -dy, arrow, thickness, mode, colorABGR, *outLines);
+            AppendChevronArrow(bX, bY, dx, dy, arrow, thickness, mode, colorABGR, *outLines);
+        }
+    }
+    if (outText) {
+        const double nx = -std::sin(angle), ny = std::cos(angle);
+        outText->x = (aX + bX) * 0.5 + nx * (arrow * 0.35 + textHeightCU * 0.1);
+        outText->y = (aY + bY) * 0.5 + ny * (arrow * 0.35 + textHeightCU * 0.1);
+        outText->rotationRadians = static_cast<float>(angle);
+        outText->justification = Cad2DTextJustification::BottomCenter;
+        outText->text = textOverride.empty() ? FormatCad2DNumber(value) : std::string(textOverride);
+    }
+}
+
+void BuildLeader2DGeometry(const Cad2DPoint2D* pts, uint32_t count,
+    std::string_view textView, float textHeightCU, float arrowSizeCU,
+    float thickness, Cad2DPrintThicknessMode mode, Cad2DLineType lineType, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>* outLines, Dimension2DTextLayout* outText) {
+    if (!pts || count < 2) return;
+    const uint32_t packed = PackGpuLineWeightAndType(mode, lineType);
+    if (outLines) {
+        for (uint32_t i = 1; i < count; ++i) {
+            Cad2DLineGPURecord gl{};
+            gl.x1 = static_cast<float>(pts[i - 1].x); gl.y1 = static_cast<float>(pts[i - 1].y);
+            gl.x2 = static_cast<float>(pts[i].x);     gl.y2 = static_cast<float>(pts[i].y);
+            gl.lineWeight = thickness; gl.lineWeightMode = packed; gl.colorABGR = colorABGR;
+            outLines->push_back(gl);
+        }
+        const double arrow = arrowSizeCU > 0.0f ? static_cast<double>(arrowSizeCU) : 2.5;
+        AppendChevronArrow(pts[0].x, pts[0].y, pts[0].x - pts[1].x, pts[0].y - pts[1].y,
+            arrow, thickness, mode, colorABGR, *outLines);
+    }
+    if (outText && !textView.empty()) {
+        const Cad2DPoint2D& prev = pts[count - 2];
+        const Cad2DPoint2D& last = pts[count - 1];
+        const bool goingRight = (last.x >= prev.x);
+        const double pad = (std::max)(1.0, static_cast<double>(textHeightCU) * 0.35);
+        outText->x = last.x + (goingRight ? pad : -pad);
+        outText->y = last.y;
+        outText->rotationRadians = 0.0f;
+        outText->justification = goingRight
+            ? Cad2DTextJustification::MiddleLeft
+            : Cad2DTextJustification::MiddleRight;
+        outText->text.assign(textView);
+    }
+}
+
+struct FilletChamferResult {
+    bool valid = false;
+    bool isFillet = false;
+    bool createEntity = false;
+    // Updated endpoints for line 1 and line 2
+    double l1x1 = 0.0, l1y1 = 0.0, l1x2 = 0.0, l1y2 = 0.0;
+    double l2x1 = 0.0, l2y1 = 0.0, l2x2 = 0.0, l2y2 = 0.0;
+    // Fillet arc (when isFillet && createEntity)
+    double arcCX = 0.0, arcCY = 0.0, arcR = 0.0;
+    double arcStartX = 0.0, arcStartY = 0.0, arcEndX = 0.0, arcEndY = 0.0;
+    // Chamfer bevel line (when !isFillet && createEntity)
+    double chX1 = 0.0, chY1 = 0.0, chX2 = 0.0, chY2 = 0.0;
+};
+
+FilletChamferResult ComputeFilletOrChamferGeometry(
+    const Cad2DLineRecordCPU& l1, double c1x, double c1y,
+    const Cad2DLineRecordCPU& l2, double c2x, double c2y,
+    bool isFillet, double param1, double param2) {
+    FilletChamferResult res;
+    res.isFillet = isFillet;
+    const double d1x = l1.x2 - l1.x1, d1y = l1.y2 - l1.y1;
+    const double d2x = l2.x2 - l2.x1, d2y = l2.y2 - l2.y1;
+    const double denom = d1x * d2y - d1y * d2x;
+    if (std::abs(denom) < 1.0e-9) return res; // Parallel / collinear.
+
+    const double rx = l2.x1 - l1.x1, ry = l2.y1 - l1.y1;
+    const double t = (rx * d2y - ry * d2x) / denom;
+    const double ix = l1.x1 + t * d1x;
+    const double iy = l1.y1 + t * d1y;
+
+    auto pickKeptSide = [&](const Cad2DLineRecordCPU& ln, double cx, double cy,
+        bool& keepP2, double& ux, double& uy, double& farLen) -> bool {
+        const double v1x = ln.x1 - ix, v1y = ln.y1 - iy;
+        const double v2x = ln.x2 - ix, v2y = ln.y2 - iy;
+        const double cvx = cx - ix, cvy = cy - iy;
+        const double len1 = std::hypot(v1x, v1y);
+        const double len2 = std::hypot(v2x, v2y);
+        const double ldx = ln.x2 - ln.x1, ldy = ln.y2 - ln.y1;
+        const double lLen = std::hypot(ldx, ldy);
+        if (lLen < 1.0e-9) return false;
+        const double nux = ldx / lLen, nuy = ldy / lLen;
+        const double p1 = v1x * nux + v1y * nuy;
+        const double p2 = v2x * nux + v2y * nuy;
+        const double pc = cvx * nux + cvy * nuy;
+        if (p1 * p2 < 0.0) {
+            // Crossing line: keep the clicked side.
+            keepP2 = (pc >= 0.0);
+        } else {
+            // Non-crossing line: keep the whole segment pointing away from intersection.
+            keepP2 = (len2 >= len1);
+        }
+        if (keepP2) {
+            ux = nux; uy = nuy;
+            farLen = p2;
+        } else {
+            ux = -nux; uy = -nuy;
+            farLen = -p1;
+        }
+        return farLen > 1.0e-6;
+    };
+
+    bool keep1P2 = true, keep2P2 = true;
+    double u1x = 0.0, u1y = 0.0, far1 = 0.0;
+    double u2x = 0.0, u2y = 0.0, far2 = 0.0;
+    if (!pickKeptSide(l1, c1x, c1y, keep1P2, u1x, u1y, far1)) return res;
+    if (!pickKeptSide(l2, c2x, c2y, keep2P2, u2x, u2y, far2)) return res;
+
+    double dist1 = 0.0, dist2 = 0.0;
+    if (isFillet) {
+        if (param1 > 1.0e-6) {
+            const double cosT = std::clamp(u1x * u2x + u1y * u2y, -0.999999, 0.999999);
+            const double halfT = 0.5 * std::acos(cosT);
+            const double tanH = std::tan(halfT);
+            const double sinH = std::sin(halfT);
+            if (tanH < 1.0e-6 || sinH < 1.0e-6) return res;
+            dist1 = dist2 = param1 / tanH;
+            if (dist1 > far1 + 1.0e-6 || dist2 > far2 + 1.0e-6) return res;
+            const double bx = u1x + u2x, by = u1y + u2y;
+            const double blen = std::hypot(bx, by);
+            if (blen < 1.0e-9) return res;
+            const double cDist = param1 / sinH;
+            res.arcCX = ix + (bx / blen) * cDist;
+            res.arcCY = iy + (by / blen) * cDist;
+            res.arcR = param1;
+            const double t1x = ix + u1x * dist1, t1y = iy + u1y * dist1;
+            const double t2x = ix + u2x * dist2, t2y = iy + u2y * dist2;
+            const double cr = (t1x - res.arcCX) * (t2y - res.arcCY) - (t1y - res.arcCY) * (t2x - res.arcCX);
+            if (cr >= 0.0) {
+                res.arcStartX = t1x; res.arcStartY = t1y; res.arcEndX = t2x; res.arcEndY = t2y;
+            } else {
+                res.arcStartX = t2x; res.arcStartY = t2y; res.arcEndX = t1x; res.arcEndY = t1y;
+            }
+            res.createEntity = true;
+        }
+    } else {
+        if (param1 > 1.0e-6 || param2 > 1.0e-6) {
+            dist1 = (std::max)(0.0, param1);
+            dist2 = (std::max)(0.0, param2);
+            if (dist1 > far1 + 1.0e-6 || dist2 > far2 + 1.0e-6) return res;
+            res.chX1 = ix + u1x * dist1; res.chY1 = iy + u1y * dist1;
+            res.chX2 = ix + u2x * dist2; res.chY2 = iy + u2y * dist2;
+            res.createEntity = (std::hypot(res.chX2 - res.chX1, res.chY2 - res.chY1) > 1.0e-6);
+        }
+    }
+
+    const double new1x = ix + u1x * dist1, new1y = iy + u1y * dist1;
+    const double new2x = ix + u2x * dist2, new2y = iy + u2y * dist2;
+    if (keep1P2) { res.l1x1 = new1x; res.l1y1 = new1y; res.l1x2 = l1.x2; res.l1y2 = l1.y2; }
+    else         { res.l1x1 = l1.x1; res.l1y1 = l1.y1; res.l1x2 = new1x; res.l1y2 = new1y; }
+    if (keep2P2) { res.l2x1 = new2x; res.l2y1 = new2y; res.l2x2 = l2.x2; res.l2y2 = l2.y2; }
+    else         { res.l2x1 = l2.x1; res.l2y1 = l2.y1; res.l2x2 = new2x; res.l2y2 = new2y; }
+    res.valid = true;
+    return res;
+}
+
 /* ---- Parametric GPU record converters (engineering thread) ------------------------------------
 Lines, polylines, polygons -> 32-byte Cad2DLineGPURecord (start/end endpoints; expanded on GPU).
 Circles, ellipses, arcs    -> 64-byte Cad2DCurveGPURecord (analytic parameters; evaluated on GPU).
@@ -54,44 +494,58 @@ uint32_t ClampedPolygonLineSegmentCount(uint32_t lineSegmentCount) {
 }
 
 Cad2DLineGPURecord ToGpuLineRecord(double x1, double y1, double x2, double y2,
-    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR) {
+    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     Cad2DLineGPURecord gpuLine{};
     gpuLine.x1 = static_cast<float>(x1);
     gpuLine.y1 = static_cast<float>(y1);
     gpuLine.x2 = static_cast<float>(x2);
     gpuLine.y2 = static_cast<float>(y2);
     gpuLine.lineWeight = lineWeight;
-    gpuLine.lineWeightMode = static_cast<uint32_t>(mode);
+    gpuLine.lineWeightMode = PackGpuLineWeightAndType(mode, lineType);
     gpuLine.colorABGR = colorABGR;
     return gpuLine;
 }
 
-Cad2DLineGPURecord ToGpuLineRecord(const Cad2DLineRecordCPU& line) {
+Cad2DLineGPURecord ToGpuLineRecord(const Cad2DLineRecordCPU& line,
+    const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        return ToGpuLineRecord(line.x1, line.y1, line.x2, line.y2,
+            style->printThickness, style->printThicknessMode, style->colorABGR, style->lineType);
+    }
     return ToGpuLineRecord(line.x1, line.y1, line.x2, line.y2,
-        line.lineWeight, line.lineWeightMode, line.colorABGR);
+        line.printThickness, line.printThicknessMode, Cad2DColorToABGR8(line.colorRGBA12), line.lineType);
 }
 
 void AppendPolylineLineRecords(const Cad2DPoint2D* pts, uint32_t count,
     float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
+    std::vector<Cad2DLineGPURecord>& gpuLines,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     if (!pts || count < 2) return;
     gpuLines.reserve(gpuLines.size() + count - 1);
     for (uint32_t i = 1; i < count; ++i) {
         gpuLines.push_back(ToGpuLineRecord(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y,
-            lineWeight, mode, colorABGR));
+            lineWeight, mode, colorABGR, lineType));
     }
 }
 
 void AppendPolylineLineRecords(const Cad2DPolylineRecordCPU& polyline,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    AppendPolylineLineRecords(polyline.points.data(), polyline.points.count(),
-        polyline.lineWeight, polyline.lineWeightMode, polyline.colorABGR, gpuLines);
+    std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        AppendPolylineLineRecords(polyline.points.data(), polyline.points.count(),
+            style->printThickness, style->printThicknessMode, style->colorABGR, gpuLines, style->lineType);
+    } else {
+        AppendPolylineLineRecords(polyline.points.data(), polyline.points.count(),
+            polyline.printThickness, polyline.printThicknessMode, Cad2DColorToABGR8(polyline.colorRGBA12),
+            gpuLines, polyline.lineType);
+    }
 }
 
 void AppendPolygonLineRecords(double centerX, double centerY, double radius,
     uint32_t rawSegmentCount, double rotationDegrees,
     float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
+    std::vector<Cad2DLineGPURecord>& gpuLines,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     if (radius <= 0.0) return;
     const uint32_t lineSegmentCount = ClampedPolygonLineSegmentCount(rawSegmentCount);
     const double angleStep = 360.0 / static_cast<double>(lineSegmentCount);
@@ -102,15 +556,22 @@ void AppendPolygonLineRecords(double centerX, double centerY, double radius,
         gpuLines.push_back(ToGpuLineRecord(
             centerX + std::sin(angle0) * radius, centerY + std::cos(angle0) * radius,
             centerX + std::sin(angle1) * radius, centerY + std::cos(angle1) * radius,
-            lineWeight, mode, colorABGR));
+            lineWeight, mode, colorABGR, lineType));
     }
 }
 
 void AppendPolygonLineRecords(const Cad2DPolygonRecordCPU& polygon,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    AppendPolygonLineRecords(polygon.centerX, polygon.centerY, polygon.radius,
-        polygon.lineSegmentCount, polygon.rotationDegrees,
-        polygon.lineWeight, polygon.lineWeightMode, polygon.colorABGR, gpuLines);
+    std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        AppendPolygonLineRecords(polygon.centerX, polygon.centerY, polygon.radius,
+            polygon.lineSegmentCount, polygon.rotationDegrees,
+            style->printThickness, style->printThicknessMode, style->colorABGR, gpuLines, style->lineType);
+    } else {
+        AppendPolygonLineRecords(polygon.centerX, polygon.centerY, polygon.radius,
+            polygon.lineSegmentCount, polygon.rotationDegrees,
+            polygon.printThickness, polygon.printThicknessMode, Cad2DColorToABGR8(polygon.colorRGBA12),
+            gpuLines, polygon.lineType);
+    }
 }
 
 void ComputeRectangle2DCorners(double centerX, double centerY, double width, double height,
@@ -130,7 +591,8 @@ void ComputeRectangle2DCorners(double centerX, double centerY, double width, dou
 
 void AppendRectangleLineRecords(double centerX, double centerY, double width, double height,
     double rotationRadians, float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
+    std::vector<Cad2DLineGPURecord>& gpuLines,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     if (width <= 0.0 || height <= 0.0) return;
     Cad2DDouble2 corners[4]{};
     ComputeRectangle2DCorners(centerX, centerY, width, height, rotationRadians, corners);
@@ -138,14 +600,21 @@ void AppendRectangleLineRecords(double centerX, double centerY, double width, do
     for (int i = 0; i < 4; ++i) {
         const Cad2DDouble2& a = corners[i];
         const Cad2DDouble2& b = corners[(i + 1) & 3];
-        gpuLines.push_back(ToGpuLineRecord(a.x, a.y, b.x, b.y, lineWeight, mode, colorABGR));
+        gpuLines.push_back(ToGpuLineRecord(a.x, a.y, b.x, b.y, lineWeight, mode, colorABGR, lineType));
     }
 }
 
 void AppendRectangleLineRecords(const Cad2DRectangleRecordCPU& rect,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    AppendRectangleLineRecords(rect.centerX, rect.centerY, rect.width, rect.height,
-        rect.rotationRadians, rect.lineWeight, rect.lineWeightMode, rect.colorABGR, gpuLines);
+    std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        AppendRectangleLineRecords(rect.centerX, rect.centerY, rect.width, rect.height,
+            rect.rotationRadians, style->printThickness, style->printThicknessMode, style->colorABGR,
+            gpuLines, style->lineType);
+    } else {
+        AppendRectangleLineRecords(rect.centerX, rect.centerY, rect.width, rect.height,
+            rect.rotationRadians, rect.printThickness, rect.printThicknessMode,
+            Cad2DColorToABGR8(rect.colorRGBA12), gpuLines, rect.lineType);
+    }
 }
 
 void AppendPointLineRecords(double x, double y, float sizePx, uint32_t colorABGR,
@@ -163,12 +632,14 @@ void AppendPointLineRecords(double x, double y, float sizePx, uint32_t colorABGR
 }
 
 void AppendPointLineRecords(const Cad2DPointRecordCPU& pt,
-    std::vector<Cad2DLineGPURecord>& gpuLines) {
-    AppendPointLineRecords(pt.x, pt.y, pt.sizePx, pt.colorABGR, gpuLines);
+    std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    AppendPointLineRecords(pt.x, pt.y, pt.sizePx,
+        style ? style->colorABGR : Cad2DColorToABGR8(pt.colorRGBA12), gpuLines);
 }
 
 Cad2DCurveGPURecord ToGpuCircleRecord(double centerX, double centerY, double radius,
-    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR) {
+    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     Cad2DCurveGPURecord gpuCurve{};
     gpuCurve.centerX = static_cast<float>(centerX);
     gpuCurve.centerY = static_cast<float>(centerY);
@@ -179,20 +650,26 @@ Cad2DCurveGPURecord ToGpuCircleRecord(double centerX, double centerY, double rad
     gpuCurve.endX = gpuCurve.startX;
     gpuCurve.endY = gpuCurve.startY;
     gpuCurve.lineWeight = lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(mode);
+    gpuCurve.lineWeightMode = PackGpuLineWeightAndType(mode, lineType);
     gpuCurve.colorABGR = colorABGR;
     gpuCurve.curveType = kCurveTypeCircle;
     return gpuCurve;
 }
 
-Cad2DCurveGPURecord ToGpuCircleRecord(const Cad2DCircleRecordCPU& circle) {
+Cad2DCurveGPURecord ToGpuCircleRecord(const Cad2DCircleRecordCPU& circle,
+    const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        return ToGpuCircleRecord(circle.centerX, circle.centerY, circle.radius,
+            style->printThickness, style->printThicknessMode, style->colorABGR, style->lineType);
+    }
     return ToGpuCircleRecord(circle.centerX, circle.centerY, circle.radius,
-        circle.lineWeight, circle.lineWeightMode, circle.colorABGR);
+        circle.printThickness, circle.printThicknessMode, Cad2DColorToABGR8(circle.colorRGBA12), circle.lineType);
 }
 
 Cad2DCurveGPURecord ToGpuEllipseRecord(double centerX, double centerY,
     double radiusX, double radiusY, double rotationRadians,
-    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR) {
+    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     Cad2DCurveGPURecord gpuCurve{};
     gpuCurve.centerX = static_cast<float>(centerX);
     gpuCurve.centerY = static_cast<float>(centerY);
@@ -203,23 +680,30 @@ Cad2DCurveGPURecord ToGpuEllipseRecord(double centerX, double centerY,
     gpuCurve.endX = gpuCurve.startX;
     gpuCurve.endY = gpuCurve.startY;
     gpuCurve.lineWeight = lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(mode);
+    gpuCurve.lineWeightMode = PackGpuLineWeightAndType(mode, lineType);
     gpuCurve.colorABGR = colorABGR;
     gpuCurve.curveType = kCurveTypeEllipse;
     gpuCurve.rotationRadians = static_cast<float>(rotationRadians);
     return gpuCurve;
 }
 
-Cad2DCurveGPURecord ToGpuEllipseRecord(const Cad2DEllipseRecordCPU& ellipse) {
+Cad2DCurveGPURecord ToGpuEllipseRecord(const Cad2DEllipseRecordCPU& ellipse,
+    const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        return ToGpuEllipseRecord(ellipse.centerX, ellipse.centerY,
+            ellipse.radiusX, ellipse.radiusY, ellipse.rotationRadians,
+            style->printThickness, style->printThicknessMode, style->colorABGR, style->lineType);
+    }
     return ToGpuEllipseRecord(ellipse.centerX, ellipse.centerY,
         ellipse.radiusX, ellipse.radiusY, ellipse.rotationRadians,
-        ellipse.lineWeight, ellipse.lineWeightMode, ellipse.colorABGR);
+        ellipse.printThickness, ellipse.printThicknessMode, Cad2DColorToABGR8(ellipse.colorRGBA12), ellipse.lineType);
 }
 
 Cad2DCurveGPURecord ToGpuArcRecord(double centerX, double centerY,
     double radiusX, double radiusY, double rotationRadians,
     double startX, double startY, double endX, double endY,
-    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR) {
+    float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
+    Cad2DLineType lineType = Cad2DLineType::Solid) {
     Cad2DCurveGPURecord gpuCurve{};
     gpuCurve.centerX = static_cast<float>(centerX);
     gpuCurve.centerY = static_cast<float>(centerY);
@@ -230,17 +714,23 @@ Cad2DCurveGPURecord ToGpuArcRecord(double centerX, double centerY,
     gpuCurve.endX = static_cast<float>(endX);
     gpuCurve.endY = static_cast<float>(endY);
     gpuCurve.lineWeight = lineWeight;
-    gpuCurve.lineWeightMode = static_cast<uint32_t>(mode);
+    gpuCurve.lineWeightMode = PackGpuLineWeightAndType(mode, lineType);
     gpuCurve.colorABGR = colorABGR;
     gpuCurve.curveType = kCurveTypeArc;
     gpuCurve.rotationRadians = static_cast<float>(rotationRadians);
     return gpuCurve;
 }
 
-Cad2DCurveGPURecord ToGpuArcRecord(const Cad2DArcRecordCPU& arc) {
+Cad2DCurveGPURecord ToGpuArcRecord(const Cad2DArcRecordCPU& arc,
+    const ResolvedCad2DStyle* style = nullptr) {
+    if (style) {
+        return ToGpuArcRecord(arc.centerX, arc.centerY, arc.radiusX, arc.radiusY,
+            arc.rotationRadians, arc.startX, arc.startY, arc.endX, arc.endY,
+            style->printThickness, style->printThicknessMode, style->colorABGR, style->lineType);
+    }
     return ToGpuArcRecord(arc.centerX, arc.centerY, arc.radiusX, arc.radiusY,
         arc.rotationRadians, arc.startX, arc.startY, arc.endX, arc.endY,
-        arc.lineWeight, arc.lineWeightMode, arc.colorABGR);
+        arc.printThickness, arc.printThicknessMode, Cad2DColorToABGR8(arc.colorRGBA12), arc.lineType);
 }
 
 struct PendingGlyphQuad {
@@ -469,21 +959,23 @@ void ComputeText2DCorners(const Cad2DTextRecordCPU& text, Cad2DDouble2 outCorner
 
 void AppendTextRecordGeometry(const Cad2DTextRecordCPU& text,
     std::vector<Cad2DTextVertex>& vertices, std::vector<uint32_t>& indices,
-    uint32_t colorOverride = 0, bool useColorOverride = false) {
+    uint32_t colorOverride = 0, bool useColorOverride = false,
+    const ResolvedCad2DStyle* style = nullptr) {
+    const uint32_t baseColor = style ? style->colorABGR : Cad2DColorToABGR8(text.colorRGBA12);
     AppendTextGeometry(text.x, text.y, text.textHeightCU, text.rotationRadians,
-        useColorOverride ? colorOverride : text.colorABGR,
+        useColorOverride ? colorOverride : baseColor,
         text.font, text.justification, text.xOffsetCU, text.yOffsetCU, text.text.view(),
         vertices, indices);
 }
 
-// Builds a pure GPU command from an arena-resident 2D object. Returns false when nothing should be
-// emitted (virtual asset containers, container == 0, or newly created degenerate/deleted geometry).
-bool BuildGpuCommandFor2DObject(uint64_t tabID, VishwakarmaStorage::ObjectType type,
+// Builds a pure GPU command from an arena-resident 2D object. Caller holds storageObjectsMutex
+// when layer style lookup is active. Returns false when nothing should be emitted.
+bool BuildGpuCommandFor2DObject(const DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify, CommandToCopyThread2D& out) {
     if (!object || object->memoryIDContainer == 0) return false;
     out = CommandToCopyThread2D{};
     out.id = object->memoryID;
-    out.tabID = tabID;
+    out.tabID = tab.tabID;
     out.containerMemoryId = object->memoryIDContainer;
 
     if (object->isDeleted) {
@@ -495,21 +987,27 @@ bool BuildGpuCommandFor2DObject(uint64_t tabID, VishwakarmaStorage::ObjectType t
     switch (type) {
     case VishwakarmaStorage::ObjectType::Line2D: {
         const auto& r = *static_cast<const Cad2DLineRecordCPU*>(object);
-#ifdef _DEBUG
-        if (std::abs(r.x1) > 1.0e8 || std::abs(r.y1) > 1.0e8 ||
-            std::abs(r.x2) > 1.0e8 || std::abs(r.y2) > 1.0e8) {
-            std::cout << "[cad2d][dbg] OUTLIER AT ENQUEUE line objectId=" << r.memoryID
-                      << " container=" << r.memoryIDContainer << " (" << r.x1 << ", " << r.y1
-                      << ") -> (" << r.x2 << ", " << r.y2 << ")" << std::endl;
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
         }
-#endif
         out.type = CommandToCopyThread2DType::UpsertLine;
-        out.line = ToGpuLineRecord(r);
+        out.line = ToGpuLineRecord(r, &st);
         return true;
     }
     case VishwakarmaStorage::ObjectType::Polyline2D: {
         const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(object);
-        AppendPolylineLineRecords(r, out.multiLines);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        AppendPolylineLineRecords(r, out.multiLines, &st);
         if (out.multiLines.empty()) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
@@ -520,7 +1018,14 @@ bool BuildGpuCommandFor2DObject(uint64_t tabID, VishwakarmaStorage::ObjectType t
     }
     case VishwakarmaStorage::ObjectType::Polygon2D: {
         const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(object);
-        AppendPolygonLineRecords(r, out.multiLines);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        AppendPolygonLineRecords(r, out.multiLines, &st);
         if (out.multiLines.empty()) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
@@ -531,7 +1036,14 @@ bool BuildGpuCommandFor2DObject(uint64_t tabID, VishwakarmaStorage::ObjectType t
     }
     case VishwakarmaStorage::ObjectType::Rectangle2D: {
         const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(object);
-        AppendRectangleLineRecords(r, out.multiLines);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        AppendRectangleLineRecords(r, out.multiLines, &st);
         if (out.multiLines.empty()) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
@@ -542,52 +1054,110 @@ bool BuildGpuCommandFor2DObject(uint64_t tabID, VishwakarmaStorage::ObjectType t
     }
     case VishwakarmaStorage::ObjectType::Point2D: {
         const auto& r = *static_cast<const Cad2DPointRecordCPU*>(object);
-        AppendPointLineRecords(r, out.multiLines);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, Cad2DLineType::Solid, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        AppendPointLineRecords(r, out.multiLines, &st);
         out.type = CommandToCopyThread2DType::UpsertMultiLines;
         return true;
     }
     case VishwakarmaStorage::ObjectType::Circle2D: {
         const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(object);
-        if (r.radius <= 0.0) {
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden || r.radius <= 0.0) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
             return true;
         }
         out.type = CommandToCopyThread2DType::UpsertCurve;
-        out.curve = ToGpuCircleRecord(r);
+        out.curve = ToGpuCircleRecord(r, &st);
         return true;
     }
     case VishwakarmaStorage::ObjectType::Ellipse2D: {
         const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(object);
-        if (r.radiusX <= 0.0 || r.radiusY <= 0.0) {
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden || r.radiusX <= 0.0 || r.radiusY <= 0.0) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
             return true;
         }
         out.type = CommandToCopyThread2DType::UpsertCurve;
-        out.curve = ToGpuEllipseRecord(r);
+        out.curve = ToGpuEllipseRecord(r, &st);
         return true;
     }
     case VishwakarmaStorage::ObjectType::Arc2D: {
         const auto& r = *static_cast<const Cad2DArcRecordCPU*>(object);
-        if (r.radiusX <= 0.0 || r.radiusY <= 0.0) {
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden || r.radiusX <= 0.0 || r.radiusY <= 0.0) {
             if (!isModify) return false;
             out.type = CommandToCopyThread2DType::HideObject;
             return true;
         }
         out.type = CommandToCopyThread2DType::UpsertCurve;
-        out.curve = ToGpuArcRecord(r);
+        out.curve = ToGpuArcRecord(r, &st);
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Dimension2D: {
+        const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        BuildDimension2DGeometry(r.kind, r.p1X, r.p1Y, r.p2X, r.p2Y, r.dimLineX, r.dimLineY,
+            r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+            st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+            &out.multiLines, nullptr);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Leader2D: {
+        const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        BuildLeader2DGeometry(r.points.data(), r.points.count(), r.text.view(),
+            r.textHeightCU, r.arrowSizeCU,
+            st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+            &out.multiLines, nullptr);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
         return true;
     }
     case VishwakarmaStorage::ObjectType::Text2D: {
         const auto& r = *static_cast<const Cad2DTextRecordCPU*>(object);
-        AppendTextRecordGeometry(r, out.textVertices, out.textIndices);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, Cad2DLineType::Solid, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) return false;
+        AppendTextRecordGeometry(r, out.textVertices, out.textIndices, 0, false, &st);
         if (out.textIndices.empty()) return false;
         out.type = CommandToCopyThread2DType::AppendText;
         return true;
     }
     default:
-        return false; // Asset definitions / inserts never reach the GPU.
+        return false; // Layer2D / Asset definitions / inserts never reach the GPU.
     }
 }
 
@@ -742,6 +1312,20 @@ void ClearLineCreationState(DATASETTAB& tab) {
     storage.textCreationHasAnchor.store(false, std::memory_order_release);
     storage.textCreationXCU.store(0.0, std::memory_order_release);
     storage.textCreationYCU.store(0.0, std::memory_order_release);
+    storage.dimensionCreationMode.store(false, std::memory_order_release);
+    storage.dimensionCreationStep.store(0, std::memory_order_release);
+    storage.radiusDimCreationMode.store(false, std::memory_order_release);
+    storage.radiusDimHasCircle.store(false, std::memory_order_release);
+    storage.leaderCreationMode.store(false, std::memory_order_release);
+    storage.leaderTextEntryMode.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> draftLock(storage.toolDraftMutex);
+        storage.leaderCreationPoints.clear();
+        storage.leaderCreationDraft.clear();
+    }
+    storage.filletMode.store(false, std::memory_order_release);
+    storage.chamferMode.store(false, std::memory_order_release);
+    storage.filletChamferFirstLineId = 0;
     storage.assetInsertMode.store(false, std::memory_order_release);
     storage.transform2DKind.store(0, std::memory_order_release);
     storage.transform2DStep.store(0, std::memory_order_release);
@@ -891,9 +1475,9 @@ void HandleLineCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     line->y1 = p.y1;
     line->x2 = p.x2;
     line->y2 = p.y2;
-    line->lineWeight = 1.0f;
-    line->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    line->colorABGR = 0xFF000000u;
+    line->printThickness = 1.0f;
+    line->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    line->colorRGBA12 = kCad2DDefaultColorRGBA12;
     line->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Line2D, line);
@@ -926,9 +1510,9 @@ void HandlePolylineCreationClick(DATASETTAB& tab, double xCU, double yCU) {
         auto* poly = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
         poly->memoryIDContainer = page2DMemoryId;
         poly->setPoints(pts);
-        poly->lineWeight = 1.0f;
-        poly->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        poly->colorABGR = 0xFF000000u;
+        poly->printThickness = 1.0f;
+        poly->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+        poly->colorRGBA12 = kCad2DDefaultColorRGBA12;
         poly->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
         {
             std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
@@ -975,9 +1559,9 @@ void HandlePolygonCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     polygon->centerY = p.cy;
     polygon->radius = p.radius;
     polygon->rotationDegrees = p.rotDeg;
-    polygon->lineWeight = 1.0f;
-    polygon->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    polygon->colorABGR = 0xFF000000u;
+    polygon->printThickness = 1.0f;
+    polygon->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    polygon->colorRGBA12 = kCad2DDefaultColorRGBA12;
     polygon->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Polygon2D, polygon);
@@ -1014,9 +1598,9 @@ void HandleRectangleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     rect->width = width;
     rect->height = height;
     rect->rotationRadians = 0.0;
-    rect->lineWeight = 1.0f;
-    rect->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    rect->colorABGR = 0xFF000000u;
+    rect->printThickness = 1.0f;
+    rect->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    rect->colorRGBA12 = kCad2DDefaultColorRGBA12;
     rect->schemaVersion = VishwakarmaStorage::kGeometry2DRectangleSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Rectangle2D, rect);
@@ -1037,7 +1621,7 @@ void HandlePointCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     pt->x = xCU;
     pt->y = yCU;
     pt->sizePx = 5.0f;
-    pt->colorABGR = 0xFF000000u;
+    pt->colorRGBA12 = kCad2DDefaultColorRGBA12;
     pt->schemaVersion = VishwakarmaStorage::kGeometry2DPointSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Point2D, pt);
@@ -1067,9 +1651,9 @@ void HandleCircleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     circle->centerX = p.cx;
     circle->centerY = p.cy;
     circle->radius = p.radius;
-    circle->lineWeight = 1.0f;
-    circle->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    circle->colorABGR = 0xFF000000u;
+    circle->printThickness = 1.0f;
+    circle->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    circle->colorRGBA12 = kCad2DDefaultColorRGBA12;
     circle->schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Circle2D, circle);
@@ -1115,9 +1699,9 @@ void HandleEllipseCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     ellipse->centerY = p.cy;
     ellipse->radiusX = p.rx;
     ellipse->radiusY = p.ry;
-    ellipse->lineWeight = 1.0f;
-    ellipse->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    ellipse->colorABGR = 0xFF000000u;
+    ellipse->printThickness = 1.0f;
+    ellipse->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    ellipse->colorRGBA12 = kCad2DDefaultColorRGBA12;
     ellipse->schemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Ellipse2D, ellipse);
@@ -1166,9 +1750,9 @@ void HandleArcCreationClick(DATASETTAB& tab, double xCU, double yCU) {
     arc->startY = p.startY;
     arc->endX = p.endX;
     arc->endY = p.endY;
-    arc->lineWeight = 1.0f;
-    arc->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    arc->colorABGR = 0xFF000000u;
+    arc->printThickness = 1.0f;
+    arc->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    arc->colorRGBA12 = kCad2DDefaultColorRGBA12;
     arc->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
 
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Arc2D, arc);
@@ -1237,7 +1821,7 @@ bool HandleTextCreationChar(DATASETTAB& tab, int charCode) {
             text->y = storage.textCreationYCU.load(std::memory_order_acquire);
             text->textHeightCU = kDefaultTextHeightCU;
             text->rotationRadians = 0.0f;
-            text->colorABGR = 0xFF000000u;
+            text->colorRGBA12 = kCad2DDefaultColorRGBA12;
             text->font = 0;
             text->justification = Cad2DTextJustification::Center;
             text->schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
@@ -1331,6 +1915,8 @@ void Cad2DAppendObjectToTab(DATASETTAB& tab, VishwakarmaStorage::ObjectType type
         tab.assetDefinitions2D.push_back(static_cast<Cad2DAssetDefinitionRecordCPU*>(object));
     } else if (type == VishwakarmaStorage::ObjectType::Text2D) {
         tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(object));
+    } else if (type == VishwakarmaStorage::ObjectType::Layer2D) {
+        tab.layers2D.push_back(static_cast<Cad2DLayerRecordCPU*>(object));
     }
     tab.allIDsInThisTab.push_back(object->memoryID);
 }
@@ -1351,16 +1937,56 @@ void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
         for (const Cad2DTextRecordCPU* t : tab.textObjects2D) {
             if (!t || t->isDeleted || t->memoryIDContainer != containerMemoryId) continue;
+            const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, t->memoryIDContainer, t->memoryIDGenerator,
+                t->colorRGBA12, Cad2DLineType::Solid, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, t->layerIndex, t->propertyMode);
+            if (st.layerHidden) continue;
             const bool isSelected = selectedSnapshot.count(t->memoryID) != 0;
             AppendTextRecordGeometry(*t, cmd.textVertices, cmd.textIndices,
-                kCad2DSelectedColorABGR, isSelected);
+                kCad2DSelectedColorABGR, isSelected, &st);
+        }
+        // Also emit measurement labels for Dimension2D and note text for Leader2D.
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted || entry.object->memoryIDContainer != containerMemoryId) continue;
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D) {
+                const auto& d = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+                const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, d.memoryIDContainer, d.memoryIDGenerator,
+                    d.colorRGBA12, d.lineType, d.printThickness, d.printThicknessMode, d.layerIndex, d.propertyMode);
+                if (st.layerHidden) continue;
+                Dimension2DTextLayout layout{};
+                BuildDimension2DGeometry(d.kind, d.p1X, d.p1Y, d.p2X, d.p2Y, d.dimLineX, d.dimLineY,
+                    d.textHeightCU, d.arrowSizeCU, d.textOverride.view(),
+                    st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+                    nullptr, &layout);
+                if (!layout.text.empty()) {
+                    const uint32_t col = selectedSnapshot.count(d.memoryID) ? kCad2DSelectedColorABGR : st.colorABGR;
+                    AppendTextGeometry(layout.x, layout.y, d.textHeightCU, layout.rotationRadians,
+                        col, 0, layout.justification, 0.0f, 0.0f, layout.text,
+                        cmd.textVertices, cmd.textIndices);
+                }
+            } else if (entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                const auto& ld = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+                const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, ld.memoryIDContainer, ld.memoryIDGenerator,
+                    ld.colorRGBA12, ld.lineType, ld.printThickness, ld.printThicknessMode, ld.layerIndex, ld.propertyMode);
+                if (st.layerHidden) continue;
+                Dimension2DTextLayout layout{};
+                BuildLeader2DGeometry(ld.points.data(), ld.points.count(), ld.text.view(),
+                    ld.textHeightCU, ld.arrowSizeCU,
+                    st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+                    nullptr, &layout);
+                if (!layout.text.empty()) {
+                    const uint32_t col = selectedSnapshot.count(ld.memoryID) ? kCad2DSelectedColorABGR : st.colorABGR;
+                    AppendTextGeometry(layout.x, layout.y, ld.textHeightCU, layout.rotationRadians,
+                        col, 0, layout.justification, 0.0f, 0.0f, layout.text,
+                        cmd.textVertices, cmd.textIndices);
+                }
+            }
         }
     }
     EnqueueCad2DGpuCommand(std::move(cmd));
 }
 
 // Publishes a 2D selection change to the GPU copy thread and rebuilds container text only when at
-// least one Text2D on `container` entered or left the selection set.
+// least one Text2D, Dimension2D, or Leader2D on `container` entered or left the selection set.
 void Cad2DCommitSelectionChange(DATASETTAB& tab, uint64_t container,
     const std::unordered_set<uint64_t>& prevSelected,
     const std::unordered_set<uint64_t>& newSelected) {
@@ -1371,31 +1997,45 @@ void Cad2DCommitSelectionChange(DATASETTAB& tab, uint64_t container,
     bool textSelectionChanged = false;
     {
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-        for (const Cad2DTextRecordCPU* t : tab.textObjects2D) {
-            if (!t || t->isDeleted || t->memoryIDContainer != container) continue;
-            const bool wasSel = prevSelected.count(t->memoryID) != 0;
-            const bool nowSel = newSelected.count(t->memoryID) != 0;
+        for (const StoredObject2D& e : tab.storageObjects2D) {
+            if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+            if (e.objectType != VishwakarmaStorage::ObjectType::Text2D &&
+                e.objectType != VishwakarmaStorage::ObjectType::Dimension2D &&
+                e.objectType != VishwakarmaStorage::ObjectType::Leader2D) {
+                continue;
+            }
+            const bool wasSel = prevSelected.count(e.memoryId) != 0;
+            const bool nowSel = newSelected.count(e.memoryId) != 0;
             if (wasSel != nowSel) { textSelectionChanged = true; break; }
         }
     }
     if (textSelectionChanged) Cad2DRebuildContainerTextForGpu(tab, container);
 }
 
-bool Cad2DBuildGpuCommandForObject(uint64_t tabID, VishwakarmaStorage::ObjectType type,
+bool Cad2DBuildGpuCommandForObject(const DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify, CommandToCopyThread2D& outCmd) {
-    return BuildGpuCommandFor2DObject(tabID, type, object, isModify, outCmd);
+    return BuildGpuCommandFor2DObject(tab, type, object, isModify, outCmd);
 }
 
 void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify) {
     if (!object || object->memoryIDContainer == 0) return;
-    if (isModify && type == VishwakarmaStorage::ObjectType::Text2D) {
-        Cad2DRebuildContainerTextForGpu(tab, object->memoryIDContainer);
-        return;
+    if (type == VishwakarmaStorage::ObjectType::Text2D) {
+        if (isModify) {
+            Cad2DRebuildContainerTextForGpu(tab, object->memoryIDContainer);
+            return;
+        }
     }
     CommandToCopyThread2D cmd{};
-    if (BuildGpuCommandFor2DObject(tab.tabID, type, object, isModify, cmd)) {
-        EnqueueCad2DGpuCommand(std::move(cmd));
+    bool built = false;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        built = BuildGpuCommandFor2DObject(tab, type, object, isModify, cmd);
+    }
+    if (built) EnqueueCad2DGpuCommand(std::move(cmd));
+    if (type == VishwakarmaStorage::ObjectType::Dimension2D ||
+        type == VishwakarmaStorage::ObjectType::Leader2D) {
+        Cad2DRebuildContainerTextForGpu(tab, object->memoryIDContainer);
     }
 }
 
@@ -1403,13 +2043,150 @@ void Cad2DEnqueueObjectsBatchForGpu(DATASETTAB& tab, const std::vector<StoredObj
     if (objects.empty()) return;
     std::vector<CommandToCopyThread2D> cmds;
     cmds.reserve(objects.size());
-    for (const StoredObject2D& entry : objects) {
-        CommandToCopyThread2D cmd{};
-        if (BuildGpuCommandFor2DObject(tab.tabID, entry.objectType, entry.object, false, cmd)) {
-            cmds.push_back(std::move(cmd));
+    std::unordered_set<uint64_t> dimLeaderContainers;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (const StoredObject2D& entry : objects) {
+            CommandToCopyThread2D cmd{};
+            if (BuildGpuCommandFor2DObject(tab, entry.objectType, entry.object, false, cmd)) {
+                cmds.push_back(std::move(cmd));
+            }
+            if ((entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                 entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) &&
+                entry.object && entry.object->memoryIDContainer != 0) {
+                dimLeaderContainers.insert(entry.object->memoryIDContainer);
+            }
         }
     }
     EnqueueCad2DGpuCommandBatch(cmds);
+    for (uint64_t cid : dimLeaderContainers) {
+        Cad2DRebuildContainerTextForGpu(tab, cid);
+    }
+}
+
+void Cad2DRefreshPageForLayer(DATASETTAB& tab, uint64_t pageMemoryId, uint16_t layerIndex) {
+    if (pageMemoryId == 0 || !tab.storageObjectsMutex) return;
+    std::vector<CommandToCopyThread2D> cmds;
+    bool needTextRebuild = false;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted || entry.object->memoryIDContainer != pageMemoryId) continue;
+            if (!VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
+            if (LayerIndexOfObject(entry.objectType, entry.object) != layerIndex) continue;
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Text2D) {
+                needTextRebuild = true;
+                continue;
+            }
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                needTextRebuild = true;
+            }
+            CommandToCopyThread2D cmd{};
+            if (BuildGpuCommandFor2DObject(tab, entry.objectType, entry.object, true, cmd)) {
+                cmds.push_back(std::move(cmd));
+            }
+        }
+    }
+    if (!cmds.empty()) EnqueueCad2DGpuCommandBatch(cmds);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, pageMemoryId);
+}
+
+void Cad2DRefreshPageAllObjects(DATASETTAB& tab, uint64_t pageMemoryId) {
+    if (pageMemoryId == 0 || !tab.storageObjectsMutex) return;
+    std::vector<CommandToCopyThread2D> cmds;
+    bool needTextRebuild = false;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted || entry.object->memoryIDContainer != pageMemoryId) continue;
+            if (!VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Text2D) {
+                needTextRebuild = true;
+                continue;
+            }
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                needTextRebuild = true;
+            }
+            CommandToCopyThread2D cmd{};
+            if (BuildGpuCommandFor2DObject(tab, entry.objectType, entry.object, true, cmd)) {
+                cmds.push_back(std::move(cmd));
+            }
+        }
+    }
+    if (!cmds.empty()) EnqueueCad2DGpuCommandBatch(cmds);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, pageMemoryId);
+}
+
+void Cad2DCreateDefaultLayerForPage(DATASETTAB& tab, uint64_t pageMemoryId) {
+    if (pageMemoryId == 0) return;
+    auto* layer = new (tab.tabNo, ArenaPageType::World2D) Cad2DLayerRecordCPU();
+    layer->memoryIDContainer = pageMemoryId;
+    layer->layerIndex = 0;
+    std::snprintf(layer->name, sizeof(layer->name), "Default");
+    layer->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    layer->printThickness = 0.25f;
+    layer->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    layer->lineType = Cad2DLineType::Solid;
+    layer->isVisible = 1;
+    layer->isLocked = 0;
+    layer->schemaVersion = VishwakarmaStorage::kLayer2DSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Layer2D, layer);
+    RecordObjectChange(tab, layer->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Layer2D);
+}
+
+void Cad2DCreateNewLayer(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
+    const uint64_t pageId = Cad2DFindTargetPage2DMemoryId(tab);
+    if (pageId == 0) return;
+
+    uint16_t nextIdx = 0;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (const Cad2DLayerRecordCPU* l : tab.layers2D) {
+            if (!l || l->isDeleted || l->memoryIDContainer != pageId) continue;
+            if (l->layerIndex >= nextIdx) nextIdx = static_cast<uint16_t>(l->layerIndex + 1);
+        }
+    }
+
+    auto* layer = new (tab.tabNo, ArenaPageType::World2D) Cad2DLayerRecordCPU();
+    layer->memoryIDContainer = pageId;
+    layer->layerIndex = nextIdx;
+    std::snprintf(layer->name, sizeof(layer->name), "Layer %u", static_cast<unsigned>(nextIdx));
+    layer->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    layer->printThickness = 0.25f;
+    layer->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    layer->lineType = Cad2DLineType::Solid;
+    layer->isVisible = 1;
+    layer->isLocked = 0;
+    layer->schemaVersion = VishwakarmaStorage::kLayer2DSchemaVersion;
+
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Layer2D, layer);
+    TransactionBegin(tab, Commands::CREATE_LAYER2D, TransactionKind::UserEdit);
+    RecordObjectChange(tab, layer->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Layer2D);
+    TransactionCommit(tab);
+
+    // Clear 2D viewport selection first (lock order invariant), then focus the new layer in tree/Properties.
+    {
+        std::lock_guard<std::mutex> selLock(tab.cad2d->selection2DMutex);
+        tab.cad2d->selectedObjectIds.clear();
+    }
+    EnqueueCad2DSelectionSnapshot(tab.tabID, pageId, {});
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        tab.selectedLogicalObjectId = layer->memoryID;
+        const uint64_t layersFolderId = DataTreeView::MakePage2DCategoryNodeId(
+            pageId, DataTreeView::Page2DCategoryTag::Layers);
+        if (std::find(tab.expandedDataTreeNodeIds.begin(), tab.expandedDataTreeNodeIds.end(), pageId) ==
+            tab.expandedDataTreeNodeIds.end()) {
+            tab.expandedDataTreeNodeIds.push_back(pageId);
+        }
+        if (std::find(tab.expandedDataTreeNodeIds.begin(), tab.expandedDataTreeNodeIds.end(), layersFolderId) ==
+            tab.expandedDataTreeNodeIds.end()) {
+            tab.expandedDataTreeNodeIds.push_back(layersFolderId);
+        }
+    }
 }
 
 bool HasPendingCad2DCopyCommands() {
@@ -1527,6 +2304,41 @@ void Cad2DBeginExtend2D(DATASETTAB& tab) {
     tab.cad2d->extendMode.store(true, std::memory_order_release);
 }
 
+void Cad2DBeginDimensionCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->dimensionCreationMode.store(true, std::memory_order_release);
+    tab.cad2d->dimensionCreationStep.store(0, std::memory_order_release);
+}
+
+void Cad2DBeginRadiusDimCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->radiusDimCreationMode.store(true, std::memory_order_release);
+    tab.cad2d->radiusDimHasCircle.store(false, std::memory_order_release);
+}
+
+void Cad2DBeginLeaderCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->leaderCreationMode.store(true, std::memory_order_release);
+    tab.cad2d->leaderTextEntryMode.store(false, std::memory_order_release);
+}
+
+void Cad2DBeginFillet2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->filletChamferFirstLineId = 0;
+    tab.cad2d->filletMode.store(true, std::memory_order_release);
+}
+
+void Cad2DBeginChamfer2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->filletChamferFirstLineId = 0;
+    tab.cad2d->chamferMode.store(true, std::memory_order_release);
+}
+
 void Cad2DSelectAll(DATASETTAB& tab) {
     if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
     const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
@@ -1541,6 +2353,11 @@ void Cad2DSelectAll(DATASETTAB& tab) {
                 continue;
             }
             if (VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) {
+                const uint16_t li = LayerIndexOfObject(entry.objectType, entry.object);
+                if (IsObjectLayerHiddenLocked(tab, entry.object, li) ||
+                    IsObjectLayerLockedLocked(tab, entry.object, li)) {
+                    continue;
+                }
                 allIds.insert(entry.memoryId);
             }
         }
@@ -1573,6 +2390,7 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
     std::vector<CommandToCopyThread2D> gpuCmds;
     std::unordered_set<uint64_t> resultingSelection;
     bool changed = false;
+    bool needTextRebuild = false;
 
     {
         std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
@@ -1621,21 +2439,43 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
         TransactionBegin(tab, Commands::EDIT_EXPLODE, TransactionKind::UserEdit);
 
         auto pushNewLine = [&](double x1, double y1, double x2, double y2,
-            float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR) {
+            float lineWeight, Cad2DLineWeightMode mode, uint64_t colorRGBA12,
+            Cad2DLineType lineType = Cad2DLineType::Solid, uint16_t layerIndex = 0, uint32_t propMode = 0) {
             if (std::hypot(x2 - x1, y2 - y1) <= 1.0e-9) return;
             auto* line = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
             line->memoryIDContainer = container;
             line->x1 = x1; line->y1 = y1; line->x2 = x2; line->y2 = y2;
-            line->lineWeight = lineWeight; line->lineWeightMode = mode; line->colorABGR = colorABGR;
+            line->printThickness = lineWeight; line->printThicknessMode = mode; line->colorRGBA12 = colorRGBA12;
+            line->lineType = lineType; line->layerIndex = layerIndex; line->propertyMode = propMode;
             line->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
             tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Line2D, line->memoryID, line });
             tab.allIDsInThisTab.push_back(line->memoryID);
             RecordObjectChange(tab, line->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Line2D);
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, VishwakarmaStorage::ObjectType::Line2D, line, false, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Line2D, line, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
             resultingSelection.insert(line->memoryID);
+            changed = true;
+        };
+        auto pushNewText = [&](double x, double y, float heightCU, float rotRad,
+            uint64_t colorRGBA12, Cad2DTextJustification just, std::string_view body,
+            uint16_t layerIndex, uint32_t propMode) {
+            if (body.empty()) return;
+            auto* txt = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
+            txt->memoryIDContainer = container;
+            txt->x = x; txt->y = y; txt->textHeightCU = heightCU;
+            txt->rotationRadians = rotRad; txt->colorRGBA12 = colorRGBA12;
+            txt->font = 0; txt->justification = just;
+            txt->layerIndex = layerIndex; txt->propertyMode = propMode;
+            txt->setText(body);
+            txt->schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
+            tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Text2D, txt->memoryID, txt });
+            tab.textObjects2D.push_back(txt);
+            tab.allIDsInThisTab.push_back(txt->memoryID);
+            RecordObjectChange(tab, txt->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Text2D);
+            resultingSelection.insert(txt->memoryID);
+            needTextRebuild = true;
             changed = true;
         };
 
@@ -1678,12 +2518,15 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                 if (cnt < 2) { resultingSelection.insert(res.object->memoryID); break; }
                 // Copy points before any arena append.
                 std::vector<Cad2DPoint2D> pts(r.points.data(), r.points.data() + cnt);
-                const float lw = r.lineWeight;
-                const Cad2DLineWeightMode lwm = r.lineWeightMode;
-                const uint32_t col = r.colorABGR;
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
                 hideAndSoftDelete(res);
                 for (uint32_t i = 1; i < cnt; ++i) {
-                    pushNewLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, lw, lwm, col);
+                    pushNewLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, lw, lwm, col, lt, li, pm);
                 }
                 break;
             }
@@ -1692,16 +2535,19 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                 if (r.radius <= 0.0) { resultingSelection.insert(res.object->memoryID); break; }
                 const uint32_t n = ClampedPolygonLineSegmentCount(r.lineSegmentCount);
                 const double cx = r.centerX, cy = r.centerY, rad = r.radius, rot = r.rotationDegrees;
-                const float lw = r.lineWeight;
-                const Cad2DLineWeightMode lwm = r.lineWeightMode;
-                const uint32_t col = r.colorABGR;
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
                 hideAndSoftDelete(res);
                 const double step = 360.0 / static_cast<double>(n);
                 for (uint32_t i = 0; i < n; ++i) {
                     const double a0 = (rot + step * i) * kDegreesToRadians;
                     const double a1 = (rot + step * ((i + 1) % n)) * kDegreesToRadians;
                     pushNewLine(cx + std::sin(a0) * rad, cy + std::cos(a0) * rad,
-                                cx + std::sin(a1) * rad, cy + std::cos(a1) * rad, lw, lwm, col);
+                                cx + std::sin(a1) * rad, cy + std::cos(a1) * rad, lw, lwm, col, lt, li, pm);
                 }
                 break;
             }
@@ -1710,15 +2556,64 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                 if (r.width <= 0.0 || r.height <= 0.0) { resultingSelection.insert(res.object->memoryID); break; }
                 Cad2DDouble2 corners[4]{};
                 ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
-                const float lw = r.lineWeight;
-                const Cad2DLineWeightMode lwm = r.lineWeightMode;
-                const uint32_t col = r.colorABGR;
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
                 hideAndSoftDelete(res);
                 for (int i = 0; i < 4; ++i) {
                     const Cad2DDouble2& a = corners[i];
                     const Cad2DDouble2& b = corners[(i + 1) & 3];
-                    pushNewLine(a.x, a.y, b.x, b.y, lw, lwm, col);
+                    pushNewLine(a.x, a.y, b.x, b.y, lw, lwm, col, lt, li, pm);
                 }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                Dimension2DTextLayout lay{};
+                BuildDimension2DGeometry(r.kind, r.p1X, r.p1Y, r.p2X, r.p2Y, r.dimLineX, r.dimLineY,
+                    r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+                    r.printThickness, r.printThicknessMode, r.lineType, Cad2DColorToABGR8(r.colorRGBA12),
+                    &segs, &lay);
+                const float lw = r.printThickness, th = r.textHeightCU;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                needTextRebuild = true;
+                for (const auto& sg : segs) {
+                    const Cad2DLineType segLt = static_cast<Cad2DLineType>((sg.lineWeightMode >> 8) & 0xFFu);
+                    pushNewLine(sg.x1, sg.y1, sg.x2, sg.y2, lw, lwm, col, segLt == Cad2DLineType::Solid ? segLt : lt, li, pm);
+                }
+                pushNewText(lay.x, lay.y, th, lay.rotationRadians, col, lay.justification, lay.text, li, pm);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                Dimension2DTextLayout lay{};
+                BuildLeader2DGeometry(r.points.data(), r.points.count(), r.text.view(),
+                    r.textHeightCU, r.arrowSizeCU,
+                    r.printThickness, r.printThicknessMode, r.lineType, Cad2DColorToABGR8(r.colorRGBA12),
+                    &segs, &lay);
+                const float lw = r.printThickness, th = r.textHeightCU;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                needTextRebuild = true;
+                for (const auto& sg : segs) {
+                    const Cad2DLineType segLt = static_cast<Cad2DLineType>((sg.lineWeightMode >> 8) & 0xFFu);
+                    pushNewLine(sg.x1, sg.y1, sg.x2, sg.y2, lw, lwm, col, segLt == Cad2DLineType::Solid ? segLt : lt, li, pm);
+                }
+                pushNewText(lay.x, lay.y, th, lay.rotationRadians, col, lay.justification, lay.text, li, pm);
                 break;
             }
             default:
@@ -1738,6 +2633,7 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
         s.selectedObjectIds = resultingSelection;
     }
     Cad2DCommitSelectionChange(tab, container, prevSelected, resultingSelection);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, container);
 }
 
 void Cad2DBeginCircleCreation(DATASETTAB& tab) {
@@ -1934,8 +2830,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DLineRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
             m->x1 = orig.x1; m->y1 = orig.y1; m->x2 = orig.x2; m->y2 = orig.y2;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1943,8 +2840,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DPolylineRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
             m->setPoints(orig.points.data(), orig.points.count());
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1954,8 +2852,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             m->lineSegmentCount = orig.lineSegmentCount;
             m->centerX = orig.centerX; m->centerY = orig.centerY;
             m->radius = orig.radius; m->rotationDegrees = orig.rotationDegrees;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1965,8 +2864,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             m->centerX = orig.centerX; m->centerY = orig.centerY;
             m->width = orig.width; m->height = orig.height;
             m->rotationRadians = orig.rotationRadians;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1974,7 +2874,8 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DPointRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
             m->x = orig.x; m->y = orig.y; m->sizePx = orig.sizePx;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1982,8 +2883,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DCircleRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
             m->centerX = orig.centerX; m->centerY = orig.centerY; m->radius = orig.radius;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -1993,8 +2895,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             m->centerX = orig.centerX; m->centerY = orig.centerY;
             m->radiusX = orig.radiusX; m->radiusY = orig.radiusY;
             m->rotationRadians = orig.rotationRadians;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -2006,8 +2909,9 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             m->rotationRadians = orig.rotationRadians;
             m->startX = orig.startX; m->startY = orig.startY;
             m->endX = orig.endX; m->endY = orig.endY;
-            m->lineWeight = orig.lineWeight; m->lineWeightMode = orig.lineWeightMode;
-            m->colorABGR = orig.colorABGR; m->schemaVersion = orig.schemaVersion;
+            m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
+            m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
+            m->colorRGBA12 = orig.colorRGBA12; m->schemaVersion = orig.schemaVersion;
             master = m;
             break;
         }
@@ -2015,9 +2919,10 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
             const auto& orig = *static_cast<const Cad2DTextRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
             m->x = orig.x; m->y = orig.y; m->textHeightCU = orig.textHeightCU;
-            m->rotationRadians = orig.rotationRadians; m->colorABGR = orig.colorABGR;
+            m->rotationRadians = orig.rotationRadians; m->colorRGBA12 = orig.colorRGBA12;
             m->font = orig.font; m->justification = orig.justification;
             m->xOffsetCU = orig.xOffsetCU; m->yOffsetCU = orig.yOffsetCU;
+            m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
             m->schemaVersion = orig.schemaVersion;
             m->setText(orig.text.view());
             master = m;
@@ -2116,6 +3021,10 @@ void Cad2DDeleteSelectedObjects(DATASETTAB& tab) {
                 if (res.objectType == VishwakarmaStorage::ObjectType::Text2D) {
                     needTextRebuild = true;
                 } else {
+                    if (res.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
+                        res.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                        needTextRebuild = true;
+                    }
                     CommandToCopyThread2D cmd{};
                     cmd.type = CommandToCopyThread2DType::HideObject;
                     cmd.id = res.object->memoryID;
@@ -3000,6 +3909,363 @@ void AppendTransformPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, dou
 void AppendTrimHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU, Cad2DPreviewGpu& out);
 void AppendExtendHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU, Cad2DPreviewGpu& out);
 
+Cad2DDimensionKind InferDimensionKind(double p1x, double p1y, double p2x, double p2y,
+    double cursorX, double cursorY, bool shiftDown) {
+    if (shiftDown) return Cad2DDimensionKind::Aligned;
+    const double minX = (std::min)(p1x, p2x), maxX = (std::max)(p1x, p2x);
+    const double minY = (std::min)(p1y, p2y), maxY = (std::max)(p1y, p2y);
+    const double dx = std::abs(p2x - p1x), dy = std::abs(p2y - p1y);
+    const double outX = (cursorX < minX) ? (minX - cursorX) : (cursorX > maxX ? cursorX - maxX : 0.0);
+    const double outY = (cursorY < minY) ? (minY - cursorY) : (cursorY > maxY ? cursorY - maxY : 0.0);
+    if (outX > outY) return Cad2DDimensionKind::LinearVertical;
+    if (outY > outX) return Cad2DDimensionKind::LinearHorizontal;
+    if (dx >= dy) return Cad2DDimensionKind::LinearHorizontal;
+    return Cad2DDimensionKind::LinearVertical;
+}
+
+uint64_t PickLine2DNearLocked(const DATASETTAB& tab, uint64_t container, double xCU, double yCU, double tolCU) {
+    uint64_t bestId = 0;
+    double bestDist = tolCU;
+    for (const StoredObject2D& e : tab.storageObjects2D) {
+        if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+        if (e.objectType != VishwakarmaStorage::ObjectType::Line2D) continue;
+        const auto& l = *static_cast<const Cad2DLineRecordCPU*>(e.object);
+        if (IsObjectLayerHiddenLocked(tab, e.object, l.layerIndex) ||
+            IsObjectLayerLockedLocked(tab, e.object, l.layerIndex)) {
+            continue;
+        }
+        const double d = DistPointToSegment(xCU, yCU, l.x1, l.y1, l.x2, l.y2);
+        if (d < bestDist) { bestDist = d; bestId = l.memoryID; }
+    }
+    return bestId;
+}
+
+bool PickCircleOrArcNearLocked(const DATASETTAB& tab, uint64_t container, double xCU, double yCU,
+    double tolCU, double& outCX, double& outCY, double& outR) {
+    bool found = false;
+    double bestDist = tolCU;
+    for (const StoredObject2D& e : tab.storageObjects2D) {
+        if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+        if (e.objectType == VishwakarmaStorage::ObjectType::Circle2D) {
+            const auto& c = *static_cast<const Cad2DCircleRecordCPU*>(e.object);
+            if (IsObjectLayerHiddenLocked(tab, e.object, c.layerIndex)) continue;
+            const double d = DistPointToCircle(xCU, yCU, c.centerX, c.centerY, c.radius);
+            if (d < bestDist) { bestDist = d; outCX = c.centerX; outCY = c.centerY; outR = c.radius; found = true; }
+        } else if (e.objectType == VishwakarmaStorage::ObjectType::Arc2D) {
+            const auto& a = *static_cast<const Cad2DArcRecordCPU*>(e.object);
+            if (IsObjectLayerHiddenLocked(tab, e.object, a.layerIndex)) continue;
+            const double d = DistPointToArc2D(xCU, yCU, a);
+            if (d < bestDist) { bestDist = d; outCX = a.centerX; outCY = a.centerY; outR = a.radiusX; found = true; }
+        }
+    }
+    return found;
+}
+
+void HandleDimensionCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint32_t step = s.dimensionCreationStep.load(std::memory_order_acquire);
+    if (step == 0) {
+        s.dimensionP1XCU.store(xCU, std::memory_order_release);
+        s.dimensionP1YCU.store(yCU, std::memory_order_release);
+        s.dimensionCreationStep.store(1, std::memory_order_release);
+    } else if (step == 1) {
+        const double p1x = s.dimensionP1XCU.load(std::memory_order_acquire);
+        const double p1y = s.dimensionP1YCU.load(std::memory_order_acquire);
+        if (std::hypot(xCU - p1x, yCU - p1y) < 1.0e-6) return;
+        s.dimensionP2XCU.store(xCU, std::memory_order_release);
+        s.dimensionP2YCU.store(yCU, std::memory_order_release);
+        s.dimensionCreationStep.store(2, std::memory_order_release);
+    } else {
+        const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+        if (container == 0) return;
+        const double p1x = s.dimensionP1XCU.load(std::memory_order_acquire);
+        const double p1y = s.dimensionP1YCU.load(std::memory_order_acquire);
+        const double p2x = s.dimensionP2XCU.load(std::memory_order_acquire);
+        const double p2y = s.dimensionP2YCU.load(std::memory_order_acquire);
+        auto* dim = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+        dim->memoryIDContainer = container;
+        dim->kind = InferDimensionKind(p1x, p1y, p2x, p2y, xCU, yCU, tab.isShiftDown);
+        dim->p1X = p1x; dim->p1Y = p1y;
+        dim->p2X = p2x; dim->p2Y = p2y;
+        dim->dimLineX = xCU; dim->dimLineY = yCU;
+        dim->textHeightCU = 3.5f;
+        dim->arrowSizeCU = 2.5f;
+        dim->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        dim->printThickness = 0.25f;
+        dim->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+        dim->lineType = Cad2DLineType::Solid;
+        dim->layerIndex = 0;
+        dim->propertyMode = kCad2DPropertyModeAllByLayer;
+        dim->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
+        Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim);
+        TransactionBegin(tab, Commands::CREATE_DIMENSION, TransactionKind::UserEdit);
+        RecordObjectChange(tab, dim->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Dimension2D);
+        TransactionCommit(tab);
+        Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim, false);
+        s.dimensionCreationStep.store(0, std::memory_order_release);
+    }
+}
+
+void HandleRadiusDimCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0 || !tab.storageObjectsMutex) return;
+    if (!s.radiusDimHasCircle.load(std::memory_order_acquire)) {
+        const Cad2DViewState& view = Cad2DInputView(tab);
+        const double zoom = (std::max)((double)view.zoomPixelsPerCU.load(std::memory_order_acquire),
+            (double)kCad2DZoomMinPixelsPerCU);
+        double cx = 0.0, cy = 0.0, r = 0.0;
+        bool picked = false;
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            picked = PickCircleOrArcNearLocked(tab, container, xCU, yCU, 10.0 / zoom, cx, cy, r);
+        }
+        if (picked && r > 1.0e-6) {
+            s.radiusDimCenterXCU.store(cx, std::memory_order_release);
+            s.radiusDimCenterYCU.store(cy, std::memory_order_release);
+            s.radiusDimRadiusCU.store(r, std::memory_order_release);
+            s.radiusDimHasCircle.store(true, std::memory_order_release);
+        } else {
+            // Fallback: pick center manually, next click sets radius & commits.
+            s.radiusDimCenterXCU.store(xCU, std::memory_order_release);
+            s.radiusDimCenterYCU.store(yCU, std::memory_order_release);
+            s.radiusDimRadiusCU.store(0.0, std::memory_order_release);
+            s.radiusDimHasCircle.store(true, std::memory_order_release);
+        }
+    } else {
+        const double cx = s.radiusDimCenterXCU.load(std::memory_order_acquire);
+        const double cy = s.radiusDimCenterYCU.load(std::memory_order_acquire);
+        double r = s.radiusDimRadiusCU.load(std::memory_order_acquire);
+        const double dx = xCU - cx, dy = yCU - cy;
+        const double dist = std::hypot(dx, dy);
+        if (dist < 1.0e-6) return;
+        if (r <= 1.0e-6) r = dist;
+        const double p2x = cx + (dx / dist) * r;
+        const double p2y = cy + (dy / dist) * r;
+        auto* dim = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+        dim->memoryIDContainer = container;
+        dim->kind = Cad2DDimensionKind::Radius;
+        dim->p1X = cx; dim->p1Y = cy;
+        dim->p2X = p2x; dim->p2Y = p2y;
+        dim->dimLineX = xCU; dim->dimLineY = yCU;
+        dim->textHeightCU = 3.5f;
+        dim->arrowSizeCU = 2.5f;
+        dim->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        dim->printThickness = 0.25f;
+        dim->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+        dim->lineType = Cad2DLineType::Solid;
+        dim->layerIndex = 0;
+        dim->propertyMode = kCad2DPropertyModeAllByLayer;
+        dim->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
+        Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim);
+        TransactionBegin(tab, Commands::CREATE_RADIUS, TransactionKind::UserEdit);
+        RecordObjectChange(tab, dim->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Dimension2D);
+        TransactionCommit(tab);
+        Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Dimension2D, dim, false);
+        s.radiusDimHasCircle.store(false, std::memory_order_release);
+    }
+}
+
+void CommitLeaderDraft(DATASETTAB& tab) {
+    TabCad2DStorage& s = *tab.cad2d;
+    std::vector<Cad2DPoint2D> pts;
+    std::string txt;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        if (s.leaderCreationPoints.size() < 2) {
+            s.leaderCreationPoints.clear();
+            s.leaderCreationDraft.clear();
+            s.leaderTextEntryMode.store(false, std::memory_order_release);
+            return;
+        }
+        pts.reserve(s.leaderCreationPoints.size());
+        for (const auto& p : s.leaderCreationPoints) pts.push_back({ p.x, p.y });
+        txt = std::move(s.leaderCreationDraft);
+        s.leaderCreationPoints.clear();
+        s.leaderCreationDraft.clear();
+    }
+    s.leaderTextEntryMode.store(false, std::memory_order_release);
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    auto* ld = new (tab.tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();
+    ld->memoryIDContainer = container;
+    ld->setPoints(pts);
+    ld->setText(txt);
+    ld->textHeightCU = 3.5f;
+    ld->arrowSizeCU = 2.5f;
+    ld->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    ld->printThickness = 0.25f;
+    ld->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    ld->lineType = Cad2DLineType::Solid;
+    ld->layerIndex = 0;
+    ld->propertyMode = kCad2DPropertyModeAllByLayer;
+    ld->schemaVersion = VishwakarmaStorage::kGeometry2DLeaderSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Leader2D, ld);
+    TransactionBegin(tab, Commands::CREATE_LEADER, TransactionKind::UserEdit);
+    RecordObjectChange(tab, ld->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Leader2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Leader2D, ld, false);
+}
+
+void HandleLeaderCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    if (s.leaderTextEntryMode.load(std::memory_order_acquire)) {
+        CommitLeaderDraft(tab);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+    s.leaderCreationPoints.push_back({ xCU, yCU });
+}
+
+bool HandleLeaderCreationChar(DATASETTAB& tab, int ch) {
+    TabCad2DStorage& s = *tab.cad2d;
+    if (ch == VK_RETURN) {
+        if (!s.leaderTextEntryMode.load(std::memory_order_acquire)) {
+            bool canEnterText = false;
+            {
+                std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+                canEnterText = s.leaderCreationPoints.size() >= 2;
+            }
+            if (canEnterText) s.leaderTextEntryMode.store(true, std::memory_order_release);
+        } else {
+            CommitLeaderDraft(tab);
+        }
+        return true;
+    }
+    if (!s.leaderTextEntryMode.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+    if (ch == VK_BACK) {
+        if (!s.leaderCreationDraft.empty()) s.leaderCreationDraft.pop_back();
+    } else if (ch >= 0x20 && ch <= 0x7E) {
+        s.leaderCreationDraft.push_back(static_cast<char>(ch));
+    }
+    return true;
+}
+
+void HandleFilletChamferClick(DATASETTAB& tab, double xCU, double yCU, bool isFillet) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0 || !tab.storageObjectsMutex) return;
+    const Cad2DViewState& view = Cad2DInputView(tab);
+    const double zoom = (std::max)((double)view.zoomPixelsPerCU.load(std::memory_order_acquire),
+        (double)kCad2DZoomMinPixelsPerCU);
+    const double tolCU = 10.0 / zoom;
+
+    uint64_t hitId = 0;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        hitId = PickLine2DNearLocked(tab, container, xCU, yCU, tolCU);
+    }
+    if (hitId == 0) return;
+
+    if (s.filletChamferFirstLineId == 0) {
+        s.filletChamferFirstLineId = hitId;
+        s.filletChamferFirstClickXCU = xCU;
+        s.filletChamferFirstClickYCU = yCU;
+        return;
+    }
+    if (hitId == s.filletChamferFirstLineId) return;
+
+    const double p1 = isFillet ? s.filletRadiusCU.load(std::memory_order_acquire)
+                               : s.chamferDist1CU.load(std::memory_order_acquire);
+    const double p2 = isFillet ? 0.0
+                               : s.chamferDist2CU.load(std::memory_order_acquire);
+
+    FilletChamferResult fc{};
+    Cad2DLineRecordCPU* l1Ptr = nullptr;
+    Cad2DLineRecordCPU* l2Ptr = nullptr;
+    Cad2DLineRecordCPU l1Copy{};
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        ResolvedObject r1 = FindGeometryObject2D(tab, s.filletChamferFirstLineId);
+        ResolvedObject r2 = FindGeometryObject2D(tab, hitId);
+        if (!r1 || r1.object->isDeleted || r1.objectType != VishwakarmaStorage::ObjectType::Line2D ||
+            !r2 || r2.object->isDeleted || r2.objectType != VishwakarmaStorage::ObjectType::Line2D) {
+            s.filletChamferFirstLineId = 0;
+            return;
+        }
+        l1Ptr = static_cast<Cad2DLineRecordCPU*>(r1.object);
+        l2Ptr = static_cast<Cad2DLineRecordCPU*>(r2.object);
+        l1Copy = *l1Ptr;
+        fc = ComputeFilletOrChamferGeometry(*l1Ptr, s.filletChamferFirstClickXCU, s.filletChamferFirstClickYCU,
+            *l2Ptr, xCU, yCU, isFillet, p1, p2);
+    }
+    if (!fc.valid) {
+        s.filletChamferFirstLineId = 0;
+        return;
+    }
+
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    TransactionBegin(tab, isFillet ? Commands::EDIT_FILLET : Commands::EDIT_CHAMFER, TransactionKind::UserEdit);
+    RecordObjectChange(tab, l1Ptr->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Line2D);
+    RecordObjectChange(tab, l2Ptr->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Line2D);
+
+    META_DATA* createdObj = nullptr;
+    VishwakarmaStorage::ObjectType createdType = VishwakarmaStorage::ObjectType::Unknown;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        l1Ptr->x1 = fc.l1x1; l1Ptr->y1 = fc.l1y1; l1Ptr->x2 = fc.l1x2; l1Ptr->y2 = fc.l1y2;
+        l1Ptr->dataVersion++;
+        l2Ptr->x1 = fc.l2x1; l2Ptr->y1 = fc.l2y1; l2Ptr->x2 = fc.l2x2; l2Ptr->y2 = fc.l2y2;
+        l2Ptr->dataVersion++;
+        CommandToCopyThread2D c1{}, c2{};
+        if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Line2D, l1Ptr, true, c1)) {
+            gpuCmds.push_back(std::move(c1));
+        }
+        if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Line2D, l2Ptr, true, c2)) {
+            gpuCmds.push_back(std::move(c2));
+        }
+    }
+
+    if (fc.createEntity) {
+        if (isFillet) {
+            auto* arc = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
+            arc->memoryIDContainer = container;
+            arc->centerX = fc.arcCX; arc->centerY = fc.arcCY;
+            arc->radiusX = fc.arcR;  arc->radiusY = fc.arcR;
+            arc->rotationRadians = 0.0;
+            arc->startX = fc.arcStartX; arc->startY = fc.arcStartY;
+            arc->endX = fc.arcEndX;     arc->endY = fc.arcEndY;
+            arc->colorRGBA12 = l1Copy.colorRGBA12;
+            arc->printThickness = l1Copy.printThickness;
+            arc->printThicknessMode = l1Copy.printThicknessMode;
+            arc->lineType = l1Copy.lineType;
+            arc->layerIndex = l1Copy.layerIndex;
+            arc->propertyMode = l1Copy.propertyMode;
+            arc->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
+            Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Arc2D, arc);
+            createdObj = arc;
+            createdType = VishwakarmaStorage::ObjectType::Arc2D;
+        } else {
+            auto* ch = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
+            ch->memoryIDContainer = container;
+            ch->x1 = fc.chX1; ch->y1 = fc.chY1;
+            ch->x2 = fc.chX2; ch->y2 = fc.chY2;
+            ch->colorRGBA12 = l1Copy.colorRGBA12;
+            ch->printThickness = l1Copy.printThickness;
+            ch->printThicknessMode = l1Copy.printThicknessMode;
+            ch->lineType = l1Copy.lineType;
+            ch->layerIndex = l1Copy.layerIndex;
+            ch->propertyMode = l1Copy.propertyMode;
+            ch->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
+            Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Line2D, ch);
+            createdObj = ch;
+            createdType = VishwakarmaStorage::ObjectType::Line2D;
+        }
+        RecordObjectChange(tab, createdObj->memoryID, TransactionOpType::Insert, createdType);
+        CommandToCopyThread2D cNew{};
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            if (BuildGpuCommandFor2DObject(tab, createdType, createdObj, false, cNew)) {
+                gpuCmds.push_back(std::move(cNew));
+            }
+        }
+    }
+    TransactionCommit(tab);
+    if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
+    s.filletChamferFirstLineId = 0;
+}
+
 /* Publishes baked parametric GPU preview via lock-free RCU pointer exchange (zero mutexes on
 render threads, zero MemoryID burns on mouse moves). Engineering thread only. */
 void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
@@ -3060,6 +4326,112 @@ void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
     }
     else if (s.extendMode.load(std::memory_order_acquire)) {
         AppendExtendHoverPreview(tab, s, xCU, yCU, *out);
+    }
+    else if (s.dimensionCreationMode.load(std::memory_order_acquire)) {
+        const uint32_t step = s.dimensionCreationStep.load(std::memory_order_acquire);
+        if (step == 1) {
+            out->lines.push_back(MakePreviewLineGpu(
+                s.dimensionP1XCU.load(std::memory_order_acquire),
+                s.dimensionP1YCU.load(std::memory_order_acquire), xCU, yCU));
+        } else if (step == 2) {
+            const double p1x = s.dimensionP1XCU.load(std::memory_order_acquire);
+            const double p1y = s.dimensionP1YCU.load(std::memory_order_acquire);
+            const double p2x = s.dimensionP2XCU.load(std::memory_order_acquire);
+            const double p2y = s.dimensionP2YCU.load(std::memory_order_acquire);
+            const Cad2DDimensionKind kind = InferDimensionKind(p1x, p1y, p2x, p2y, xCU, yCU, tab.isShiftDown);
+            Dimension2DTextLayout lay{};
+            BuildDimension2DGeometry(kind, p1x, p1y, p2x, p2y, xCU, yCU, 3.5f, 2.5f, {},
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                &out->lines, &lay);
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, 3.5f, lay.rotationRadians, kCad2DPreviewColorABGR,
+                    0, lay.justification, 0.0f, 0.0f, lay.text, out->textVertices, out->textIndices);
+            }
+        }
+    }
+    else if (s.radiusDimCreationMode.load(std::memory_order_acquire)) {
+        if (s.radiusDimHasCircle.load(std::memory_order_acquire)) {
+            const double cx = s.radiusDimCenterXCU.load(std::memory_order_acquire);
+            const double cy = s.radiusDimCenterYCU.load(std::memory_order_acquire);
+            double r = s.radiusDimRadiusCU.load(std::memory_order_acquire);
+            const double dx = xCU - cx, dy = yCU - cy;
+            const double dist = std::hypot(dx, dy);
+            if (dist > 1.0e-6) {
+                if (r <= 1.0e-6) r = dist;
+                const double p2x = cx + (dx / dist) * r;
+                const double p2y = cy + (dy / dist) * r;
+                Dimension2DTextLayout lay{};
+                BuildDimension2DGeometry(Cad2DDimensionKind::Radius, cx, cy, p2x, p2y, xCU, yCU, 3.5f, 2.5f, {},
+                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                    &out->lines, &lay);
+                if (!lay.text.empty()) {
+                    AppendTextGeometry(lay.x, lay.y, 3.5f, lay.rotationRadians, kCad2DPreviewColorABGR,
+                        0, lay.justification, 0.0f, 0.0f, lay.text, out->textVertices, out->textIndices);
+                }
+            }
+        }
+    }
+    else if (s.leaderCreationMode.load(std::memory_order_acquire)) {
+        std::vector<Cad2DPoint2D> pts;
+        std::string txt;
+        const bool inText = s.leaderTextEntryMode.load(std::memory_order_acquire);
+        {
+            std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+            pts.reserve(s.leaderCreationPoints.size() + 1);
+            for (const auto& p : s.leaderCreationPoints) pts.push_back({ p.x, p.y });
+            txt = s.leaderCreationDraft;
+        }
+        if (!inText && !pts.empty()) pts.push_back({ xCU, yCU });
+        if (pts.size() >= 2) {
+            Dimension2DTextLayout lay{};
+            BuildLeader2DGeometry(pts.data(), static_cast<uint32_t>(pts.size()), txt, 3.5f, 2.5f,
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                &out->lines, &lay);
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, 3.5f, 0.0f, kCad2DPreviewColorABGR,
+                    0, lay.justification, 0.0f, 0.0f, lay.text, out->textVertices, out->textIndices);
+            }
+        }
+    }
+    else if ((s.filletMode.load(std::memory_order_acquire) || s.chamferMode.load(std::memory_order_acquire)) &&
+             s.filletChamferFirstLineId != 0 && tab.storageObjectsMutex) {
+        const bool isFillet = s.filletMode.load(std::memory_order_acquire);
+        const Cad2DViewState& view = Cad2DInputView(tab);
+        const double zoom = (std::max)((double)view.zoomPixelsPerCU.load(std::memory_order_acquire),
+            (double)kCad2DZoomMinPixelsPerCU);
+        FilletChamferResult fc{};
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            const uint64_t hitId = PickLine2DNearLocked(tab, container, xCU, yCU, 10.0 / zoom);
+            if (hitId != 0 && hitId != s.filletChamferFirstLineId) {
+                ResolvedObject r1 = FindGeometryObject2D(tab, s.filletChamferFirstLineId);
+                ResolvedObject r2 = FindGeometryObject2D(tab, hitId);
+                if (r1 && !r1.object->isDeleted && r1.objectType == VishwakarmaStorage::ObjectType::Line2D &&
+                    r2 && !r2.object->isDeleted && r2.objectType == VishwakarmaStorage::ObjectType::Line2D) {
+                    const double p1 = isFillet ? s.filletRadiusCU.load(std::memory_order_acquire)
+                                               : s.chamferDist1CU.load(std::memory_order_acquire);
+                    const double p2 = isFillet ? 0.0 : s.chamferDist2CU.load(std::memory_order_acquire);
+                    fc = ComputeFilletOrChamferGeometry(
+                        *static_cast<const Cad2DLineRecordCPU*>(r1.object),
+                        s.filletChamferFirstClickXCU, s.filletChamferFirstClickYCU,
+                        *static_cast<const Cad2DLineRecordCPU*>(r2.object),
+                        xCU, yCU, isFillet, p1, p2);
+                }
+            }
+        }
+        if (fc.valid) {
+            out->lines.push_back(MakePreviewLineGpu(fc.l1x1, fc.l1y1, fc.l1x2, fc.l1y2));
+            out->lines.push_back(MakePreviewLineGpu(fc.l2x1, fc.l2y1, fc.l2x2, fc.l2y2));
+            if (fc.createEntity) {
+                if (isFillet) {
+                    out->curves.push_back(ToGpuArcRecord(fc.arcCX, fc.arcCY, fc.arcR, fc.arcR, 0.0,
+                        fc.arcStartX, fc.arcStartY, fc.arcEndX, fc.arcEndY,
+                        1.5f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR));
+                } else {
+                    out->lines.push_back(MakePreviewLineGpu(fc.chX1, fc.chY1, fc.chX2, fc.chY2));
+                }
+            }
+        }
     }
     else if (s.circleCreationMode.load(std::memory_order_acquire)) {
         PreviewCircleParams p{};
@@ -3209,6 +4581,13 @@ void Cad2DHandleSelectionClick(DATASETTAB& tab, double xCU, double yCU) {
             if (!entry.object || entry.object->isDeleted || entry.object->memoryIDContainer != container) {
                 continue;
             }
+            {
+                const uint16_t li = LayerIndexOfObject(entry.objectType, entry.object);
+                if (IsObjectLayerHiddenLocked(tab, entry.object, li) ||
+                    IsObjectLayerLockedLocked(tab, entry.object, li)) {
+                    continue;
+                }
+            }
             switch (entry.objectType) {
             case VishwakarmaStorage::ObjectType::Line2D: {
                 const auto& r = *static_cast<const Cad2DLineRecordCPU*>(entry.object);
@@ -3287,6 +4666,44 @@ void Cad2DHandleSelectionClick(DATASETTAB& tab, double xCU, double yCU) {
             case VishwakarmaStorage::ObjectType::Text2D: {
                 const auto& r = *static_cast<const Cad2DTextRecordCPU*>(entry.object);
                 consider(DistPointToText2D(xCU, yCU, r), r.memoryID, r.memoryIDGenerator);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                Dimension2DTextLayout lay{};
+                BuildDimension2DGeometry(r.kind, r.p1X, r.p1Y, r.p2X, r.p2Y, r.dimLineX, r.dimLineY,
+                    r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+                    r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, &lay);
+                for (const auto& sg : segs) {
+                    consider(DistPointToSegment(xCU, yCU, sg.x1, sg.y1, sg.x2, sg.y2), r.memoryID, r.memoryIDGenerator);
+                }
+                if (!lay.text.empty()) {
+                    const double hw = static_cast<double>(lay.text.size()) * r.textHeightCU * 0.3;
+                    const double hh = static_cast<double>(r.textHeightCU) * 0.6;
+                    if (std::abs(xCU - lay.x) <= hw + tolCU && std::abs(yCU - lay.y) <= hh + tolCU) {
+                        consider(0.0, r.memoryID, r.memoryIDGenerator);
+                    }
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                Dimension2DTextLayout lay{};
+                BuildLeader2DGeometry(r.points.data(), r.points.count(), r.text.view(),
+                    r.textHeightCU, r.arrowSizeCU,
+                    r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, &lay);
+                for (const auto& sg : segs) {
+                    consider(DistPointToSegment(xCU, yCU, sg.x1, sg.y1, sg.x2, sg.y2), r.memoryID, r.memoryIDGenerator);
+                }
+                if (!lay.text.empty()) {
+                    const double hw = static_cast<double>(lay.text.size()) * r.textHeightCU * 0.3;
+                    const double hh = static_cast<double>(r.textHeightCU) * 0.6;
+                    if (std::abs(xCU - lay.x) <= hw + tolCU && std::abs(yCU - lay.y) <= hh + tolCU) {
+                        consider(0.0, r.memoryID, r.memoryIDGenerator);
+                    }
+                }
                 break;
             }
             default:
@@ -3441,6 +4858,38 @@ void Cad2DHandleMarqueeSelection(DATASETTAB& tab, double axCU, double ayCU, doub
                 ComputeText2DCorners(r, corners);
                 return ConvexPolyMatchesBox2D(corners, 4, box, isCrossing);
             }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                BuildDimension2DGeometry(r.kind, r.p1X, r.p1Y, r.p2X, r.p2Y, r.dimLineX, r.dimLineY,
+                    r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+                    r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, nullptr);
+                if (segs.empty()) return false;
+                bool allIn = true, anyHit = false;
+                for (const auto& sg : segs) {
+                    const bool p0In = sg.x1 >= box.minX && sg.x1 <= box.maxX && sg.y1 >= box.minY && sg.y1 <= box.maxY;
+                    const bool p1In = sg.x2 >= box.minX && sg.x2 <= box.maxX && sg.y2 >= box.minY && sg.y2 <= box.maxY;
+                    if (!p0In || !p1In) allIn = false;
+                    if (p0In || p1In || DistPointToSegment((box.minX + box.maxX) * 0.5, (box.minY + box.maxY) * 0.5,
+                        sg.x1, sg.y1, sg.x2, sg.y2) <= std::hypot(box.maxX - box.minX, box.maxY - box.minY) * 0.5) {
+                        anyHit = true;
+                    }
+                }
+                return isCrossing ? anyHit : allIn;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                const uint32_t cnt = r.points.count();
+                if (cnt < 2) return false;
+                bool allIn = true, anyHit = false;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    const bool in = pts[i].x >= box.minX && pts[i].x <= box.maxX && pts[i].y >= box.minY && pts[i].y <= box.maxY;
+                    if (!in) allIn = false;
+                    if (in) anyHit = true;
+                }
+                return isCrossing ? anyHit : allIn;
+            }
             default:
                 return false;
             }
@@ -3451,6 +4900,13 @@ void Cad2DHandleMarqueeSelection(DATASETTAB& tab, double axCU, double ayCU, doub
                 continue;
             }
             if (!VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
+            {
+                const uint16_t li = LayerIndexOfObject(entry.objectType, entry.object);
+                if (IsObjectLayerHiddenLocked(tab, entry.object, li) ||
+                    IsObjectLayerLockedLocked(tab, entry.object, li)) {
+                    continue;
+                }
+            }
             const bool hit = matchEntry(entry);
             const uint64_t genId = entry.object->memoryIDGenerator;
             bool isAssetMember = false;
@@ -4057,18 +5513,20 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
         CollectTrimExtendBoundariesLocked(tab, s, container, target.obj->memoryID, bounds);
 
         auto pushNewLine = [&](double x1, double y1, double x2, double y2,
-            float lw, Cad2DLineWeightMode lwm, uint32_t col) {
+            float lw, Cad2DLineWeightMode lwm, uint64_t col,
+            Cad2DLineType lt, uint16_t li, uint32_t pm) {
             if (std::hypot(x2 - x1, y2 - y1) <= 1.0e-7) return;
             auto* l = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
             l->memoryIDContainer = container;
             l->x1 = x1; l->y1 = y1; l->x2 = x2; l->y2 = y2;
-            l->lineWeight = lw; l->lineWeightMode = lwm; l->colorABGR = col;
+            l->printThickness = lw; l->printThicknessMode = lwm; l->colorRGBA12 = col;
+            l->lineType = lt; l->layerIndex = li; l->propertyMode = pm;
             l->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
             tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Line2D, l->memoryID, l });
             tab.allIDsInThisTab.push_back(l->memoryID);
             RecordObjectChange(tab, l->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Line2D);
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, VishwakarmaStorage::ObjectType::Line2D, l, false, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Line2D, l, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         };
@@ -4087,7 +5545,7 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
         auto updateTarget = [&]() {
             target.obj->dataVersion++;
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, target.type, target.obj, true, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, target.type, target.obj, true, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         };
@@ -4099,7 +5557,8 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             if (!BracketSegmentTrim({ r->x1, r->y1, r->x2, r->y2, r->memoryID }, xCU, yCU, bounds, tLo, tHi)) return;
             const double x1 = r->x1, y1 = r->y1, x2 = r->x2, y2 = r->y2;
             const double dx = x2 - x1, dy = y2 - y1;
-            const float lw = r->lineWeight; const Cad2DLineWeightMode lwm = r->lineWeightMode; const uint32_t col = r->colorABGR;
+            const float lw = r->printThickness; const Cad2DLineWeightMode lwm = r->printThicknessMode; const uint64_t col = r->colorRGBA12;
+            const Cad2DLineType lt = r->lineType; const uint16_t li = r->layerIndex; const uint32_t pm = r->propertyMode;
             TransactionBegin(tab, Commands::EDIT_TRIM, TransactionKind::UserEdit);
             if (tLo <= 1.0e-6) {
                 RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, target.type);
@@ -4113,7 +5572,7 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
                 RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, target.type);
                 r->x2 = x1 + tLo * dx; r->y2 = y1 + tLo * dy;
                 updateTarget();
-                pushNewLine(x1 + tHi * dx, y1 + tHi * dy, x2, y2, lw, lwm, col);
+                pushNewLine(x1 + tHi * dx, y1 + tHi * dy, x2, y2, lw, lwm, col, lt, li, pm);
             }
             TransactionCommit(tab);
             break;
@@ -4134,7 +5593,8 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             if (tHi < 1.0 - 1.0e-6) rightPts.push_back({ seg.ax + tHi * dx, seg.ay + tHi * dy });
             rightPts.insert(rightPts.end(), pts.begin() + si + 1, pts.end());
 
-            const float lw = r->lineWeight; const Cad2DLineWeightMode lwm = r->lineWeightMode; const uint32_t col = r->colorABGR;
+            const float lw = r->printThickness; const Cad2DLineWeightMode lwm = r->printThicknessMode; const uint64_t col = r->colorRGBA12;
+            const Cad2DLineType lt = r->lineType; const uint16_t li = r->layerIndex; const uint32_t pm = r->propertyMode;
             const uint16_t sv = r->schemaVersion;
             TransactionBegin(tab, Commands::EDIT_TRIM, TransactionKind::UserEdit);
             if (leftPts.size() >= 2 && rightPts.size() >= 2) {
@@ -4144,12 +5604,13 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
                 auto* np = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
                 np->memoryIDContainer = container;
                 np->setPoints(rightPts);
-                np->lineWeight = lw; np->lineWeightMode = lwm; np->colorABGR = col; np->schemaVersion = sv;
+                np->printThickness = lw; np->printThicknessMode = lwm; np->colorRGBA12 = col;
+                np->lineType = lt; np->layerIndex = li; np->propertyMode = pm; np->schemaVersion = sv;
                 tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Polyline2D, np->memoryID, np });
                 tab.allIDsInThisTab.push_back(np->memoryID);
                 RecordObjectChange(tab, np->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Polyline2D);
                 CommandToCopyThread2D cmd{};
-                if (BuildGpuCommandFor2DObject(tab.tabID, VishwakarmaStorage::ObjectType::Polyline2D, np, false, cmd)) {
+                if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Polyline2D, np, false, cmd)) {
                     gpuCmds.push_back(std::move(cmd));
                 }
             } else if (leftPts.size() >= 2) {
@@ -4169,7 +5630,8 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
         case VishwakarmaStorage::ObjectType::Polygon2D:
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             std::vector<Cad2DDouble2> corners;
-            float lw = 1.0f; Cad2DLineWeightMode lwm = Cad2DLineWeightMode::ScreenPixel; uint32_t col = 0xFF000000u;
+            float lw = 1.0f; Cad2DLineWeightMode lwm = Cad2DLineWeightMode::ScreenPixel; uint64_t col = kCad2DDefaultColorRGBA12;
+            Cad2DLineType lt = Cad2DLineType::Solid; uint16_t li = 0; uint32_t pm = 0;
             if (target.type == VishwakarmaStorage::ObjectType::Polygon2D) {
                 const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(target.obj);
                 const uint32_t n = ClampedPolygonLineSegmentCount(r.lineSegmentCount);
@@ -4179,12 +5641,14 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
                     const double a = (r.rotationDegrees + step * i) * kDegreesToRadians;
                     corners[i] = { r.centerX + std::sin(a) * r.radius, r.centerY + std::cos(a) * r.radius };
                 }
-                lw = r.lineWeight; lwm = r.lineWeightMode; col = r.colorABGR;
+                lw = r.printThickness; lwm = r.printThicknessMode; col = r.colorRGBA12;
+                lt = r.lineType; li = r.layerIndex; pm = r.propertyMode;
             } else {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(target.obj);
                 corners.resize(4);
                 ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners.data());
-                lw = r.lineWeight; lwm = r.lineWeightMode; col = r.colorABGR;
+                lw = r.printThickness; lwm = r.printThicknessMode; col = r.colorRGBA12;
+                lt = r.lineType; li = r.layerIndex; pm = r.propertyMode;
             }
             const uint32_t n = static_cast<uint32_t>(corners.size());
             const uint32_t si = target.segIndex % n;
@@ -4196,11 +5660,11 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             hideTarget();
             for (uint32_t i = 0; i < n; ++i) {
                 if (i == si) {
-                    if (tLo > 1.0e-6) pushNewLine(seg.ax, seg.ay, seg.ax + tLo * dx, seg.ay + tLo * dy, lw, lwm, col);
-                    if (tHi < 1.0 - 1.0e-6) pushNewLine(seg.ax + tHi * dx, seg.ay + tHi * dy, seg.bx, seg.by, lw, lwm, col);
+                    if (tLo > 1.0e-6) pushNewLine(seg.ax, seg.ay, seg.ax + tLo * dx, seg.ay + tLo * dy, lw, lwm, col, lt, li, pm);
+                    if (tHi < 1.0 - 1.0e-6) pushNewLine(seg.ax + tHi * dx, seg.ay + tHi * dy, seg.bx, seg.by, lw, lwm, col, lt, li, pm);
                 } else {
                     const Cad2DDouble2& a = corners[i]; const Cad2DDouble2& b = corners[(i + 1) % n];
-                    pushNewLine(a.x, a.y, b.x, b.y, lw, lwm, col);
+                    pushNewLine(a.x, a.y, b.x, b.y, lw, lwm, col, lt, li, pm);
                 }
             }
             TransactionCommit(tab);
@@ -4220,7 +5684,8 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             double sx = 0.0, sy = 0.0, ex = 0.0, ey = 0.0;
             k.PointAt(aKeepStart, sx, sy); k.PointAt(aKeepEnd, ex, ey);
             const double cx = r.centerX, cy = r.centerY, rad = r.radius;
-            const float lw = r.lineWeight; const Cad2DLineWeightMode lwm = r.lineWeightMode; const uint32_t col = r.colorABGR;
+            const float lw = r.printThickness; const Cad2DLineWeightMode lwm = r.printThicknessMode; const uint64_t col = r.colorRGBA12;
+            const Cad2DLineType lt = r.lineType; const uint16_t li = r.layerIndex; const uint32_t pm = r.propertyMode;
             TransactionBegin(tab, Commands::EDIT_TRIM, TransactionKind::UserEdit);
             hideTarget();
             auto* arc = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
@@ -4228,13 +5693,14 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             arc->centerX = cx; arc->centerY = cy; arc->radiusX = rad; arc->radiusY = rad;
             arc->rotationRadians = 0.0;
             arc->startX = sx; arc->startY = sy; arc->endX = ex; arc->endY = ey;
-            arc->lineWeight = lw; arc->lineWeightMode = lwm; arc->colorABGR = col;
+            arc->printThickness = lw; arc->printThicknessMode = lwm; arc->colorRGBA12 = col;
+            arc->lineType = lt; arc->layerIndex = li; arc->propertyMode = pm;
             arc->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
             tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Arc2D, arc->memoryID, arc });
             tab.allIDsInThisTab.push_back(arc->memoryID);
             RecordObjectChange(tab, arc->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Arc2D);
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, VishwakarmaStorage::ObjectType::Arc2D, arc, false, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Arc2D, arc, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
             TransactionCommit(tab);
@@ -4266,7 +5732,8 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             }
             const double oldEndX = r->endX, oldEndY = r->endY;
             const double cx = r->centerX, cy = r->centerY, rx = r->radiusX, ry = r->radiusY, rot = r->rotationRadians;
-            const float lw = r->lineWeight; const Cad2DLineWeightMode lwm = r->lineWeightMode; const uint32_t col = r->colorABGR;
+            const float lw = r->printThickness; const Cad2DLineWeightMode lwm = r->printThicknessMode; const uint64_t col = r->colorRGBA12;
+            const Cad2DLineType lt = r->lineType; const uint16_t li = r->layerIndex; const uint32_t pm = r->propertyMode;
             TransactionBegin(tab, Commands::EDIT_TRIM, TransactionKind::UserEdit);
             if (lo <= 1.0e-5) {
                 RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, target.type);
@@ -4287,13 +5754,14 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
                 a2->centerX = cx; a2->centerY = cy; a2->radiusX = rx; a2->radiusY = ry;
                 a2->rotationRadians = rot;
                 a2->startX = sx2; a2->startY = sy2; a2->endX = oldEndX; a2->endY = oldEndY;
-                a2->lineWeight = lw; a2->lineWeightMode = lwm; a2->colorABGR = col;
+                a2->printThickness = lw; a2->printThicknessMode = lwm; a2->colorRGBA12 = col;
+                a2->lineType = lt; a2->layerIndex = li; a2->propertyMode = pm;
                 a2->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
                 tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Arc2D, a2->memoryID, a2 });
                 tab.allIDsInThisTab.push_back(a2->memoryID);
                 RecordObjectChange(tab, a2->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Arc2D);
                 CommandToCopyThread2D cmd{};
-                if (BuildGpuCommandFor2DObject(tab.tabID, VishwakarmaStorage::ObjectType::Arc2D, a2, false, cmd)) {
+                if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Arc2D, a2, false, cmd)) {
                     gpuCmds.push_back(std::move(cmd));
                 }
             }
@@ -4342,7 +5810,7 @@ void HandleExtend2DClick(DATASETTAB& tab, double xCU, double yCU) {
         auto updateTarget = [&]() {
             target.obj->dataVersion++;
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, target.type, target.obj, true, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, target.type, target.obj, true, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         };
@@ -4782,7 +6250,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double x1, y1, x2, y2;
             if (TransformLineGeometry(r, tp, x1, y1, x2, y2)) {
                 out.lines.push_back(ToGpuLineRecord(x1, y1, x2, y2,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR));
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
             }
             break;
         }
@@ -4790,7 +6258,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
             if (TransformPolylineGeometry(r, tp, polyPts)) {
                 AppendPolylineLineRecords(polyPts.data(), (uint32_t)polyPts.size(),
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR, out.lines);
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
             }
             break;
         }
@@ -4799,7 +6267,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double cx, cy, rad, rotDeg;
             if (TransformPolygonGeometry(r, tp, cx, cy, rad, rotDeg)) {
                 AppendPolygonLineRecords(cx, cy, rad, r.lineSegmentCount, rotDeg,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR, out.lines);
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
             }
             break;
         }
@@ -4808,7 +6276,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double cx, cy, w, h, rot;
             if (TransformRectangleGeometry(r, tp, cx, cy, w, h, rot)) {
                 AppendRectangleLineRecords(cx, cy, w, h, rot,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR, out.lines);
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
             }
             break;
         }
@@ -4825,7 +6293,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double cx, cy, rad;
             if (TransformCircleGeometry(r, tp, cx, cy, rad)) {
                 out.curves.push_back(ToGpuCircleRecord(cx, cy, rad,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR));
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
             }
             break;
         }
@@ -4834,7 +6302,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double cx, cy, rx, ry, rot;
             if (TransformEllipseGeometry(r, tp, cx, cy, rx, ry, rot)) {
                 out.curves.push_back(ToGpuEllipseRecord(cx, cy, rx, ry, rot,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR));
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
             }
             break;
         }
@@ -4843,7 +6311,7 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
             double cx, cy, rx, ry, rot, sx, sy, ex, ey;
             if (TransformArcGeometry(r, tp, cx, cy, rx, ry, rot, sx, sy, ex, ey)) {
                 out.curves.push_back(ToGpuArcRecord(cx, cy, rx, ry, rot, sx, sy, ex, ey,
-                    r.lineWeight, r.lineWeightMode, kCad2DPreviewColorABGR));
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
             }
             break;
         }
@@ -4856,6 +6324,48 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
                 AppendTextGeometry(tx, ty, r.textHeightCU * hScale, trot, kCad2DPreviewColorABGR, r.font,
                     r.justification, r.xOffsetCU * hScale, r.yOffsetCU * hScale, r.text.view(),
                     out.textVertices, out.textIndices);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Dimension2D: {
+            const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+            const Cad2DPoint2D p1 = tp.map.Map(r.p1X, r.p1Y);
+            const Cad2DPoint2D p2 = tp.map.Map(r.p2X, r.p2Y);
+            const Cad2DPoint2D dl = tp.map.Map(r.dimLineX, r.dimLineY);
+            const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+            Cad2DDimensionKind dk = r.kind;
+            if ((tp.kind == Cad2DTransformKind::Rotate) &&
+                (dk == Cad2DDimensionKind::LinearHorizontal || dk == Cad2DDimensionKind::LinearVertical)) {
+                dk = Cad2DDimensionKind::Aligned;
+            }
+            Dimension2DTextLayout lay{};
+            BuildDimension2DGeometry(dk, p1.x, p1.y, p2.x, p2.y, dl.x, dl.y,
+                r.textHeightCU * hScale, r.arrowSizeCU * hScale, r.textOverride.view(),
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                &out.lines, &lay);
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, lay.rotationRadians, kCad2DPreviewColorABGR,
+                    0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Leader2D: {
+            const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+            const uint32_t cnt = r.points.count();
+            if (cnt >= 2) {
+                const Cad2DPoint2D* pts = r.points.data();
+                std::vector<Cad2DPoint2D> mapped(cnt);
+                for (uint32_t i = 0; i < cnt; ++i) mapped[i] = tp.map.Map(pts[i].x, pts[i].y);
+                const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+                Dimension2DTextLayout lay{};
+                BuildLeader2DGeometry(mapped.data(), cnt, r.text.view(),
+                    r.textHeightCU * hScale, r.arrowSizeCU * hScale,
+                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                    &out.lines, &lay);
+                if (!lay.text.empty()) {
+                    AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, 0.0f, kCad2DPreviewColorABGR,
+                        0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+                }
             }
             break;
         }
@@ -4921,7 +6431,7 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
             tab.allIDsInThisTab.push_back(obj->memoryID);
             RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, type, obj, false, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, type, obj, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         };
@@ -4932,8 +6442,12 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 needTextRebuild = true;
                 return;
             }
+            if (type == VishwakarmaStorage::ObjectType::Dimension2D ||
+                type == VishwakarmaStorage::ObjectType::Leader2D) {
+                needTextRebuild = true;
+            }
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, type, obj, true, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, type, obj, true, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         };
@@ -4949,8 +6463,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
                     c->x1 = x1; c->y1 = y1; c->x2 = x2; c->y2 = y2;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Line2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Line2D);
@@ -4965,8 +6480,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
                     c->setPoints(polyPts);
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Polyline2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polyline2D);
@@ -4983,8 +6499,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
                     c->lineSegmentCount = r->lineSegmentCount;
                     c->centerX = cx; c->centerY = cy; c->radius = rad; c->rotationDegrees = rotDeg;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Polygon2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polygon2D);
@@ -5000,8 +6517,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
                     c->centerX = cx; c->centerY = cy; c->width = w; c->height = h; c->rotationRadians = rot;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Rectangle2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Rectangle2D);
@@ -5017,7 +6535,8 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
                     c->x = px; c->y = py; c->sizePx = r->sizePx;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Point2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Point2D);
@@ -5033,8 +6552,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
                     c->centerX = cx; c->centerY = cy; c->radius = rad;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Circle2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Circle2D);
@@ -5051,8 +6571,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();
                     c->centerX = cx; c->centerY = cy; c->radiusX = rx; c->radiusY = ry;
                     c->rotationRadians = rot;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Ellipse2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Ellipse2D);
@@ -5071,8 +6592,9 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                     c->centerX = cx; c->centerY = cy; c->radiusX = rx; c->radiusY = ry;
                     c->rotationRadians = rot;
                     c->startX = sx; c->startY = sy; c->endX = ex; c->endY = ey;
-                    c->lineWeight = r->lineWeight; c->lineWeightMode = r->lineWeightMode;
-                    c->colorABGR = r->colorABGR; c->schemaVersion = r->schemaVersion;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Arc2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Arc2D);
@@ -5091,9 +6613,10 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
                     c->x = tx; c->y = ty; c->textHeightCU = r->textHeightCU;
-                    c->rotationRadians = trot; c->colorABGR = r->colorABGR;
+                    c->rotationRadians = trot; c->colorRGBA12 = r->colorRGBA12;
                     c->font = r->font; c->justification = r->justification;
                     c->xOffsetCU = r->xOffsetCU; c->yOffsetCU = r->yOffsetCU;
+                    c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
                     c->setText(r->text.view());
                     c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Text2D, c);
@@ -5106,6 +6629,63 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                         r->yOffsetCU = static_cast<float>(static_cast<double>(r->yOffsetCU) * tp.scaleFactor);
                     }
                     emitModify(VishwakarmaStorage::ObjectType::Text2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                auto* r = static_cast<Cad2DDimensionRecordCPU*>(res.object);
+                const Cad2DPoint2D p1 = tp.map.Map(r->p1X, r->p1Y);
+                const Cad2DPoint2D p2 = tp.map.Map(r->p2X, r->p2Y);
+                const Cad2DPoint2D dl = tp.map.Map(r->dimLineX, r->dimLineY);
+                const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+                Cad2DDimensionKind dk = r->kind;
+                if (tp.kind == Cad2DTransformKind::Rotate &&
+                    (dk == Cad2DDimensionKind::LinearHorizontal || dk == Cad2DDimensionKind::LinearVertical)) {
+                    dk = Cad2DDimensionKind::Aligned;
+                }
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+                    c->kind = dk; c->p1X = p1.x; c->p1Y = p1.y; c->p2X = p2.x; c->p2Y = p2.y;
+                    c->dimLineX = dl.x; c->dimLineY = dl.y;
+                    c->textHeightCU = r->textHeightCU * hScale; c->arrowSizeCU = r->arrowSizeCU * hScale;
+                    c->setTextOverride(r->textOverride.view());
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    needTextRebuild = true;
+                    appendCopy(VishwakarmaStorage::ObjectType::Dimension2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Dimension2D);
+                    r->kind = dk; r->p1X = p1.x; r->p1Y = p1.y; r->p2X = p2.x; r->p2Y = p2.y;
+                    r->dimLineX = dl.x; r->dimLineY = dl.y;
+                    r->textHeightCU *= hScale; r->arrowSizeCU *= hScale;
+                    emitModify(VishwakarmaStorage::ObjectType::Dimension2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                auto* r = static_cast<Cad2DLeaderRecordCPU*>(res.object);
+                const uint32_t cnt = r->points.count();
+                if (cnt < 2) break;
+                const Cad2DPoint2D* pts = r->points.data();
+                polyPts.resize(cnt);
+                for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+                const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();
+                    c->setPoints(polyPts);
+                    c->setText(r->text.view());
+                    c->textHeightCU = r->textHeightCU * hScale; c->arrowSizeCU = r->arrowSizeCU * hScale;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    needTextRebuild = true;
+                    appendCopy(VishwakarmaStorage::ObjectType::Leader2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Leader2D);
+                    r->setPoints(polyPts);
+                    r->textHeightCU *= hScale; r->arrowSizeCU *= hScale;
+                    emitModify(VishwakarmaStorage::ObjectType::Leader2D, r);
                 }
                 break;
             }
@@ -5211,7 +6791,9 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
     double xCU = 0.0, yCU = 0.0;
     SnapResult result{};
     const bool isTrimOrExtend = tab.cad2d->trimMode.load(std::memory_order_acquire) ||
-        tab.cad2d->extendMode.load(std::memory_order_acquire);
+        tab.cad2d->extendMode.load(std::memory_order_acquire) ||
+        tab.cad2d->filletMode.load(std::memory_order_acquire) ||
+        tab.cad2d->chamferMode.load(std::memory_order_acquire);
     if (isTrimOrExtend) {
         if (!Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
             tab.snapHover.Clear();
@@ -5365,8 +6947,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 const Cad2DPoint2D a = mapPoint(r.x1, r.y1);
                 const Cad2DPoint2D b = mapPoint(r.x2, r.y2);
                 m->x1 = a.x; m->y1 = a.y; m->x2 = b.x; m->y2 = b.y;
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5378,8 +6961,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 std::vector<Cad2DPoint2D> mapped(cnt);
                 for (uint32_t i = 0; i < cnt; ++i) mapped[i] = mapPoint(pts[i].x, pts[i].y);
                 m->setPoints(mapped);
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5391,8 +6975,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 m->centerX = c.x; m->centerY = c.y;
                 m->radius = r.radius * radiusScale;
                 m->rotationDegrees = mapPolygonDegrees(r.rotationDegrees);
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5403,8 +6988,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 m->centerX = c.x; m->centerY = c.y;
                 m->width = r.width * absX; m->height = r.height * absY;
                 m->rotationRadians = mapRotationRadians(r.rotationRadians);
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5413,7 +6999,8 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
                 const Cad2DPoint2D p = mapPoint(r.x, r.y);
                 m->x = p.x; m->y = p.y; m->sizePx = r.sizePx;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5422,8 +7009,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
                 const Cad2DPoint2D c = mapPoint(r.centerX, r.centerY);
                 m->centerX = c.x; m->centerY = c.y; m->radius = r.radius * radiusScale;
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5434,8 +7022,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 m->centerX = c.x; m->centerY = c.y;
                 m->radiusX = r.radiusX * absX; m->radiusY = r.radiusY * absY;
                 m->rotationRadians = mapRotationRadians(r.rotationRadians);
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5450,8 +7039,9 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 m->rotationRadians = mapRotationRadians(r.rotationRadians);
                 if (mirrored) { m->startX = en.x; m->startY = en.y; m->endX = st.x; m->endY = st.y; }
                 else          { m->startX = st.x; m->startY = st.y; m->endX = en.x; m->endY = en.y; }
-                m->lineWeight = r.lineWeight; m->lineWeightMode = r.lineWeightMode;
-                m->colorABGR = r.colorABGR; m->schemaVersion = r.schemaVersion;
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
                 member = m;
                 break;
             }
@@ -5462,7 +7052,7 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
                 m->x = o.x - (double)r.xOffsetCU; m->y = o.y - (double)r.yOffsetCU;
                 m->textHeightCU = (float)((double)r.textHeightCU * absY);
                 m->rotationRadians = (float)mapRotationRadians((double)r.rotationRadians);
-                m->colorABGR = r.colorABGR; m->font = r.font; m->justification = r.justification;
+                m->colorRGBA12 = r.colorRGBA12; m->font = r.font; m->justification = r.justification;
                 m->xOffsetCU = r.xOffsetCU; m->yOffsetCU = r.yOffsetCU;
                 m->schemaVersion = r.schemaVersion;
                 m->setText(r.text.view());
@@ -5477,7 +7067,7 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
             appendLocked(src.objectType, member);
 
             CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab.tabID, src.objectType, member, false, cmd)) {
+            if (BuildGpuCommandFor2DObject(tab, src.objectType, member, false, cmd)) {
                 gpuCmds.push_back(std::move(cmd));
             }
         }
@@ -5523,9 +7113,9 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
         m->memoryIDGenerator = def->memoryID;
         m->memoryIDContainer = 0;
         m->x1 = line.x1; m->y1 = line.y1; m->x2 = line.x2; m->y2 = line.y2;
-        m->lineWeight = 1.0f;
-        m->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        m->colorABGR = 0xFF000000u;
+        m->printThickness = 1.0f;
+        m->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+        m->colorRGBA12 = kCad2DDefaultColorRGBA12;
         m->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
         appendLocked(VishwakarmaStorage::ObjectType::Line2D, m);
     }
@@ -5536,7 +7126,7 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
         m->x = text.x; m->y = text.y;
         m->textHeightCU = text.heightCU;
         m->rotationRadians = text.rotationRadians;
-        m->colorABGR = 0xFF000000u;
+        m->colorRGBA12 = kCad2DDefaultColorRGBA12;
         m->font = 0;
         m->justification = static_cast<Cad2DTextJustification>(text.justification);
         m->schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
@@ -5550,9 +7140,9 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
         m->lineSegmentCount = poly.segmentCount;
         m->centerX = poly.centerX; m->centerY = poly.centerY;
         m->radius = poly.radius; m->rotationDegrees = poly.rotationDegrees;
-        m->lineWeight = 1.0f;
-        m->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-        m->colorABGR = 0xFF000000u;
+        m->printThickness = 1.0f;
+        m->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+        m->colorRGBA12 = kCad2DDefaultColorRGBA12;
         m->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
         appendLocked(VishwakarmaStorage::ObjectType::Polygon2D, m);
     }
@@ -5570,6 +7160,11 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.cad2d->pointCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->trimMode.load(std::memory_order_acquire) ||
             tab.cad2d->extendMode.load(std::memory_order_acquire) ||
+            tab.cad2d->dimensionCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->radiusDimCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->filletMode.load(std::memory_order_acquire) ||
+            tab.cad2d->chamferMode.load(std::memory_order_acquire) ||
             tab.cad2d->circleCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->ellipseCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->arcCreationMode.load(std::memory_order_acquire) ||
@@ -5612,6 +7207,11 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 tab.cad2d->pointCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->trimMode.load(std::memory_order_acquire) ||
                 tab.cad2d->extendMode.load(std::memory_order_acquire) ||
+                tab.cad2d->dimensionCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->radiusDimCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->filletMode.load(std::memory_order_acquire) ||
+                tab.cad2d->chamferMode.load(std::memory_order_acquire) ||
                 tab.cad2d->circleCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->ellipseCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->arcCreationMode.load(std::memory_order_acquire) ||
@@ -5626,6 +7226,14 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
             return true;
         }
+        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
+            if (input.x == VK_RETURN) {
+                return HandleLeaderCreationChar(tab, VK_RETURN);
+            }
+            if (tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
+                return true;
+            }
+        }
         if (tab.isCtrlDown && input.x == 'A') {
             Cad2DSelectAll(tab);
             return true;
@@ -5635,10 +7243,22 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
             return true;
         }
+        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
+            if (input.x == VK_RETURN) {
+                return HandleLeaderCreationChar(tab, VK_RETURN);
+            }
+            if (tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
+                return true;
+            }
+        }
         break;
     case ACTION_TYPE::CHAR:
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
             return HandleTextCreationChar(tab, input.x);
+        }
+        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
+            return HandleLeaderCreationChar(tab, input.x);
         }
         break;
     case ACTION_TYPE::MOUSEMOVE:
@@ -5753,6 +7373,36 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 HandleExtend2DClick(tab, xCU, yCU);
             }
         }
+        else if (tab.cad2d->dimensionCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleDimensionCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->radiusDimCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleRadiusDimCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleLeaderCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->filletMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                HandleFilletChamferClick(tab, xCU, yCU, true);
+            }
+        }
+        else if (tab.cad2d->chamferMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                HandleFilletChamferClick(tab, xCU, yCU, false);
+            }
+        }
         else if (tab.cad2d->circleCreationMode.load(std::memory_order_acquire)) {
             double xCU = 0.0, yCU = 0.0;
             if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
@@ -5843,6 +7493,18 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         return true;
     case ACTION_TYPE::RBUTTONDOWN:
         tab.mouseRightDown = true;
+        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
+            if (!tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
+                bool canEnterText = false;
+                {
+                    std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                    canEnterText = tab.cad2d->leaderCreationPoints.size() >= 2;
+                }
+                if (canEnterText) tab.cad2d->leaderTextEntryMode.store(true, std::memory_order_release);
+            } else {
+                CommitLeaderDraft(tab);
+            }
+        }
         return true;
     case ACTION_TYPE::RBUTTONUP:
         tab.mouseRightDown = false;
@@ -5879,7 +7541,7 @@ void Cad2DAutoGenerateDemoContent(DATASETTAB& tab) {
         text->y = 110.0;
         text->textHeightCU = 9.0f;
         text->rotationRadians = 0.0f;
-        text->colorABGR = 0xFF000000u;
+        text->colorRGBA12 = kCad2DDefaultColorRGBA12;
         text->font = 0;
         text->justification = Cad2DTextJustification::Center;
         text->schemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
@@ -5902,9 +7564,9 @@ void Cad2DAutoGenerateDemoContent(DATASETTAB& tab) {
     line->y1 = cy + std::sin(a0) * r0;
     line->x2 = cx + std::cos(a1) * r1;
     line->y2 = cy + std::sin(a1) * r1;
-    line->lineWeight = 1.0f;
-    line->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-    line->colorABGR = 0xFF000000u;
+    line->printThickness = 1.0f;
+    line->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+    line->colorRGBA12 = kCad2DDefaultColorRGBA12;
     line->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
     Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Line2D, line);
     Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Line2D, line, false);
@@ -5942,9 +7604,9 @@ void Cad2DGenerateBulkLines(DATASETTAB& tab, uint32_t count) {
             line->y1 = backslash ? cellY + 9.0 : cellY + 1.0;
             line->x2 = cellX + 9.0;
             line->y2 = backslash ? cellY + 1.0 : cellY + 9.0;
-            line->lineWeight = 1.0f;
-            line->lineWeightMode = Cad2DLineWeightMode::ScreenPixel;
-            line->colorABGR = 0xFF000000u;
+            line->printThickness = 1.0f;
+            line->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
+            line->colorRGBA12 = kCad2DDefaultColorRGBA12;
             line->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
 
             tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Line2D, line->memoryID, line });
@@ -6106,6 +7768,17 @@ void Cad2DZoomToExtents(DATASETTAB& tab, bool selectedOnly) {
             case VishwakarmaStorage::ObjectType::Text2D: {
                 const auto& r = *static_cast<const Cad2DTextRecordCPU*>(entry.object);
                 include(r.x, r.y); include(r.x, r.y + (double)r.textHeightCU);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+                include(r.p1X, r.p1Y); include(r.p2X, r.p2Y); include(r.dimLineX, r.dimLineY);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
                 break;
             }
             default:

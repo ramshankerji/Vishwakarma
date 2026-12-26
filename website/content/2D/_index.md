@@ -5,7 +5,7 @@ layout: "section"
 ---
 Here we deal with 2D Drawings. 2D drawings have traditionally been just a digital version of a sheet of paper, and subsequently many disciplines developed conventions to encode domain-specific information through their own practices.
 
-In Vishwakarma, every `Page2D` is an infinite GPU-accelerated parametric CAD surface (`1.0` ComputerUnit = `1 mm`, lower-left origin). Strokes and curves are rendered analytically so lines, circles, arcs, and ellipses stay crisp at any zoom level with true lineweights (model-space, screen-space, and paper-space mm).
+In Vishwakarma, every `Page2D` is an infinite GPU-accelerated parametric CAD surface (`1.0` ComputerUnit = `1 mm`, lower-left origin). Strokes and curves are rendered analytically so lines, circles, arcs, and ellipses stay crisp at any zoom level with true **Print Thickness** (model-space CU, screen-space px, and paper-space mm) and shader-evaluated **Linetypes** (`Solid`, `Dashed`, `Center`, `Hidden`, `DashDot`, `Dotted`, `Phantom`).
 
 ## Navigation
 - **Pan:** Hold middle mouse button and drag.
@@ -26,10 +26,14 @@ In Vishwakarma, every `Page2D` is an infinite GPU-accelerated parametric CAD sur
 - **Polygon** (`CREATE_POLYGON`): Regular polygon defined by center and radius.
 - **Rectangle** (`CREATE_RECTANGLE`): Dedicated parametric rectangle (`Center`, `Width`, `Height`, `Rotation`), picked by two opposite corners.
 - **Point** (`CREATE_POINT`): Dedicated 2D drafting/reference point marker (`×`), placed with a single click.
+- **Layer** (`CREATE_LAYER2D`): Adds a new `Layer2D` on the active `Page2D` and opens its properties in the Properties Pane.
 - **Circle** (`CREATE_CIRCLE`): Defined by center and radius.
 - **Arc** (`CREATE_ARC`): Elliptical/circular CCW arc defined by center, start point, and end point.
 - **Ellipse** (`CREATE_ELLIPSE`): Defined by center, major radius, and minor radius.
 - **Text** (`CREATE_TEXT`): MSDF vector text anchored at a clicked point (Noto Sans). Type directly, `Enter` to commit.
+- **Dimension** (`CREATE_DIMENSION`): Linear (horizontal/vertical auto-inferred) and Aligned (`Shift`) dimensions with extension lines, chevron arrowheads, and live measurement labels.
+- **Radius Dimension** (`CREATE_RADIUS`): Click a circle or arc (or pick center + circumference) and place the `"R <value>"` label.
+- **Leader** (`CREATE_LEADER`): Separate annotation object — pick arrow tip and elbow/landing vertices, then press `Enter` or right-click to type the callout text (`Enter` commits).
 - **Create / Insert Asset 2D** (`CREATE_ASSET2D`, `INSERT_ASSET2D`): Bundle a selection into a reusable block definition and stamp scaled/rotated instances onto any `Page2D`.
 
 ## Modification Commands (2D General → Modify)
@@ -42,18 +46,24 @@ All edits run as atomic **Undo / Redo** transactions (`Ctrl+Z` / `Ctrl+Y`). Pres
 - **Scale** (`EDIT_SCALE`): Three clicks — base point, reference point, target point (scales in place).
 - **Trim** (`EDIT_TRIM`): Click the portion of a line, polyline, rectangle, polygon, circle, or arc to remove against the selected cutting edges (or all geometry when nothing is selected). Hover shows an amber preview of the segment to be removed.
 - **Extend** (`EDIT_EXTEND`): Click near the end of a line, open polyline, or arc to extend it to the nearest boundary edge. Hover shows an amber preview of the extension.
-- **Explode** (`EDIT_EXPLODE`): Unpacks `Asset2D` instances into independent objects, and explodes standalone polylines, polygons, and rectangles into individual `Line2D` segments.
+- **Fillet** (`EDIT_FILLET`): Click two lines to round their corner with a tangent arc (set `Radius (CU)` in the right-side Tool Settings pane; `0` joins at a sharp corner).
+- **Chamfer** (`EDIT_CHAMFER`): Click two lines to bevel their corner (set `Dist 1 (CU)` and `Dist 2 (CU)` in the right-side Tool Settings pane; `0` joins at a sharp corner).
+- **Explode** (`EDIT_EXPLODE`): Unpacks `Asset2D` instances into independent objects, and explodes polylines, polygons, rectangles, dimensions, and leaders into `Line2D` (and `Text2D`) primitives.
 
 ## Snapping & Grid
 - **`F3`:** Toggle master object snaps (End, Mid, Center, Quadrant, Intersection, Insertion, Perpendicular, Tangent, Nearest).
 - **`F7`:** Toggle ambient grid display and grid snap.
 - **`F8`:** Toggle Ortho direction lock.
 
+## Layers, Data Tree & Styling Origins
+Expand any `Page2D` node in the left Data Tree to browse organizing folders — **Layers**, **Lines**, **Polylines**, **Polygons**, **Rectangles**, **Points**, **Circles**, **Ellipses**, **Arcs**, **Texts**, **Dimensions**, **Leaders**, and **Assets**. Folders are collapsed by default so large drawings stay responsive; click a layer to edit its visibility, lock state, color, linetype, and print thickness, or click any object to select it.
+
+Every 2D object stores its own **12-bit-per-channel RGBA color** (48-bit color + 16-bit metadata persisted in `.bha`), **Line Type**, and **Print Thickness**, plus a compact `propertyMode` origin selector per property: `ByUser`, `ByLayer`, `ByGenerator`, `ByPage2D`, or `ByFile`. Inherited properties always preserve the object's stored value on disk.
+
 ## Properties Pane
-Select any 2D object (or multiple objects) to inspect and live-edit coordinates, dimensions (`Width`, `Height`, `Radius`), rotation, text content/height/justification, color, lineweight, and lineweight mode in the right-side Properties Pane.
+Select any 2D object, layer, or `Page2D` (or multiple objects) to inspect and live-edit coordinates, dimensions (`Width`, `Height`, `Radius`), rotation, text content/height/justification, dimension overrides, color, linetype, print thickness, thickness mode, and origin modes in the right-side Properties Pane.
 
 ## Planned (Roadmap)
-- **Engineering Annotation:** Dimensions, Leaders, Radii, and Special Text / Paragraphs.
-- **Styling & Structure:** Linetypes (dashed/centre/hidden), Layers, explicit draw order, and Tables.
-- **Advanced Geometry & Modify:** NURBS splines, Hatches / solid fills, Revision Clouds, Arrays, 2D Grids, Fillet, Chamfer, and Stretch.
+- **Annotation & Layout:** Special Text / Paragraphs, Tables, and direct numeric entry while drawing.
+- **Advanced Geometry & Modify:** NURBS splines, Hatches / solid fills, Revision Clouds, Arrays, 2D Grids, and Stretch.
 - **Intelligent 2D (P&ID / SLD):** Parametric Vessels, Heat Exchangers, Filters, Pumps, Air Coolers, Compressors, Pipes, and Instruments with embedded editable engineering parameters.

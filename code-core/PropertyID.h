@@ -26,6 +26,12 @@ enum class PropertyID : uint32_t {
     LineType       = 7,
     DrawOrder      = 8,
     Opacity        = 9,
+    ColorSource          = 10,
+    LineTypeSource       = 11,
+    PrintThicknessSource = 12,
+    IsVisible            = 13,
+    IsLocked             = 14,
+    LayerIndex           = 15,
 
     // 1000 - 1999: Core Geometry (shared across 2D and 3D).
     CenterX       = 1001,
@@ -81,6 +87,9 @@ enum class PropertyID : uint32_t {
     AssetDefinitionId = 2020,
     AssetScaleX       = 2021,
     AssetScaleY       = 2022,
+    DimensionKind         = 2030,
+    ArrowSize             = 2031,
+    DimensionTextOverride = 2032,
 
     // 3000 - 3999: 3D Surface / Face Colors.
     ColorBase    = 3001,

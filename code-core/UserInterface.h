@@ -618,6 +618,7 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_POLYGON,        UITextID::CREATE_POLYGON, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_RECTANGLE,      UITextID::CREATE_RECTANGLE, UIIconForCommand(Commands::CREATE_RECTANGLE), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_POINT,          UITextID::CREATE_POINT, UIIconForCommand(Commands::CREATE_POINT), 1, 3, 1, 0, true, true, 1 , 5 },
+    { Commands::CREATE_LAYER2D,        UITextID::CREATE_LAYER2D, UIIconForCommand(Commands::CREATE_LAYER2D), 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_CIRCLE,         UITextID::CREATE_CIRCLE, UIIconForCommand(Commands::CREATE_CIRCLE), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_ARC,            UITextID::CREATE_ARC, UIIconForCommand(Commands::CREATE_ARC), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_ELLIPSE,        UITextID::CREATE_ELLIPSE, UIIconForCommand(Commands::CREATE_ELLIPSE), 1, 3, 2, 0, true, true, 1 , 5 },
@@ -626,9 +627,9 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_NURBS,           UITextID::CREATE_NURBS, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
     { Commands::CREATE_TEXT,            UITextID::CREATE_TEXT, U'x', 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_SPECIALTEXT,     UITextID::CREATE_SPECIALTEXT, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
-    { Commands::CREATE_DIMENSION,       UITextID::CREATE_DIMENSION, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
-    { Commands::CREATE_LEADER,          UITextID::CREATE_LEADER, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
-    { Commands::CREATE_RADIUS,          UITextID::CREATE_RADIUS, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
+    { Commands::CREATE_DIMENSION,       UITextID::CREATE_DIMENSION, UIIconForCommand(Commands::CREATE_DIMENSION), 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_LEADER,          UITextID::CREATE_LEADER, UIIconForCommand(Commands::CREATE_LEADER), 1, 3, 1, 0, true, true, 1 , 5 },
+    { Commands::CREATE_RADIUS,          UITextID::CREATE_RADIUS, UIIconForCommand(Commands::CREATE_RADIUS), 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_BLOCK,           UITextID::CREATE_BLOCK, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
     { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
 
@@ -648,8 +649,8 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::EDIT_SCALE,             UITextID::EDIT_SCALE, UIIconForCommand(Commands::EDIT_SCALE), 1, 3, 0, 0, true, true, 1 , 3 },
     { Commands::EDIT_EXTEND,            UITextID::EDIT_EXTEND, UIIconForCommand(Commands::EDIT_EXTEND), 1, 3, 1, 0, true, true, 1 , 3 },
     { Commands::EDIT_TRIM,              UITextID::EDIT_TRIM, UIIconForCommand(Commands::EDIT_TRIM), 1, 3, 2, 0, true, true, 1 , 3 },
-    { Commands::EDIT_FILLET,            UITextID::EDIT_FILLET, U'x', 1, 3, 0, 0, true, false, 1 , 3 },
-    { Commands::EDIT_CHAMFER,           UITextID::EDIT_CHAMFER, U'x', 1, 3, 1, 0, true, false, 1 , 3 },
+    { Commands::EDIT_FILLET,            UITextID::EDIT_FILLET, UIIconForCommand(Commands::EDIT_FILLET), 1, 3, 0, 0, true, true, 1 , 3 },
+    { Commands::EDIT_CHAMFER,           UITextID::EDIT_CHAMFER, UIIconForCommand(Commands::EDIT_CHAMFER), 1, 3, 1, 0, true, true, 1 , 3 },
     { Commands::EDIT_EXPLODE,           UITextID::EDIT_EXPLODE, UIIconForCommand(Commands::EDIT_EXPLODE), 1, 3, 2, 0, true, true, 1 , 3 },
 
     /* SubGroup: Snap2D (website/content/software/snapping.md section 13). LATCHED toggles: the

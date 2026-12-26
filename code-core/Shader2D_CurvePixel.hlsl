@@ -13,6 +13,9 @@ struct PSInput {
     nointerpolation uint colorABGR : COLOR0;
     nointerpolation uint curveType : TEXCOORD7;
     nointerpolation float rotationRadians : TEXCOORD8;
+    nointerpolation uint lineType : TEXCOORD9;
+    nointerpolation float2 radiiCU : TEXCOORD10;
+    nointerpolation float zoomPxPerCU : TEXCOORD11;
 };
 
 float4 DecodeABGR(uint colorABGR) {
@@ -36,6 +39,52 @@ bool AngleInCCWSweep(float angle, float startAngle, float endAngle) {
     if (endAngle < startAngle) endAngle += Tau;
     if (angle < startAngle) angle += Tau;
     return angle <= endAngle;
+}
+
+float DashSpanSignedDist(float phase, float start, float len) {
+    return max(start - phase, phase - (start + len));
+}
+
+float EvaluateLineTypeCoverage(float distCU, uint lineType, float zoomPxPerCU) {
+    if (lineType == 0u) return 1.0;
+
+    float period = 9.0;
+    float sdistCU = -1.0;
+    if (lineType == 1u) { // Dashed
+        period = 9.0;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = DashSpanSignedDist(p, 0.0, 6.0);
+    } else if (lineType == 2u) { // Center
+        period = 18.0;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = min(DashSpanSignedDist(p, 0.0, 12.0), DashSpanSignedDist(p, 14.0, 2.0));
+    } else if (lineType == 3u) { // Hidden
+        period = 4.5;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = DashSpanSignedDist(p, 0.0, 3.0);
+    } else if (lineType == 4u) { // DashDot
+        period = 12.8;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = min(DashSpanSignedDist(p, 0.0, 8.0), DashSpanSignedDist(p, 10.0, 0.8));
+    } else if (lineType == 5u) { // Dotted
+        period = 3.0;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = DashSpanSignedDist(p, 0.0, 0.8);
+    } else if (lineType == 6u) { // Phantom
+        period = 22.0;
+        float p = fmod(max(distCU, 0.0), period);
+        sdistCU = min(DashSpanSignedDist(p, 0.0, 12.0),
+            min(DashSpanSignedDist(p, 14.0, 2.0), DashSpanSignedDist(p, 18.0, 2.0)));
+    } else {
+        return 1.0;
+    }
+
+    float periodPx = period * zoomPxPerCU;
+    if (periodPx < 2.5) return 1.0;
+
+    float dashCov = saturate(0.5 - sdistCU * zoomPxPerCU);
+    float fade = saturate((periodPx - 2.5) / 2.5);
+    return lerp(1.0, dashCov, fade);
 }
 
 float EllipseStrokeDistance(float2 screenPx, float2 centerPx, float2 radiiPx,
@@ -78,6 +127,12 @@ float4 main(PSInput input) : SV_TARGET {
 
     float aa = max(fwidth(distanceToStroke), 0.0001);
     float coverage = saturate((input.halfWidthPx + aa * 0.5 - distanceToStroke) / aa);
+    if (input.lineType != 0u) {
+        float baseAngle = (input.curveType == 2u) ? NormalizeAngle(input.angleRange.x) : 0.0;
+        float deltaAngle = NormalizeAngle(NormalizeAngle(curveAngle) - baseAngle);
+        float avgRadiusCU = 0.5 * (input.radiiCU.x + input.radiiCU.y);
+        coverage *= EvaluateLineTypeCoverage(deltaAngle * avgRadiusCU, input.lineType, input.zoomPxPerCU);
+    }
     float4 color = DecodeABGR(input.colorABGR);
     return float4(color.rgb, color.a * coverage);
 }

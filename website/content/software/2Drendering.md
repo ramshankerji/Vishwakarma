@@ -704,12 +704,17 @@ as-built sections above. User-facing documentation lives at `website/content/2D/
 dedicated `Rectangle2D` & `Point2D`, and CPU `EDIT_EXPLODE` / `EDIT_SCALE` / `EDIT_TRIM` /
 `EDIT_EXTEND` — shipped 2026-12-26 and moved into the body above.)*
 
-### Phase 2 — Real Engineering Drawings
-1. **Basic Dimensions & Leaders:** linear, aligned, and radius dimensions (`CREATE_DIMENSION`, `CREATE_RADIUS`) plus leaders (`CREATE_LEADER`).
-2. **Linetypes:** Solid / Dashed / Centre / Hidden line patterns evaluated by cumulative distance in `Shader2D_Line*` / `Shader2D_Curve*`.
-3. **`EDIT_FILLET`, `EDIT_CHAMFER`, and `EDIT_STRETCH`:** remaining disabled Modify ribbon tools.
-4. **Layers & Part 2 Schema Merge:** per-field merge of layers, linetypes, indexed color palettes, and explicit draw order from `डेटा-सामान्य-2D.h` Part 2 (plus `CLOSED` polyline flag, `TABLE`, `PARAGRAPH`).
-5. **Direct Numeric Entry While Drawing:** type length/width/radius/angle directly during interactive creation and transform commands.
+*(Phase 2 core — 12-bit `uint64_t` `colorRGBA12` on CPU/`.bha` with compact 8-bit GPU upload,
+`propertyMode` (`ByUser` / `ByLayer` / `ByGenerator` / `ByPage2D` / `ByFile`) inheritance,
+Print Thickness naming, shader-only linetypes packed into `lineWeightMode` bits 8..15 evaluated in
+Computer Units with zero GPU record growth, `Layer2D` + Page2D Data Tree virtual organizing folders,
+`Dimension2D` (linear horizontal/vertical, aligned, radius), `Leader2D`, `EDIT_FILLET`, and
+`EDIT_CHAMFER` with right-side tool-settings pane — shipped 2026-12-26; `.bha` schema catalog v10.)*
+
+### Phase 2 — Real Engineering Drawings (Remaining)
+1. **`EDIT_STRETCH`:** remaining disabled Modify ribbon tool.
+2. **Part 2 Schema Merge (Remaining):** indexed color palettes, explicit draw order, `CLOSED` polyline flag, `TABLE`, `PARAGRAPH`.
+3. **Direct Numeric Entry While Drawing:** type length/width/radius/angle directly during interactive creation and transform commands.
 
 ### Phase 3 — Large-Drawing & Visual Polish
 6. **Page-local `double` origin rebasing:** eliminate `float32` stroke quantisation when zoomed into large-coordinate DXFs.

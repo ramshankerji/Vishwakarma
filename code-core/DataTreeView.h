@@ -15,6 +15,31 @@ constexpr uint32_t kToggleEverythingUIAction = 0xE0000003u;
 constexpr uint32_t kToggleNodeUIAction = 0xE0000004u;
 constexpr uint32_t kSetActiveBranchUIAction = 0xE0000005u;
 
+// Virtual organizing folder IDs under each Page2D node (never collide with real memoryIDs).
+constexpr uint64_t kVirtualNodeBit = 1ULL << 63;
+enum class Page2DCategoryTag : uint8_t {
+    Layers     = 1,
+    Lines      = 2,
+    Polylines  = 3,
+    Polygons   = 4,
+    Rectangles = 5,
+    Points     = 6,
+    Circles    = 7,
+    Ellipses   = 8,
+    Arcs       = 9,
+    Texts      = 10,
+    Dimensions = 11,
+    Leaders    = 12,
+    Assets     = 13
+};
+constexpr uint64_t MakePage2DCategoryNodeId(uint64_t pageMemoryId, Page2DCategoryTag tag) noexcept {
+    return kVirtualNodeBit | ((pageMemoryId & 0x00FFFFFFFFFFFFFFULL) << 4) |
+           (static_cast<uint64_t>(tag) & 0x0FULL);
+}
+constexpr bool IsVirtualTreeNodeId(uint64_t id) noexcept {
+    return (id & kVirtualNodeBit) != 0;
+}
+
 constexpr float kPinnedIconRailWidthMM = 8.0f;
 constexpr float kTreeWidthMM = 56.0f;
 constexpr float kTreeTopPaddingMM = 2.0f;

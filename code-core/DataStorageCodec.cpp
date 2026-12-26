@@ -58,6 +58,10 @@ bool EncodePage2D(const PAGE2D& object, std::vector<uint8_t>& payload, std::stri
     message.set_height_mm(object.heightMM);
     message.set_previous_sequence_no(object.previousSequenceNo);
     message.set_next_sequence_no(object.nextSequenceNo);
+    message.set_default_print_thickness(object.defaultPrintThickness);
+    message.set_default_print_thickness_mode(object.defaultPrintThicknessMode);
+    message.set_default_line_type(object.defaultLineType);
+    message.set_default_color_rgba12(object.defaultColorRGBA12);
     return SerializeMessage(message, payload, errorMessage);
 }
 
@@ -89,6 +93,10 @@ bool DecodePage2D(const std::vector<uint8_t>& payload, PAGE2D& object) {
     object.heightMM = message.height_mm() > 0.0f ? message.height_mm() : 594.0f;
     object.previousSequenceNo = message.previous_sequence_no();
     object.nextSequenceNo = message.next_sequence_no();
+    object.defaultPrintThickness = message.default_print_thickness() > 0.0f ? message.default_print_thickness() : 0.25f;
+    object.defaultPrintThicknessMode = static_cast<uint8_t>(message.default_print_thickness_mode() <= 2u ? message.default_print_thickness_mode() : 2u);
+    object.defaultLineType = static_cast<uint8_t>(message.default_line_type() <= 6u ? message.default_line_type() : 0u);
+    object.defaultColorRGBA12 = message.default_color_rgba12() != 0 ? message.default_color_rgba12() : kCad2DDefaultColorRGBA12;
     return true;
 }
 
@@ -181,6 +189,12 @@ bool EncodeObjectPayload(ObjectType objectType, const META_DATA* object,
         return static_cast<const Cad2DPointRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Text2D:
         return static_cast<const Cad2DTextRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Layer2D:
+        return static_cast<const Cad2DLayerRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Dimension2D:
+        return static_cast<const Cad2DDimensionRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Leader2D:
+        return static_cast<const Cad2DLeaderRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Asset2DDefinition:
         return static_cast<const Cad2DAssetDefinitionRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Asset2DInsert: {
@@ -288,6 +302,15 @@ bool DecodeObjectPayload(ObjectType objectType, const std::vector<uint8_t>& payl
         break;
     case ObjectType::Text2D:
         ok = static_cast<Cad2DTextRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Layer2D:
+        ok = static_cast<Cad2DLayerRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Dimension2D:
+        ok = static_cast<Cad2DDimensionRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Leader2D:
+        ok = static_cast<Cad2DLeaderRecordCPU*>(object)->decode(payload);
         break;
     case ObjectType::Asset2DDefinition:
         ok = static_cast<Cad2DAssetDefinitionRecordCPU*>(object)->decode(payload);

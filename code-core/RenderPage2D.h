@@ -206,10 +206,14 @@ void PopAllCad2DCopyCommands(std::vector<CommandToCopyThread2D>& outCommands);
 void Cad2DAppendObjectToTab(DATASETTAB& tab, VishwakarmaStorage::ObjectType type, META_DATA* object);
 void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify = false);
-bool Cad2DBuildGpuCommandForObject(uint64_t tabID, VishwakarmaStorage::ObjectType type,
+bool Cad2DBuildGpuCommandForObject(const DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
     const META_DATA* object, bool isModify, CommandToCopyThread2D& outCmd);
 void Cad2DEnqueueObjectsBatchForGpu(DATASETTAB& tab, const std::vector<StoredObject2D>& objects);
 void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId);
+void Cad2DRefreshPageForLayer(DATASETTAB& tab, uint64_t pageMemoryId, uint16_t layerIndex);
+void Cad2DRefreshPageAllObjects(DATASETTAB& tab, uint64_t pageMemoryId);
+void Cad2DCreateNewLayer(DATASETTAB& tab);
+void Cad2DCreateDefaultLayerForPage(DATASETTAB& tab, uint64_t pageMemoryId);
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
     const ExtensionCommunications::ImportedAsset2DDefinition& definition);
 
@@ -225,6 +229,11 @@ void Cad2DBeginCircleCreation(DATASETTAB& tab);
 void Cad2DBeginEllipseCreation(DATASETTAB& tab);
 void Cad2DBeginArcCreation(DATASETTAB& tab);
 void Cad2DBeginTextCreation(DATASETTAB& tab);
+void Cad2DBeginDimensionCreation(DATASETTAB& tab);
+void Cad2DBeginRadiusDimCreation(DATASETTAB& tab);
+void Cad2DBeginLeaderCreation(DATASETTAB& tab);
+void Cad2DBeginFillet2D(DATASETTAB& tab);
+void Cad2DBeginChamfer2D(DATASETTAB& tab);
 // Arms a selection transform (Cad2DTransformKind) on the active Page2D. No-op when the 2D
 // selection is empty. The following clicks are consumed by Cad2DHandleInput; ESC cancels.
 void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind);

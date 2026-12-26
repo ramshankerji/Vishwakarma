@@ -18,4 +18,7 @@ message Text2D {
   float x_offset_cu = 8;
   float y_offset_cu = 9;
   string text = 10;
+  uint32 layer_index = 11;
+  uint32 property_mode = 12;
+  uint64 color_rgba12 = 13;
 }

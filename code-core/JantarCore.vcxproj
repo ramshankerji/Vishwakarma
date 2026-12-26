@@ -186,6 +186,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_CONE.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_CUBOID.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_CYLINDER.pb.cc" />
+    <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_DIMENSION2D.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_ELBOW.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_ELLIPSOID.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_ELLIPSE2D.pb.cc" />
@@ -193,6 +194,8 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_FOLDER.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_FRUSTUM_OF_CONE.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_FRUSTUM_OF_PYRAMID.pb.cc" />
+    <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_LAYER2D.pb.cc" />
+    <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_LEADER2D.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_LINE2D.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_LINE_MEMBER.pb.cc" />
     <ClCompile Include="$(IntDir)GeneratedProtobuf\DataStorage_PAGE2D.pb.cc" />
@@ -302,6 +305,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <None Include="DataStorage_CUBOID.proto" />
     <None Include="DataStorage_CONE.proto" />
     <None Include="DataStorage_CYLINDER.proto" />
+    <None Include="DataStorage_DIMENSION2D.proto" />
     <None Include="DataStorage_ELBOW.proto" />
     <None Include="DataStorage_ELLIPSOID.proto" />
     <None Include="DataStorage_ELLIPSE2D.proto" />
@@ -309,6 +313,8 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
     <None Include="DataStorage_FOLDER.proto" />
     <None Include="DataStorage_FRUSTUM_OF_CONE.proto" />
     <None Include="DataStorage_FRUSTUM_OF_PYRAMID.proto" />
+    <None Include="DataStorage_LAYER2D.proto" />
+    <None Include="DataStorage_LEADER2D.proto" />
     <None Include="DataStorage_LINE2D.proto" />
     <None Include="DataStorage_LINE_MEMBER.proto" />
     <None Include="DataStorage_PAGE2D.proto" />
