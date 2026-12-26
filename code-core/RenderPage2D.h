@@ -143,7 +143,8 @@ enum class Cad2DTransformKind : uint32_t {
     Offset = 2,
     Mirror = 3,
     Rotate = 4,
-    Move = 5
+    Move = 5,
+    Scale = 6
 };
 
 /* One frame's worth of live tool preview, already converted to parametric GPU records (lines/curves)
@@ -218,6 +219,8 @@ void Cad2DCancelCreation(DATASETTAB& tab);
 void Cad2DBeginLineCreation(DATASETTAB& tab);
 void Cad2DBeginPolylineCreation(DATASETTAB& tab);
 void Cad2DBeginPolygonCreation(DATASETTAB& tab);
+void Cad2DBeginRectangleCreation(DATASETTAB& tab);
+void Cad2DBeginPointCreation(DATASETTAB& tab);
 void Cad2DBeginCircleCreation(DATASETTAB& tab);
 void Cad2DBeginEllipseCreation(DATASETTAB& tab);
 void Cad2DBeginArcCreation(DATASETTAB& tab);
@@ -225,6 +228,9 @@ void Cad2DBeginTextCreation(DATASETTAB& tab);
 // Arms a selection transform (Cad2DTransformKind) on the active Page2D. No-op when the 2D
 // selection is empty. The following clicks are consumed by Cad2DHandleInput; ESC cancels.
 void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind);
+void Cad2DExplodeSelection(DATASETTAB& tab);
+void Cad2DBeginTrim2D(DATASETTAB& tab);
+void Cad2DBeginExtend2D(DATASETTAB& tab);
 // Converts the current 2D selection into a new asset: creates a Asset2DDefinition (random
 // assetNumber, base point = bounding-box center, hidden master copies) plus the first
 // Asset2DInsert, and re-parents the selected records to that insert. Drawing stays unchanged.
@@ -232,6 +238,8 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab);
 // Soft-deletes the current 2D selection on the active Page2D in one undoable transaction, cascading
 // any selected Asset2DInsert (or member of one) to the insert and all its live members.
 void Cad2DDeleteSelectedObjects(DATASETTAB& tab);
+// Selects every live geometry object on the active Page2D (Ctrl+A).
+void Cad2DSelectAll(DATASETTAB& tab);
 // Arms asset-insert mode: every following Page2D click places an instance of the asset selected
 // in the Insert Asset pane (assetInsertSelectedDefinitionId; falls back to the first definition).
 void Cad2DBeginAssetInsert(DATASETTAB& tab);

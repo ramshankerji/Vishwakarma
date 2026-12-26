@@ -151,7 +151,12 @@ enum class ACTION_TYPE : uint16_t { // Specifying uint16_t ensures that it is of
     SNAP_SET_WORKPLANE = 30038,   // x = kWorkPlaneAxis{X,Y,Z}. Radio, not a toggle.
     UNDO = 30039,                 // Execute local undo on this tab's engineering thread.
     REDO = 30040,                 // Execute local redo on this tab's engineering thread.
-    DELETE_SELECTED = 30041       // Soft-delete selected 3D/2D objects in one transaction.
+    DELETE_SELECTED = 30041,      // Soft-delete selected 3D/2D objects in one transaction.
+    BEGIN_RECTANGLE_CREATION2D = 30042,
+    BEGIN_POINT_CREATION2D = 30043,
+    EXPLODE_SELECTION2D = 30044,
+    BEGIN_TRIM2D = 30045,
+    BEGIN_EXTEND2D = 30046
 };
 
 /* x values of SNAP_TOGGLE_KIND2D / SNAP_TOGGLE_KIND3D that are not SnapKind values. Chosen above

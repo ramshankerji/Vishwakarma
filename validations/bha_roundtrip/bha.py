@@ -26,19 +26,20 @@ OBJECT_TYPES = {
     11: "Page2D", 12: "Scene3D", 13: "Line2D", 14: "Polyline2D", 15: "Polygon2D",
     16: "Text2D", 17: "Circle2D", 18: "Ellipse2D", 19: "Arc2D", 20: "Torus", 21: "Ellipsoid",
     22: "Asset2DDefinition", 23: "Asset2DInsert", 24: "Elbow", 25: "Tee", 26: "Flange",
-    27: "LineMember",
+    27: "LineMember", 28: "Rectangle2D", 29: "Point2D",
 }
 
 TYPE_NUMBERS = {name: number for number, name in OBJECT_TYPES.items()}
 
 GEOMETRY_2D_TYPES = ("Line2D", "Polyline2D", "Polygon2D", "Text2D", "Circle2D", "Ellipse2D",
-                     "Arc2D")
+                     "Arc2D", "Rectangle2D", "Point2D")
 ASSET_2D_TYPES = ("Asset2DDefinition", "Asset2DInsert")
 
 # Default schema_version per type -- CommonNamedNumbers.h, kGeometry2D*SchemaVersion.
 DEFAULT_SCHEMA_VERSION = {
     "Folder": 1, "Page2D": 1, "Scene3D": 1,
     "Line2D": 1, "Polyline2D": 1, "Polygon2D": 1, "Text2D": 1, "Circle2D": 1,
+    "Rectangle2D": 1, "Point2D": 1,
     "Ellipse2D": 2, "Arc2D": 2,          # v2 added rotation_radians
     "Asset2DDefinition": 1, "Asset2DInsert": 2,   # v2 added scale/rotation
 }
@@ -67,6 +68,12 @@ SCHEMAS = {
                   3: ("center_y", "f64"), 4: ("radius", "f64"),
                   5: ("rotation_degrees", "f64"), 6: ("line_weight", "f32"),
                   7: ("line_weight_mode", "u32"), 8: ("color_abgr", "u32")},
+    "Rectangle2D": {1: ("center_x", "f64"), 2: ("center_y", "f64"),
+                    3: ("width", "f64"), 4: ("height", "f64"),
+                    5: ("rotation_radians", "f64"), 6: ("line_weight", "f32"),
+                    7: ("line_weight_mode", "u32"), 8: ("color_abgr", "u32")},
+    "Point2D": {1: ("x", "f64"), 2: ("y", "f64"), 3: ("size_px", "f32"),
+                4: ("color_abgr", "u32")},
     "Circle2D": {1: ("center_x", "f64"), 2: ("center_y", "f64"), 3: ("radius", "f64"),
                  4: ("line_weight", "f32"), 5: ("line_weight_mode", "u32"),
                  6: ("color_abgr", "u32")},
@@ -368,7 +375,7 @@ def write(path, rows, object_counter_next=None):
                 ("file_format_version", "bha-mvp-3"),
                 ("file_kind", "bha"),
                 ("last_saved_by_application", "Vishwakarma"),
-                ("schema_catalog_version", "8"),
+                ("schema_catalog_version", "9"),
                 ("object_counter_next", str(object_counter_next or highest + 1))):
             connection.execute("INSERT OR REPLACE INTO file_info(key, value) VALUES(?, ?);",
                                (key, value.encode("utf-8")))

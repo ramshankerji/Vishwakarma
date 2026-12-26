@@ -2523,6 +2523,10 @@ static bool HandleZoomWindowInput(DATASETTAB& tab, const ACTION_DETAILS& input) 
         (tab.cad2d->lineCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->polylineCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->polygonCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->pointCreationMode.load(std::memory_order_acquire) ||
+         tab.cad2d->trimMode.load(std::memory_order_acquire) ||
+         tab.cad2d->extendMode.load(std::memory_order_acquire) ||
          tab.cad2d->circleCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->ellipseCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->arcCreationMode.load(std::memory_order_acquire) ||
@@ -3315,6 +3319,12 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_POLYGON_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginPolygonCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginRectangleCreation(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_POINT_CREATION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginPointCreation(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_CIRCLE_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginCircleCreation(*myTab);
@@ -3330,6 +3340,15 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_TRANSFORM2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginTransform2D(*myTab, static_cast<Cad2DTransformKind>(nextWorkTODO.x));
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::EXPLODE_SELECTION2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DExplodeSelection(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_TRIM2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginTrim2D(*myTab);
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_EXTEND2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginExtend2D(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::CREATE_ASSET2D_FROM_SELECTION) {
                 Cad2DCreateAssetFromSelection(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_ASSET_INSERT2D) {

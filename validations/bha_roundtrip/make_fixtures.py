@@ -73,6 +73,16 @@ def polygon(cx, cy, radius, sides=6, rotation=45.0, color=BLACK):
             "line_weight_mode": PAPER_MM, "color_abgr": color}
 
 
+def rectangle(cx, cy, width, height, rotation=0.0, color=BLACK):
+    return {"center_x": cx, "center_y": cy, "width": width, "height": height,
+            "rotation_radians": rotation, "line_weight": 0.25,
+            "line_weight_mode": PAPER_MM, "color_abgr": color}
+
+
+def point2d(x, y, size_px=5.0, color=BLACK):
+    return {"x": x, "y": y, "size_px": size_px, "color_abgr": color}
+
+
 def circle(cx, cy, radius, color=BLACK):
     return {"center_x": cx, "center_y": cy, "radius": radius, "line_weight": 0.25,
             "line_weight_mode": PAPER_MM, "color_abgr": color}
@@ -110,6 +120,8 @@ def fixture_every_type():
         (6, 1, "Ellipse2D", ellipse(400.0, 100.0, 50.0, 25.0, rotation=0.7853981633974483)),
         (7, 1, "Arc2D", arc(500.0, 100.0, 30.0, 30.0, 530.0, 100.0, 500.0, 130.0)),
         (8, 1, "Text2D", text(0.0, 200.0, "Every Type Fixture")),
+        (9, 1, "Rectangle2D", rectangle(120.0, 220.0, 80.0, 40.0, rotation=0.25)),
+        (10, 1, "Point2D", point2d(240.0, 220.0, size_px=6.0)),
     ]
 
 

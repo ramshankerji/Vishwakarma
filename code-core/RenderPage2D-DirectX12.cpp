@@ -343,6 +343,14 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.polygonCreationHasCenter.store(false, std::memory_order_release);
     storage.polygonCreationCenterXCU.store(0.0, std::memory_order_release);
     storage.polygonCreationCenterYCU.store(0.0, std::memory_order_release);
+    storage.rectangleCreationMode.store(false, std::memory_order_release);
+    storage.rectangleCreationHasFirstCorner.store(false, std::memory_order_release);
+    storage.rectangleCreationFirstXCU.store(0.0, std::memory_order_release);
+    storage.rectangleCreationFirstYCU.store(0.0, std::memory_order_release);
+    storage.pointCreationMode.store(false, std::memory_order_release);
+    storage.trimMode.store(false, std::memory_order_release);
+    storage.extendMode.store(false, std::memory_order_release);
+    storage.trimExtendBoundaryIds.clear();
     storage.circleCreationMode.store(false, std::memory_order_release);
     storage.circleCreationHasCenter.store(false, std::memory_order_release);
     storage.circleCreationCenterXCU.store(0.0, std::memory_order_release);
@@ -370,6 +378,17 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.transform2DP1YCU.store(0.0, std::memory_order_release);
     storage.transform2DP2XCU.store(0.0, std::memory_order_release);
     storage.transform2DP2YCU.store(0.0, std::memory_order_release);
+    storage.marqueeActive.store(false, std::memory_order_release);
+    storage.marqueeSubTabSlot.store(-1, std::memory_order_release);
+    storage.marqueeStartXPx.store(0, std::memory_order_release);
+    storage.marqueeStartYPx.store(0, std::memory_order_release);
+    storage.marqueeCurXPx.store(0, std::memory_order_release);
+    storage.marqueeCurYPx.store(0, std::memory_order_release);
+    storage.marqueePending = false;
+    storage.marqueeDownXPx = 0;
+    storage.marqueeDownYPx = 0;
+    storage.marqueeDownXCU = 0.0;
+    storage.marqueeDownYCU = 0.0;
 }
 
 // Creates this window's Page2D view constant buffer on first use. Per window (not per tab) so two

@@ -45,6 +45,8 @@ SANITISED = {
     ("Line2D", "line_weight"): 0.25,
     ("Polyline2D", "line_weight"): 0.25,
     ("Polygon2D", "line_weight"): 0.25,
+    ("Rectangle2D", "line_weight"): 0.25,
+    ("Point2D", "size_px"): 5.0,
     ("Circle2D", "line_weight"): 0.25,
     ("Ellipse2D", "line_weight"): 0.25,
     ("Arc2D", "line_weight"): 0.25,

@@ -74,6 +74,15 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
     float2 p1 = ModelToScreen(rec.p1CU);
 
     float lineWidthPx = ResolveLineWidthPx(rec);
+    // Point2D screen-space 'X' marker: two diagonals centered on p0CU, independent of zoom.
+    if (rec.lineWeightMode == 10u || rec.lineWeightMode == 11u) {
+        float arm = max(rec.lineWeight, 3.0);
+        float2 c = p0;
+        float2 d = (rec.lineWeightMode == 10u) ? float2(arm, arm) : float2(arm, -arm);
+        p0 = c - d;
+        p1 = c + d;
+        lineWidthPx = max(1.5, minLineWeightPx);
+    }
     if (lineWidthPx <= 1.001) {
         float2 rawAxis = p1 - p0;
         if (abs(rawAxis.y) <= 0.0001 && abs(rawAxis.x) > 0.0001) {

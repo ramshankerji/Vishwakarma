@@ -23,8 +23,10 @@
 #include "DataStorage_CIRCLE2D.pb.h"
 #include "DataStorage_ELLIPSE2D.pb.h"
 #include "DataStorage_LINE2D.pb.h"
+#include "DataStorage_POINT2D.pb.h"
 #include "DataStorage_POLYGON2D.pb.h"
 #include "DataStorage_POLYLINE2D.pb.h"
+#include "DataStorage_RECTANGLE2D.pb.h"
 #include "DataStorage_TEXT2D.pb.h"
 
 namespace pbv = vishwakarma::storage;
@@ -167,6 +169,28 @@ bool Cad2DArcRecordCPU::encode(std::vector<uint8_t>& payload, std::string* error
     return SerializeMessage(message, payload, errorMessage);
 }
 
+bool Cad2DRectangleRecordCPU::encode(std::vector<uint8_t>& payload, std::string* errorMessage) const {
+    pbv::Rectangle2D message;
+    message.set_center_x(centerX);
+    message.set_center_y(centerY);
+    message.set_width(width);
+    message.set_height(height);
+    message.set_rotation_radians(rotationRadians);
+    message.set_line_weight(lineWeight);
+    message.set_line_weight_mode(static_cast<uint32_t>(lineWeightMode));
+    message.set_color_abgr(colorABGR);
+    return SerializeMessage(message, payload, errorMessage);
+}
+
+bool Cad2DPointRecordCPU::encode(std::vector<uint8_t>& payload, std::string* errorMessage) const {
+    pbv::Point2D message;
+    message.set_x(x);
+    message.set_y(y);
+    message.set_size_px(sizePx);
+    message.set_color_abgr(colorABGR);
+    return SerializeMessage(message, payload, errorMessage);
+}
+
 bool Cad2DTextRecordCPU::encode(std::vector<uint8_t>& payload, std::string* errorMessage) const {
     pbv::Text2D message;
     message.set_x(x);
@@ -297,6 +321,32 @@ bool Cad2DArcRecordCPU::decode(const std::vector<uint8_t>& payload) {
     lineWeightMode = ReadLineWeightMode(message.line_weight_mode());
     colorABGR = message.color_abgr();
     return radiusX > 0.0 && radiusY > 0.0;
+}
+
+bool Cad2DRectangleRecordCPU::decode(const std::vector<uint8_t>& payload) {
+    pbv::Rectangle2D message;
+    if (!ParseMessage(payload, message)) return false;
+
+    centerX = message.center_x();
+    centerY = message.center_y();
+    width = message.width();
+    height = message.height();
+    rotationRadians = message.rotation_radians();
+    lineWeight = message.line_weight() > 0.0f ? message.line_weight() : 0.25f;
+    lineWeightMode = ReadLineWeightMode(message.line_weight_mode());
+    colorABGR = message.color_abgr();
+    return width > 0.0 && height > 0.0;
+}
+
+bool Cad2DPointRecordCPU::decode(const std::vector<uint8_t>& payload) {
+    pbv::Point2D message;
+    if (!ParseMessage(payload, message)) return false;
+
+    x = message.x();
+    y = message.y();
+    sizePx = message.size_px() > 0.0f ? message.size_px() : 5.0f;
+    colorABGR = message.color_abgr();
+    return true;
 }
 
 bool Cad2DTextRecordCPU::decode(const std::vector<uint8_t>& payload) {
@@ -605,6 +655,56 @@ const PropertyFieldDescriptor kText2DFields[] = {
         PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
 };
 
+const PropertyFieldDescriptor kRectangle2DFields[] = {
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->centerX; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->centerY; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::SizeX, UITextID::PropSizeX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->width; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->width = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::SizeY, UITextID::PropSizeY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->height; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->height = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+    { PropertyID::RotationZ, UITextID::PropRotationZ,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->rotationRadians = v * kPi / 180.0; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->lineWeight; },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->lineWeight = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<uint32_t>(static_cast<const Cad2DRectangleRecordCPU*>(o)->lineWeightMode)); },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->lineWeightMode = ReadLineWeightMode(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kLineWeightModeOptions, static_cast<uint8_t>(std::size(kLineWeightModeOptions)) },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DRectangleRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+};
+
+const PropertyFieldDescriptor kPoint2DFields[] = {
+    { PropertyID::CenterX, UITextID::PropCenterX,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPointRecordCPU*>(o)->x; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPointRecordCPU*>(o)->x = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::CenterY, UITextID::PropCenterY,
+        [](const META_DATA* o) -> double { return static_cast<const Cad2DPointRecordCPU*>(o)->y; },
+        [](META_DATA* o, double v) { static_cast<Cad2DPointRecordCPU*>(o)->y = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DPointRecordCPU*>(o)->colorABGR); },
+        [](META_DATA* o, double v) { static_cast<Cad2DPointRecordCPU*>(o)->colorABGR = static_cast<uint32_t>(v); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+};
+
 } // namespace
 
 extern const PropertyTypeDescriptor kLine2DPropertyTable = {
@@ -624,6 +724,12 @@ extern const PropertyTypeDescriptor kEllipse2DPropertyTable = {
 };
 extern const PropertyTypeDescriptor kArc2DPropertyTable = {
     ObjectType::Arc2D, kArc2DFields, static_cast<uint8_t>(std::size(kArc2DFields)), nullptr, { 0, 0 }, 0
+};
+extern const PropertyTypeDescriptor kRectangle2DPropertyTable = {
+    ObjectType::Rectangle2D, kRectangle2DFields, static_cast<uint8_t>(std::size(kRectangle2DFields)), nullptr, { 0, 0 }, 0
+};
+extern const PropertyTypeDescriptor kPoint2DPropertyTable = {
+    ObjectType::Point2D, kPoint2DFields, static_cast<uint8_t>(std::size(kPoint2DFields)), nullptr, { 0, 0 }, 0
 };
 extern const PropertyTypeDescriptor kText2DPropertyTable = {
     ObjectType::Text2D, kText2DFields, static_cast<uint8_t>(std::size(kText2DFields)), nullptr, { 0, 0 }, 0

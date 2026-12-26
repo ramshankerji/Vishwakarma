@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package vishwakarma.storage;
+
+option optimize_for = LITE_RUNTIME;
+
+message Rectangle2D {
+  double center_x = 1;
+  double center_y = 2;
+  double width = 3;
+  double height = 4;
+  double rotation_radians = 5;
+  float line_weight = 6;
+  uint32 line_weight_mode = 7;
+  uint32 color_abgr = 8;
+}

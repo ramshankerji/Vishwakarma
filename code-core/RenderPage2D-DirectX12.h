@@ -208,6 +208,18 @@ struct TabCad2DStorage {
     std::atomic<double> polygonCreationCenterXCU{ 0.0 };
     std::atomic<double> polygonCreationCenterYCU{ 0.0 };
 
+    std::atomic<bool> rectangleCreationMode{ false };
+    std::atomic<bool> rectangleCreationHasFirstCorner{ false };
+    std::atomic<double> rectangleCreationFirstXCU{ 0.0 };
+    std::atomic<double> rectangleCreationFirstYCU{ 0.0 };
+
+    std::atomic<bool> pointCreationMode{ false };
+
+    std::atomic<bool> trimMode{ false };
+    std::atomic<bool> extendMode{ false };
+    // Engineering-thread private cutting/boundary edge set (empty = all live page geometry).
+    std::unordered_set<uint64_t> trimExtendBoundaryIds;
+
     std::atomic<bool> circleCreationMode{ false };
     std::atomic<bool> circleCreationHasCenter{ false };
     std::atomic<double> circleCreationCenterXCU{ 0.0 };
@@ -247,6 +259,21 @@ struct TabCad2DStorage {
     std::atomic<double> transform2DP1YCU{ 0.0 };
     std::atomic<double> transform2DP2XCU{ 0.0 };
     std::atomic<double> transform2DP2YCU{ 0.0 };
+
+    // Box / marquee selection drag state (engineering thread writes, UI render thread reads lock-free).
+    // Right-to-left (curX < startX) = crossing (green dashed); left-to-right = enclosed (blue solid).
+    std::atomic<bool> marqueeActive{ false };
+    std::atomic<int32_t> marqueeSubTabSlot{ -1 };
+    std::atomic<int32_t> marqueeStartXPx{ 0 };
+    std::atomic<int32_t> marqueeStartYPx{ 0 };
+    std::atomic<int32_t> marqueeCurXPx{ 0 };
+    std::atomic<int32_t> marqueeCurYPx{ 0 };
+    // Engineering-thread private press state.
+    bool marqueePending = false;
+    int32_t marqueeDownXPx = 0;
+    int32_t marqueeDownYPx = 0;
+    double marqueeDownXCU = 0.0;
+    double marqueeDownYCU = 0.0;
 
     /* Lock-free RCU live tool preview (engineering thread publishes baked GPU records via atomic
     pointer exchange; every render thread reads activePreview with zero mutexes). Retired previews

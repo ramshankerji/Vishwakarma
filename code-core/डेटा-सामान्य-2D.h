@@ -262,6 +262,36 @@ struct Cad2DArcRecordCPU : META_DATA {
     bool decode(const std::vector<uint8_t>& payload);
 };
 
+struct Cad2DRectangleRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Rectangle2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DRectangleSchemaVersion;
+    Cad2DRectangleRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Rectangle2D); }
+    double centerX = 0.0;
+    double centerY = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+    double rotationRadians = 0.0; // CCW rotation of the rectangle axes about the center.
+    float lineWeight = 0.25f;
+    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
+    uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DPointRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Point2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DPointSchemaVersion;
+    Cad2DPointRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Point2D); }
+    double x = 0.0;
+    double y = 0.0;
+    float sizePx = 5.0f;
+    uint32_t colorABGR = 0xFF000000u;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
 struct Cad2DTextRecordCPU : META_DATA {
     static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Text2D;
     static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DTextSchemaVersion;
@@ -337,6 +367,8 @@ static_assert(std::is_trivially_destructible_v<Cad2DPolygonRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DCircleRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DEllipseRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DArcRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DRectangleRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DPointRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DTextRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetDefinitionRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetInsertRecordCPU>);

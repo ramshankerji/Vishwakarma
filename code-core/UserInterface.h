@@ -616,6 +616,8 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_POLYLINE,       UITextID::CREATE_POLYLINE, UIIconForCommand(Commands::CREATE_POLYLINE), 1, 3, 1, 0, true, true, 1 , 5 },
     //Polygon Dropdown: Triangle, Rectangle, Pentagon, Hexagon, Heptagon, Octagon.
     { Commands::CREATE_POLYGON,        UITextID::CREATE_POLYGON, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
+    { Commands::CREATE_RECTANGLE,      UITextID::CREATE_RECTANGLE, UIIconForCommand(Commands::CREATE_RECTANGLE), 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_POINT,          UITextID::CREATE_POINT, UIIconForCommand(Commands::CREATE_POINT), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_CIRCLE,         UITextID::CREATE_CIRCLE, UIIconForCommand(Commands::CREATE_CIRCLE), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_ARC,            UITextID::CREATE_ARC, UIIconForCommand(Commands::CREATE_ARC), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_ELLIPSE,        UITextID::CREATE_ELLIPSE, UIIconForCommand(Commands::CREATE_ELLIPSE), 1, 3, 2, 0, true, true, 1 , 5 },
@@ -631,11 +633,10 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
 
     { Commands::CREATE_HATCH,           UITextID::CREATE_HATCH, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
-    { Commands::CREATE_POINT,           UITextID::CREATE_POINT, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
-    { Commands::CREATE_ARRAY,           UITextID::CREATE_ARRAY, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
-    { Commands::CREATE_GRID2D,          UITextID::CREATE_GRID2D, U'x', 1, 3, 2, 0, true, false, 1 , 5 },
-    { Commands::CREATE_ASSET2D,         UITextID::CREATE_ASSET2D, U'x', 1, 3, 0, 0, true, true, 1 , 5 },
-    { Commands::INSERT_ASSET2D,         UITextID::INSERT_ASSET2D, U'x', 1, 3, 1, 0, true, true, 1 , 5 },
+    { Commands::CREATE_ARRAY,           UITextID::CREATE_ARRAY, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
+    { Commands::CREATE_GRID2D,          UITextID::CREATE_GRID2D, U'x', 1, 3, 1, 0, true, false, 1 , 5 },
+    { Commands::CREATE_ASSET2D,         UITextID::CREATE_ASSET2D, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
+    { Commands::INSERT_ASSET2D,         UITextID::INSERT_ASSET2D, U'x', 1, 3, 0, 0, true, true, 1 , 5 },
 
     // SubGroup: Modify
     { Commands::EDIT_COPY,              UITextID::EDIT_COPY, U'x', 1, 3, 0, 0, true, true, 1 , 3 },
@@ -644,12 +645,12 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::EDIT_MOVE,              UITextID::EDIT_MOVE, U'x', 1, 3, 0, 0, true, true, 1 , 3 },
     { Commands::EDIT_ROTATE,            UITextID::EDIT_ROTATE, U'x', 1, 3, 1, 0, true, true, 1 , 3 },
     { Commands::EDIT_STRETCH,           UITextID::EDIT_STRETCH, U'x', 1, 3, 2, 0, true, false, 1 , 3 },
-    { Commands::EDIT_SCALE,             UITextID::EDIT_SCALE, U'x', 1, 3, 0, 0, true, false, 1 , 3 },
-    { Commands::EDIT_EXTEND,            UITextID::EDIT_EXTEND, U'x', 1, 3, 1, 0, true, false, 1 , 3 },
-    { Commands::EDIT_TRIM,              UITextID::EDIT_TRIM, U'x', 1, 3, 2, 0, true, false, 1 , 3 },
+    { Commands::EDIT_SCALE,             UITextID::EDIT_SCALE, UIIconForCommand(Commands::EDIT_SCALE), 1, 3, 0, 0, true, true, 1 , 3 },
+    { Commands::EDIT_EXTEND,            UITextID::EDIT_EXTEND, UIIconForCommand(Commands::EDIT_EXTEND), 1, 3, 1, 0, true, true, 1 , 3 },
+    { Commands::EDIT_TRIM,              UITextID::EDIT_TRIM, UIIconForCommand(Commands::EDIT_TRIM), 1, 3, 2, 0, true, true, 1 , 3 },
     { Commands::EDIT_FILLET,            UITextID::EDIT_FILLET, U'x', 1, 3, 0, 0, true, false, 1 , 3 },
     { Commands::EDIT_CHAMFER,           UITextID::EDIT_CHAMFER, U'x', 1, 3, 1, 0, true, false, 1 , 3 },
-    { Commands::EDIT_EXPLODE,           UITextID::EDIT_EXPLODE, U'x', 1, 3, 2, 0, true, false, 1 , 3 },
+    { Commands::EDIT_EXPLODE,           UITextID::EDIT_EXPLODE, UIIconForCommand(Commands::EDIT_EXPLODE), 1, 3, 2, 0, true, true, 1 , 3 },
 
     /* SubGroup: Snap2D (website/content/software/snapping.md section 13). LATCHED toggles: the
     ribbon draws the ones whose bit is on with a persistent highlight, unlike every momentary
