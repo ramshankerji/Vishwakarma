@@ -2,20 +2,20 @@
     "schemaVersion":  1,
     "launchers":  {
                       "Jantar":  {
-                                     "version":  1,
-                                     "minLauncherVersion":  1,
-                                     "fileName":  "Jantar_launcher_v1_win_x64.exe",
-                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v1_win_x64.exe",
+                                     "version":  2,
+                                     "minLauncherVersion":  2,
+                                     "fileName":  "Jantar_launcher_v2_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v2_win_x64.exe",
                                      "size":  632632,
-                                     "sha256":  "ea7fdd79966b1970ee6a596b7c78376fff7a6a670dfbb59e577c6d85be5380ee"
+                                     "sha256":  "4726ff4b98b01ed2ca9340bd0cec40305a6891bb3cfe2a790976ac660c0f4aa3"
                                  },
                       "Mantar":  {
-                                     "version":  1,
-                                     "minLauncherVersion":  1,
-                                     "fileName":  "Mantar_launcher_v1_win_x64.exe",
-                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_launcher_v1_win_x64.exe",
+                                     "version":  2,
+                                     "minLauncherVersion":  2,
+                                     "fileName":  "Mantar_launcher_v2_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_launcher_v2_win_x64.exe",
                                      "size":  632632,
-                                     "sha256":  "017f36cafd1f19ab91767146c0147fcbcdb2956f38df85694d5f9c9ece9e3c59"
+                                     "sha256":  "edfe41ed588b2f319abdd5ac284a54143e6529b72e48d91b084fccf89b966830"
                                  }
                   }
 }

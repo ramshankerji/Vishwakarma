@@ -329,11 +329,11 @@ function Invoke-InteractiveSetup {
     Write-Host ""
     Write-Host "Selected app: $($script:App)  (compiled launcher v$compiledLVer, recorded: $recordedDesc)"
     Write-Host "Select a release preset:"
-    Write-Host "  1) Weekly Stable release        (Stable, Release, Publish, RequireSigned)"
-    Write-Host "  2) Quarterly Offline Setup exe  (reuses published launcher from release page + latest DLL)"
-    Write-Host "  3) Rare Launcher Update + Setup (rebuilds & uploads launcher, updates launcher-release.json)"
-    Write-Host "  4) BetaTest / Nightly payload   (BetaTest, Release, RequireSigned)"
-    Write-Host "  5) OfflinePayload only          (stage $($cfgPreview.OfflineZipName) for Visual Studio)"
+    Write-Host "  1) Weekly Stable release             (Stable, Release, Publish, RequireSigned)"
+    Write-Host "  2) Quarterly Offline Setup exe       (reuses published launcher from release page + latest DLL)"
+    Write-Host "  3) Rare Launcher + Offline Installer (includes option 2; rebuilds & uploads launcher + setup + payload, updates launcher-release.json)"
+    Write-Host "  4) BetaTest / Nightly payload        (BetaTest, Release, RequireSigned)"
+    Write-Host "  5) OfflinePayload only               (stage $($cfgPreview.OfflineZipName) for Visual Studio)"
     Write-Host "  6) Custom"
     Write-Host "  0) Cancel"
     Write-Host ""
@@ -1015,6 +1015,7 @@ try {
 
     # 7. Optionally publish to GitHub Releases (`stable` or `nightly`) in safe upload order:
     #    binaries/zips first -> .sig -> manifest .json last, then prune old payload zips > 3 for THIS app only.
+    $launcherJsonUpdated = $false
     if ($Publish) {
         if (-not (Test-Path $sigPath)) { throw "Refusing to publish without 114-byte Ed448 .sig." }
 
@@ -1083,7 +1084,7 @@ try {
 
         if ($BuildLauncher -and $Channel -eq "Stable" -and $Configuration -eq "Release") {
             Save-RecordedLauncherMeta $App $launcherMeta
-            Write-Host "NOTE: Commit code-miscellaneous\launcher-release.json so future Stable and BetaTest manifests keep advertising $($appCfg.Name) launcher v$LauncherVersion."
+            $launcherJsonUpdated = $true
         }
 
         # Prune older versioned payload zips for THIS app only (never touches the other app or launchers).
@@ -1099,6 +1100,25 @@ try {
     }
 
     Write-Host "Release packaging complete: app=$($appCfg.Name), channel=$Channel, folderTag=$($info.FolderTag), version=$($info.Version)"
+
+    if ($launcherJsonUpdated) {
+        $otherApp = if ($appCfg.Name -eq "Jantar") { "Mantar" } else { "Jantar" }
+        Write-Host ""
+        Write-Host "================================================================"
+        Write-Host "  ACTION REQUIRED: Commit updated launcher-release.json"
+        Write-Host "================================================================"
+        Write-Host "  $($appCfg.Name) launcher v$LauncherVersion has been uploaded and recorded in:"
+        Write-Host "    code-miscellaneous/launcher-release.json"
+        Write-Host "  Future Stable and BetaTest manifests need this committed file."
+        Write-Host "  (If you are also updating $otherApp, run option 3 for $otherApp"
+        Write-Host "   first, then commit once for both.)"
+        Write-Host ""
+        Write-Host "  git add code-miscellaneous/launcher-release.json"
+        Write-Host "  git commit -m `"Update launcher-release.json ($($appCfg.Name) v$LauncherVersion)`""
+        Write-Host "  git push"
+        Write-Host "================================================================"
+        Write-Host ""
+    }
 }
 finally {
     foreach ($d in $tempDirs) {
