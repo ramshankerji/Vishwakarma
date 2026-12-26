@@ -308,6 +308,39 @@ struct TabCad2DStorage {
     bool numericActive = false;
     bool numericPolarMode = false;
     bool numericForceAbsolute = false;
+
+    // Lock-free active layer status channel (engineering -> UI render thread, for bottom status bar).
+    struct ActiveLayerStatusSnapshot {
+        uint64_t pageMemoryId = 0;
+        uint16_t layerIndex = 0;
+        uint8_t isVisible = 1;
+        uint8_t isLocked = 0;
+        char name[64] = "Default";
+    };
+    struct ActiveLayerStatusChannel {
+        ActiveLayerStatusSnapshot buffers[2]{};
+        std::atomic<uint8_t> activeBuffer{ 0 };
+        std::atomic<uint64_t> publishSeq{ 0 };
+
+        void Publish(const ActiveLayerStatusSnapshot& snap) {
+            const uint8_t cur = activeBuffer.load(std::memory_order_relaxed);
+            const uint8_t next = static_cast<uint8_t>(1u - cur);
+            buffers[next] = snap;
+            activeBuffer.store(next, std::memory_order_release);
+            publishSeq.fetch_add(1, std::memory_order_release);
+        }
+
+        ActiveLayerStatusSnapshot Read() const {
+            for (int tries = 0; tries < 4; ++tries) {
+                const uint64_t s0 = publishSeq.load(std::memory_order_acquire);
+                const uint8_t idx = activeBuffer.load(std::memory_order_acquire);
+                ActiveLayerStatusSnapshot copy = buffers[idx];
+                if (publishSeq.load(std::memory_order_acquire) == s0) return copy;
+            }
+            return buffers[activeBuffer.load(std::memory_order_acquire)];
+        }
+    };
+    ActiveLayerStatusChannel activeLayerStatus;
     bool numericForceRelative = false;
     uint8_t numericActiveSlot = 0;
     bool numericSlotLocked[2] = { false, false };

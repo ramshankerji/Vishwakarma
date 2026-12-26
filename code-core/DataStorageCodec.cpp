@@ -62,6 +62,7 @@ bool EncodePage2D(const PAGE2D& object, std::vector<uint8_t>& payload, std::stri
     message.set_default_print_thickness_mode(object.defaultPrintThicknessMode);
     message.set_default_line_type(object.defaultLineType);
     message.set_default_color_rgba12(object.defaultColorRGBA12);
+    message.set_active_layer_index(object.activeLayerIndex);
     return SerializeMessage(message, payload, errorMessage);
 }
 
@@ -97,6 +98,7 @@ bool DecodePage2D(const std::vector<uint8_t>& payload, PAGE2D& object) {
     object.defaultPrintThicknessMode = static_cast<uint8_t>(message.default_print_thickness_mode() <= 2u ? message.default_print_thickness_mode() : 2u);
     object.defaultLineType = static_cast<uint8_t>(message.default_line_type() <= 6u ? message.default_line_type() : 0u);
     object.defaultColorRGBA12 = message.default_color_rgba12() != 0 ? message.default_color_rgba12() : kCad2DDefaultColorRGBA12;
+    object.activeLayerIndex = static_cast<uint16_t>(message.active_layer_index());
     return true;
 }
 

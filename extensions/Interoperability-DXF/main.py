@@ -42,6 +42,7 @@ import InteroperabilityWithDXFFile as dxf
 LINES_PER_BATCH = 5000
 TEXTS_PER_BATCH = 1000
 POLYGONS_PER_BATCH = 1000
+POLYLINES_PER_BATCH = 2000
 ASSET_INSERTS_PER_BATCH = 5000
 CIRCLE_SEGMENT_COUNT = 64
 ARC_TESSELLATION_STEP = math.pi / 12.0  # 15 degrees per segment on bulge arcs
@@ -131,19 +132,34 @@ def tessellate_bulge(x1, y1, x2, y2, bulge):
         prev_x, prev_y = next_x, next_y
 
 
-def polyline_to_lines(vertices, closed):
-    """vertices: iterable of (x, y, bulge). Yields (x1, y1, x2, y2) tuples."""
+def polyline_to_vertices(vertices, closed):
+    """vertices: iterable of (x, y, bulge). Returns (points_xy, is_closed),
+    tessellating any bulged edges inline into intermediate polyline vertices."""
     points = list(vertices)
     if len(points) < 2:
-        return
+        return [], False
     edges = list(zip(points, points[1:]))
     if closed:
         edges.append((points[-1], points[0]))
+
+    out = []
     for (x1, y1, bulge), (x2, y2, _) in edges:
-        for segment in tessellate_bulge(x1, y1, x2, y2, bulge):
-            sx1, sy1, sx2, sy2 = segment
-            if math.hypot(sx2 - sx1, sy2 - sy1) >= MIN_SEGMENT_LENGTH:
-                yield segment
+        for sx1, sy1, sx2, sy2 in tessellate_bulge(x1, y1, x2, y2, bulge):
+            if math.hypot(sx2 - sx1, sy2 - sy1) < MIN_SEGMENT_LENGTH:
+                continue
+            if not out:
+                out.append((sx1, sy1))
+            elif math.hypot(sx1 - out[-1][0], sy1 - out[-1][1]) >= MIN_SEGMENT_LENGTH:
+                out.append((sx1, sy1))
+            out.append((sx2, sy2))
+
+    if closed and len(out) >= 2:
+        if math.hypot(out[-1][0] - out[0][0], out[-1][1] - out[0][1]) < MIN_SEGMENT_LENGTH:
+            out.pop()
+
+    if len(out) < 2:
+        return [], False
+    return out, bool(closed and len(out) >= 3)
 
 
 def text_justification(halign: int, valign: int) -> int:
@@ -175,6 +191,7 @@ class Converter:
         self.lines = []
         self.texts = []
         self.polygons = []
+        self.polylines = []
         self.imported = Counter()
         self.skipped = Counter()
 
@@ -190,20 +207,20 @@ class Converter:
         self.imported['LINE'] += 1
 
     def add_lwpolyline(self, e):
-        segments = list(polyline_to_lines(e.vertices, e.closed))
-        if not segments:
+        pts, is_closed = polyline_to_vertices(e.vertices, e.closed)
+        if len(pts) < 2:
             self.skipped['LWPOLYLINE (degenerate)'] += 1
             return
-        self.lines.extend(segments)
+        self.polylines.append((pts, is_closed))
         self.imported['LWPOLYLINE'] += 1
 
     def add_polyline(self, e):
         vertices = [(x, y, bulge) for x, y, _z, bulge in e.vertices]
-        segments = list(polyline_to_lines(vertices, e.closed))
-        if not segments:
+        pts, is_closed = polyline_to_vertices(vertices, e.closed)
+        if len(pts) < 2:
             self.skipped['POLYLINE (degenerate)'] += 1
             return
-        self.lines.extend(segments)
+        self.polylines.append((pts, is_closed))
         self.imported['POLYLINE'] += 1
 
     def add_circle(self, e):
@@ -306,6 +323,10 @@ class Converter:
         for cx, cy, radius, _n, _rot in self.polygons:
             xs += (cx - radius, cx + radius)
             ys += (cy - radius, cy + radius)
+        for pts, _closed in self.polylines:
+            for px, py in pts:
+                xs.append(px)
+                ys.append(py)
         for px, py in extra_points:
             xs.append(px)
             ys.append(py)
@@ -321,6 +342,8 @@ class Converter:
                       for x, y, height, rotation, justification, content in self.texts]
         self.polygons = [(cx + dx, cy + dy, radius, count, rot)
                          for cx, cy, radius, count, rot in self.polygons]
+        self.polylines = [([(px + dx, py + dy) for px, py in pts], is_closed)
+                          for pts, is_closed in self.polylines]
         return dx, dy
 
     # -- dispatch ----------------------------------------------------------
@@ -351,11 +374,11 @@ class Converter:
 # ---------------------------------------------------------------------------
 
 def transform_geometry(geom, tx, ty, base_x, base_y, sx, sy, rotation_rad):
-    """Map (lines, texts, polygons) from a block frame to a placement:
+    """Map (lines, texts, polygons, polylines) from a block frame to a placement:
     world = (tx, ty) + R(rotation) * S(sx, sy) * (P - base). Text height and
     polygon radius scale by the axis magnitude (an approximation for the
     non-uniform / rotated case, which cannot be a regular polygon)."""
-    lines, texts, polygons = geom
+    lines, texts, polygons, polylines = geom
     cos_r, sin_r = math.cos(rotation_rad), math.sin(rotation_rad)
 
     def xf(px, py):
@@ -379,47 +402,52 @@ def transform_geometry(geom, tx, ty, base_x, base_y, sx, sy, rotation_rad):
     for cx, cy, radius, count, rot in polygons:
         ncx, ncy = xf(cx, cy)
         out_polygons.append((ncx, ncy, radius * radius_scale, count, rot + rotation_deg))
-    return out_lines, out_texts, out_polygons
+    out_polylines = []
+    for pts, is_closed in polylines:
+        out_polylines.append(([xf(px, py) for px, py in pts], is_closed))
+    return out_lines, out_texts, out_polygons, out_polylines
 
 
 def resolve_block_geometry(doc, name, cache, visiting=None, depth=0):
-    """Return (lines, texts, polygons) for a block in its own frame, flattening
-    nested INSERTs. Returns empty geometry for unknown/cyclic/too-deep blocks."""
+    """Return (lines, texts, polygons, polylines) for a block in its own frame,
+    flattening nested INSERTs. Returns empty geometry for unknown/cyclic/too-deep blocks."""
     if name in cache:
         return cache[name]
     if visiting is None:
         visiting = set()
     block = doc.blocks.get(name)
     if block is None or name in visiting or depth > MAX_BLOCK_RECURSION_DEPTH:
-        return ([], [], [])
+        return ([], [], [], [])
 
     visiting.add(name)
     conv = Converter(doc)
     plain = [e for e in block.entities if not isinstance(e, dxf.Insert)]
     conv.convert(plain)
-    lines, texts, polygons = list(conv.lines), list(conv.texts), list(conv.polygons)
+    lines, texts, polygons, polylines = (
+        list(conv.lines), list(conv.texts), list(conv.polygons), list(conv.polylines))
 
     for insert in (e for e in block.entities if isinstance(e, dxf.Insert)):
         child = resolve_block_geometry(doc, insert.name, cache, visiting, depth + 1)
         child_block = doc.blocks.get(insert.name)
         base = child_block.base if child_block is not None else (0.0, 0.0, 0.0)
-        tl, tt, tp = transform_geometry(child, insert.insert[0], insert.insert[1],
-                                        base[0], base[1], insert.x_scale, insert.y_scale,
-                                        math.radians(insert.rotation))
+        tl, tt, tp, tpl = transform_geometry(child, insert.insert[0], insert.insert[1],
+                                             base[0], base[1], insert.x_scale, insert.y_scale,
+                                             math.radians(insert.rotation))
         lines += tl
         texts += tt
         polygons += tp
+        polylines += tpl
 
     visiting.discard(name)
-    result = (lines, texts, polygons)
+    result = (lines, texts, polygons, polylines)
     cache[name] = result
     return result
 
 
 def geometry_bbox(geometry):
     """Bounding box (min_x, min_y, max_x, max_y) of resolved block geometry
-    (lines, texts, polygons) in the block frame; None when empty."""
-    lines, texts, polygons = geometry
+    (lines, texts, polygons, polylines) in the block frame; None when empty."""
+    lines, texts, polygons, polylines = geometry
     xs, ys = [], []
     for x1, y1, x2, y2 in lines:
         xs += (x1, x2)
@@ -430,6 +458,10 @@ def geometry_bbox(geometry):
     for cx, cy, radius, _n, _rot in polygons:
         xs += (cx - radius, cx + radius)
         ys += (cy - radius, cy + radius)
+    for pts, _closed in polylines:
+        for px, py in pts:
+            xs.append(px)
+            ys.append(py)
     if not xs:
         return None
     return min(xs), min(ys), max(xs), max(ys)
@@ -500,7 +532,8 @@ def run() -> None:
             definitions[name] = {
                 'key': next_key, 'name': name,
                 'base_x': base[0], 'base_y': base[1],
-                'lines': geometry[0], 'texts': geometry[1], 'polygons': geometry[2]}
+                'lines': geometry[0], 'texts': geometry[1],
+                'polygons': geometry[2], 'polylines': geometry[3]}
             bbox_by_key[next_key] = geometry_bbox(geometry)
             next_key += 1
         key = definitions[name]['key']
@@ -534,7 +567,8 @@ def run() -> None:
         asset_inserts = [(k, x + offset_x, y + offset_y, sx, sy, rot)
                          for k, x, y, sx, sy, rot in asset_inserts]
 
-    page_total = len(converter.lines) + len(converter.texts) + len(converter.polygons)
+    page_total = (len(converter.lines) + len(converter.texts) +
+                  len(converter.polygons) + len(converter.polylines))
     total = page_total + len(definition_list) + len(asset_inserts)
     imported = ', '.join(f'{name} {count}' for name, count in converter.imported.most_common())
     skipped = ', '.join(f'{name} {count}' for name, count in sorted(
@@ -542,7 +576,8 @@ def run() -> None:
     channel.send_log(
         f"Parsed '{request.file_name}': {page_total} Page2D elements "
         f"({len(converter.lines)} lines, {len(converter.texts)} texts, "
-        f"{len(converter.polygons)} polygons), {len(definition_list)} asset "
+        f"{len(converter.polygons)} polygons, {len(converter.polylines)} polylines), "
+        f"{len(definition_list)} asset "
         f"definitions with {len(asset_inserts)} instances from [{imported or 'nothing'}]"
         + (f"; recentered by ({offset_x:.3f}, {offset_y:.3f})"
            if offset_x or offset_y else "")
@@ -554,6 +589,8 @@ def run() -> None:
         channel.send_page2d_batch(texts=converter.texts[start:start + TEXTS_PER_BATCH])
     for start in range(0, len(converter.polygons), POLYGONS_PER_BATCH):
         channel.send_page2d_batch(polygons=converter.polygons[start:start + POLYGONS_PER_BATCH])
+    for start in range(0, len(converter.polylines), POLYLINES_PER_BATCH):
+        channel.send_page2d_batch(polylines=converter.polylines[start:start + POLYLINES_PER_BATCH])
 
     # One definition per batch (each is self-contained); inserts chunked.
     for definition in definition_list:

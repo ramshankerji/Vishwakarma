@@ -17,4 +17,5 @@ message Page2D {
   uint32 default_print_thickness_mode = 7;
   uint32 default_line_type = 8;
   uint64 default_color_rgba12 = 9;
+  uint32 active_layer_index = 10;
 }

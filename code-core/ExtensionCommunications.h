@@ -61,6 +61,15 @@ struct ImportedPage2DPolygon {
     double rotationDegrees = 0.0;
 };
 
+struct ImportedPage2DPoint {
+    double x = 0, y = 0;
+};
+
+struct ImportedPage2DPolyline {
+    std::vector<ImportedPage2DPoint> points;
+    bool isClosed = false;
+};
+
 // A 2D asset (DXF "block") definition and its hidden master geometry, in the block's own frame.
 struct ImportedAsset2DDefinition {
     uint32_t key = 0;      // Worker-local id referenced by ImportedAsset2DInsert::key.
@@ -68,6 +77,7 @@ struct ImportedAsset2DDefinition {
     std::vector<ImportedPage2DLine> lines;
     std::vector<ImportedPage2DText> texts;
     std::vector<ImportedPage2DPolygon> polygons;
+    std::vector<ImportedPage2DPolyline> polylines;
 };
 
 struct ImportedAsset2DInsert {
@@ -83,6 +93,7 @@ struct ImportedPage2DContent {
     std::vector<ImportedPage2DLine> lines;
     std::vector<ImportedPage2DText> texts;
     std::vector<ImportedPage2DPolygon> polygons;
+    std::vector<ImportedPage2DPolyline> polylines;
     std::vector<ImportedAsset2DDefinition> assetDefinitions;
     std::vector<ImportedAsset2DInsert> assetInserts;
 };

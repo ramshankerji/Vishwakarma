@@ -445,6 +445,7 @@ struct PAGE2D : META_DATA {
     float defaultPrintThickness = 0.25f;
     uint8_t defaultPrintThicknessMode = 2; // PaperMM
     uint8_t defaultLineType = 0;           // Solid
+    uint16_t activeLayerIndex = 0;         // Active drawing layer index for newly created 2D objects.
 };
 
 struct SCENE3D : META_DATA {

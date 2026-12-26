@@ -248,6 +248,7 @@ struct Cad2DPolylineRecordCPU : META_DATA {
     Cad2DLineType lineType = Cad2DLineType::Solid;
     uint16_t layerIndex = 0;
     uint32_t propertyMode = 0;
+    uint8_t isClosed = 0; // Non-zero when closed (closing segment pts[n-1] -> pts[0]; requires >= 3 pts).
 
     void setPoints(const Cad2DPoint2D* src, uint32_t count) {
         points.assign(cpu.MemoryGroupOf(this), memoryID, src, count);

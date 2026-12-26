@@ -92,6 +92,7 @@ struct Node {
     uint64_t parentObjectId = 0;
     std::u32string label;
     bool canBecomeActiveBranch = false;
+    bool isHighlighted = false;
 };
 
 struct BuildRequest {
@@ -114,6 +115,7 @@ struct Row {
     bool isExpanded = false;
     bool canBecomeActiveBranch = false;
     bool isActiveBranch = false;
+    bool isHighlighted = false;
 
     float x = 0.0f;
     float y = 0.0f;
