@@ -261,6 +261,7 @@ DATASETTAB* CreateEngineeringTab(const std::wstring& displayName = L"",
         tab.storageObjects2D.clear();
         tab.assetDefinitions2D.clear();
         tab.textObjects2D.clear();
+        tab.layers2D.clear();
         tab.expandedDataTreeNodeIds.clear();
         CloseAllInternalSubTabsLocked(tab);
         tab.defaultScene3DMemoryId = 0;
@@ -639,6 +640,14 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POINT)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POINT_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_LAYER2D)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::CREATE_LAYER2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_DIMENSION)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_DIMENSION_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RADIUS)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RADIUS_DIM_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_LEADER)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_LEADER_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_CIRCLE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_CIRCLE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ELLIPSE)) {
@@ -669,6 +678,10 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRIM2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXTEND)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_EXTEND2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_FILLET)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_FILLET2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_CHAMFER)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_CHAMFER2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXPLODE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::EXPLODE_SELECTION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ASSET2D)) {

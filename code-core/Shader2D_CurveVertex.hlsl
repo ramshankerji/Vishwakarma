@@ -16,7 +16,7 @@ struct Cad2DCurveRecord {
     float2 startCU;
     float2 endCU;
     float lineWeight;
-    uint lineWeightMode;
+    uint lineWeightMode; // low 8 bits: thickness mode (0/1/2); bits 8..15: Cad2DLineType (0..6)
     uint colorABGR;
     uint curveType;
     uint flags;
@@ -39,6 +39,9 @@ struct PSInput {
     nointerpolation uint colorABGR : COLOR0;
     nointerpolation uint curveType : TEXCOORD7;
     nointerpolation float rotationRadians : TEXCOORD8;
+    nointerpolation uint lineType : TEXCOORD9;
+    nointerpolation float2 radiiCU : TEXCOORD10;
+    nointerpolation float zoomPxPerCU : TEXCOORD11;
 };
 
 float2 ModelToScreen(float2 pCU) {
@@ -57,12 +60,12 @@ float4 ScreenToClip(float2 screenPx) {
         1.0);
 }
 
-float ResolveLineWidthPx(Cad2DCurveRecord rec) {
+float ResolveLineWidthPx(Cad2DCurveRecord rec, uint weightMode) {
     float widthPx = rec.lineWeight;
-    if (rec.lineWeightMode == 0u) {
+    if (weightMode == 0u) {
         widthPx = rec.lineWeight * zoomPixelsPerCU;
     }
-    else if (rec.lineWeightMode == 2u) {
+    else if (weightMode == 2u) {
         widthPx = rec.lineWeight * dpiY / 25.4;
     }
     return max(widthPx, minLineWeightPx);
@@ -90,9 +93,12 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
         return hidden;
     }
 
+    uint weightMode = rec.lineWeightMode & 0xFFu;
+    uint lineType = (rec.lineWeightMode >> 8) & 0xFFu;
+
     float2 centerPx = ModelToScreen(rec.centerCU);
     float2 radiiPx = max(abs(rec.radiiCU) * zoomPixelsPerCU, float2(0.0001, 0.0001));
-    float halfWidth = ResolveLineWidthPx(rec) * 0.5;
+    float halfWidth = ResolveLineWidthPx(rec, weightMode) * 0.5;
     float expand = halfWidth + 2.0;
     // Axis-aligned bounding half-extents of the rotated ellipse.
     float cosR = cos(rec.rotationRadians);
@@ -126,5 +132,8 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
     output.colorABGR = (rec.flags & 1u) ? 0xFFA6260Du : rec.colorABGR;
     output.curveType = rec.curveType;
     output.rotationRadians = rec.rotationRadians;
+    output.lineType = lineType;
+    output.radiiCU = abs(rec.radiiCU);
+    output.zoomPxPerCU = zoomPixelsPerCU;
     return output;
 }

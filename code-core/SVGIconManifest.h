@@ -79,6 +79,7 @@
     VISHWAKARMA_SVG_ICON(2752552705u, "icon_2752552705_create_polyline.svg") \
     VISHWAKARMA_SVG_ICON(2767081087u, "icon_2767081087_create_polygon.svg") \
     VISHWAKARMA_SVG_ICON(2768419352u, "icon_2768419352_create_rectangle.svg") \
+    VISHWAKARMA_SVG_ICON(2768419353u, "icon_2768419353_create_layer2d.svg") \
     VISHWAKARMA_SVG_ICON(2769288455u, "icon_2769288455_project_close.svg") \
     VISHWAKARMA_SVG_ICON(2775335100u, "icon_2775335100_cutby_part.svg") \
     VISHWAKARMA_SVG_ICON(2778341247u, "icon_2778341247_plate_polygonal.svg") \

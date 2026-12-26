@@ -245,6 +245,35 @@ struct TabCad2DStorage {
     uint64_t textCreationObjectId = 0;
     std::string textCreationDraft;
 
+    // Dimension2D (Linear/Aligned), Radius Dimension, and Leader2D interactive creation state.
+    std::atomic<bool> dimensionCreationMode{ false };
+    std::atomic<uint32_t> dimensionCreationStep{ 0 };
+    std::atomic<double> dimensionP1XCU{ 0.0 };
+    std::atomic<double> dimensionP1YCU{ 0.0 };
+    std::atomic<double> dimensionP2XCU{ 0.0 };
+    std::atomic<double> dimensionP2YCU{ 0.0 };
+
+    std::atomic<bool> radiusDimCreationMode{ false };
+    std::atomic<bool> radiusDimHasCircle{ false };
+    std::atomic<double> radiusDimCenterXCU{ 0.0 };
+    std::atomic<double> radiusDimCenterYCU{ 0.0 };
+    std::atomic<double> radiusDimRadiusCU{ 0.0 };
+
+    std::atomic<bool> leaderCreationMode{ false };
+    std::atomic<bool> leaderTextEntryMode{ false };
+    std::vector<Cad2DDouble2> leaderCreationPoints; // Guarded by toolDraftMutex.
+    std::string leaderCreationDraft;                // Guarded by toolDraftMutex.
+
+    // EDIT_FILLET / EDIT_CHAMFER mode state + right-side tool-settings parameters.
+    std::atomic<bool> filletMode{ false };
+    std::atomic<bool> chamferMode{ false };
+    std::atomic<double> filletRadiusCU{ 5.0 };
+    std::atomic<double> chamferDist1CU{ 5.0 };
+    std::atomic<double> chamferDist2CU{ 5.0 };
+    uint64_t filletChamferFirstLineId = 0;
+    double filletChamferFirstClickXCU = 0.0;
+    double filletChamferFirstClickYCU = 0.0;
+
     // Asset-insert mode: armed by Commands::INSERT_ASSET2D; each Page2D click places an instance.
     // The selected definition id is written by the UI thread (Insert Asset pane dropdown) and read
     // by the engineering thread on click; 0 / stale falls back to the first definition.

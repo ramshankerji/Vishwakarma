@@ -11,6 +11,7 @@
 #include <iostream>
 
 #include "डेटा.h"
+#include "colors.h"
 
 /*
 This file represents our 2D CAD Modules. These are the only ~20 entity we are going to have in 2D.
@@ -48,10 +49,72 @@ Every Part 2 struct is annotated with its Part 1 replacement, or with the fact t
    residency - see the note on Cad2DLineRecordCPU below.
    ============================================================================================= */
 
-enum class Cad2DLineWeightMode : uint32_t {
+enum class Cad2DPrintThicknessMode : uint8_t {
     ModelComputerUnit = 0, // thickness is in Page2D ComputerUnits and zooms with the drawing
     ScreenPixel = 1,       // thickness is fixed in screen pixels
     PaperMM = 2            // thickness is millimeters converted through monitor DPI
+};
+using Cad2DLineWeightMode = Cad2DPrintThicknessMode;
+
+enum class Cad2DLineType : uint8_t {
+    Solid   = 0,
+    Dashed  = 1,
+    Center  = 2,
+    Hidden  = 3,
+    DashDot = 4,
+    Dotted  = 5,
+    Phantom = 6
+};
+
+enum class Cad2DPropertySource : uint8_t {
+    ByUser      = 0, // Default 0 so legacy / zero-init records read own values directly
+    ByLayer     = 1,
+    ByGenerator = 2,
+    ByPage2D    = 3,
+    ByFile      = 4
+};
+
+// Compact 32-bit propertyMode packing (3 bits per property; remaining 23 bits reserved 0):
+//   bits 0..2 : Color origin
+//   bits 3..5 : LineType origin
+//   bits 6..8 : PrintThickness origin
+constexpr uint32_t kCad2DPropSourceMask = 0x7u;
+constexpr uint32_t kCad2DColorSourceShift = 0u;
+constexpr uint32_t kCad2DLineTypeSourceShift = 3u;
+constexpr uint32_t kCad2DPrintThicknessSourceShift = 6u;
+
+constexpr Cad2DPropertySource Cad2DGetColorSource(uint32_t mode) noexcept {
+    return static_cast<Cad2DPropertySource>((mode >> kCad2DColorSourceShift) & kCad2DPropSourceMask);
+}
+constexpr uint32_t Cad2DSetColorSource(uint32_t mode, Cad2DPropertySource src) noexcept {
+    return (mode & ~(kCad2DPropSourceMask << kCad2DColorSourceShift)) |
+           ((static_cast<uint32_t>(src) & kCad2DPropSourceMask) << kCad2DColorSourceShift);
+}
+constexpr Cad2DPropertySource Cad2DGetLineTypeSource(uint32_t mode) noexcept {
+    return static_cast<Cad2DPropertySource>((mode >> kCad2DLineTypeSourceShift) & kCad2DPropSourceMask);
+}
+constexpr uint32_t Cad2DSetLineTypeSource(uint32_t mode, Cad2DPropertySource src) noexcept {
+    return (mode & ~(kCad2DPropSourceMask << kCad2DLineTypeSourceShift)) |
+           ((static_cast<uint32_t>(src) & kCad2DPropSourceMask) << kCad2DLineTypeSourceShift);
+}
+constexpr Cad2DPropertySource Cad2DGetPrintThicknessSource(uint32_t mode) noexcept {
+    return static_cast<Cad2DPropertySource>((mode >> kCad2DPrintThicknessSourceShift) & kCad2DPropSourceMask);
+}
+constexpr uint32_t Cad2DSetPrintThicknessSource(uint32_t mode, Cad2DPropertySource src) noexcept {
+    return (mode & ~(kCad2DPropSourceMask << kCad2DPrintThicknessSourceShift)) |
+           ((static_cast<uint32_t>(src) & kCad2DPropSourceMask) << kCad2DPrintThicknessSourceShift);
+}
+
+constexpr uint32_t kCad2DPropertyModeAllByLayer =
+    (static_cast<uint32_t>(Cad2DPropertySource::ByLayer) << kCad2DColorSourceShift) |
+    (static_cast<uint32_t>(Cad2DPropertySource::ByLayer) << kCad2DLineTypeSourceShift) |
+    (static_cast<uint32_t>(Cad2DPropertySource::ByLayer) << kCad2DPrintThicknessSourceShift);
+
+enum class Cad2DDimensionKind : uint8_t {
+    LinearHorizontal = 0,
+    LinearVertical   = 1,
+    Aligned          = 2,
+    Radius           = 3
 };
 
 enum class Cad2DTextJustification : uint32_t {
@@ -161,14 +224,17 @@ struct Cad2DLineRecordCPU : META_DATA {
     double y1 = 0.0;
     double x2 = 0.0;
     double y2 = 0.0;
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM; // 1 B
+    Cad2DLineType lineType = Cad2DLineType::Solid;                                 // 1 B
+    uint16_t layerIndex = 0;                                                       // 2 B (total 4 B)
+    uint32_t propertyMode = 0;                                                     // 4 B
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
 };
-static_assert(sizeof(Cad2DLineRecordCPU) == 112,
+static_assert(sizeof(Cad2DLineRecordCPU) == 120,
     "Cad2DLineRecordCPU grew - see 2Drendering.md, Measured sizes.");
 
 struct Cad2DPolylineRecordCPU : META_DATA {
@@ -176,9 +242,12 @@ struct Cad2DPolylineRecordCPU : META_DATA {
     static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
     Cad2DPolylineRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Polyline2D); }
     ArenaPoint2DArray points;
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     void setPoints(const Cad2DPoint2D* src, uint32_t count) {
         points.assign(cpu.MemoryGroupOf(this), memoryID, src, count);
@@ -199,9 +268,12 @@ struct Cad2DPolygonRecordCPU : META_DATA {
     double centerY = 0.0;
     double radius = 0.0;
     double rotationDegrees = 45.0;
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -214,9 +286,12 @@ struct Cad2DCircleRecordCPU : META_DATA {
     double centerX = 0.0;
     double centerY = 0.0;
     double radius = 0.0;
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -231,9 +306,12 @@ struct Cad2DEllipseRecordCPU : META_DATA {
     double radiusX = 0.0;
     double radiusY = 0.0;
     double rotationRadians = 0.0; // CCW rotation of the radius axes about the center.
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -254,9 +332,12 @@ struct Cad2DArcRecordCPU : META_DATA {
     double startY = 0.0;
     double endX = 0.0;
     double endY = 0.0;
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -271,9 +352,12 @@ struct Cad2DRectangleRecordCPU : META_DATA {
     double width = 0.0;
     double height = 0.0;
     double rotationRadians = 0.0; // CCW rotation of the rectangle axes about the center.
-    float lineWeight = 0.25f;
-    Cad2DLineWeightMode lineWeightMode = Cad2DLineWeightMode::PaperMM;
-    uint32_t colorABGR = 0xFF000000u;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -285,8 +369,10 @@ struct Cad2DPointRecordCPU : META_DATA {
     Cad2DPointRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Point2D); }
     double x = 0.0;
     double y = 0.0;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
     float sizePx = 5.0f;
-    uint32_t colorABGR = 0xFF000000u;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -298,15 +384,90 @@ struct Cad2DTextRecordCPU : META_DATA {
     Cad2DTextRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Text2D); }
     double x = 0.0;
     double y = 0.0;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
     float textHeightCU = 3.5f;
     float rotationRadians = 0.0f;
-    uint32_t colorABGR = 0xFF000000u;
     uint64_t font = 0; // 0 = Noto Sans MVP font
     Cad2DTextJustification justification = Cad2DTextJustification::Center;
     float xOffsetCU = 0.0f;
     float yOffsetCU = 0.0f;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
     ArenaUtf8Text text;
 
+    void setText(std::string_view sv) {
+        text.assign(cpu.MemoryGroupOf(this), memoryID, sv);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DLayerRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Layer2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kLayer2DSchemaVersion;
+    Cad2DLayerRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Layer2D); }
+    char name[64] = "Default";
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint8_t isVisible = 1;
+    uint8_t isLocked = 0;
+
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DDimensionRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Dimension2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
+    Cad2DDimensionRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Dimension2D); }
+    double p1X = 0.0;
+    double p1Y = 0.0;
+    double p2X = 0.0;
+    double p2Y = 0.0;
+    double dimLineX = 0.0;
+    double dimLineY = 0.0;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    float textHeightCU = 3.5f;
+    float arrowSizeCU = 2.5f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+    Cad2DDimensionKind kind = Cad2DDimensionKind::Aligned;
+    ArenaUtf8Text textOverride;
+
+    void setTextOverride(std::string_view sv) {
+        textOverride.assign(cpu.MemoryGroupOf(this), memoryID, sv);
+    }
+    bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
+    bool decode(const std::vector<uint8_t>& payload);
+};
+
+struct Cad2DLeaderRecordCPU : META_DATA {
+    static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Leader2D;
+    static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DLeaderSchemaVersion;
+    Cad2DLeaderRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Leader2D); }
+    ArenaPoint2DArray points;
+    ArenaUtf8Text text;
+    uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
+    float printThickness = 0.25f;
+    float textHeightCU = 3.5f;
+    float arrowSizeCU = 2.5f;
+    Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint16_t layerIndex = 0;
+    uint32_t propertyMode = 0;
+
+    void setPoints(const Cad2DPoint2D* src, uint32_t count) {
+        points.assign(cpu.MemoryGroupOf(this), memoryID, src, count);
+    }
+    void setPoints(const std::vector<Cad2DPoint2D>& src) {
+        points.assign(cpu.MemoryGroupOf(this), memoryID, src.data(), static_cast<uint32_t>(src.size()));
+    }
     void setText(std::string_view sv) {
         text.assign(cpu.MemoryGroupOf(this), memoryID, sv);
     }
@@ -370,6 +531,9 @@ static_assert(std::is_trivially_destructible_v<Cad2DArcRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DRectangleRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DPointRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DTextRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DLayerRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DDimensionRecordCPU>);
+static_assert(std::is_trivially_destructible_v<Cad2DLeaderRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetDefinitionRecordCPU>);
 static_assert(std::is_trivially_destructible_v<Cad2DAssetInsertRecordCPU>);
 

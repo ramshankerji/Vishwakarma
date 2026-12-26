@@ -440,6 +440,11 @@ struct PAGE2D : META_DATA {
     uint64_t previousSequenceNo = 0, nextSequenceNo = 0;
     uint16_t optionalFieldsFlags = 0;
     uint16_t systemFlags = 0;
+    // Page-level defaults used by Cad2DPropertySource::ByPage2D.
+    uint64_t defaultColorRGBA12 = 0x0000FFF000000000ULL; // Opaque black, 12-bit RGBA
+    float defaultPrintThickness = 0.25f;
+    uint8_t defaultPrintThicknessMode = 2; // PaperMM
+    uint8_t defaultLineType = 0;           // Solid
 };
 
 struct SCENE3D : META_DATA {

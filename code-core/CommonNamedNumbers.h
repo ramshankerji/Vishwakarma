@@ -40,6 +40,9 @@ enum class ObjectType : uint32_t {
     LineMember = 27,
     Rectangle2D = 28,
     Point2D = 29,
+    Layer2D = 30,
+    Dimension2D = 31,
+    Leader2D = 32,
 };
 
 enum class LifecycleState : uint32_t {
@@ -52,15 +55,18 @@ enum class LifecycleState : uint32_t {
 constexpr uint16_t kGeometry3DMvpSchemaVersion = 2;        // v2: added placement (field 20).
 constexpr uint16_t kGeometry3DLineMemberSchemaVersion = 3; // v2: user_parameter1/2. v3: placement.
 constexpr uint16_t kLogicalElementSchemaVersion = 1;
-constexpr uint16_t kGeometry2DLineSchemaVersion = 1;
-constexpr uint16_t kGeometry2DPolylineSchemaVersion = 1;
-constexpr uint16_t kGeometry2DPolygonSchemaVersion = 1;
-constexpr uint16_t kGeometry2DTextSchemaVersion = 1;
-constexpr uint16_t kGeometry2DCircleSchemaVersion = 1;
-constexpr uint16_t kGeometry2DEllipseSchemaVersion = 2; // v2: added rotation_radians.
-constexpr uint16_t kGeometry2DArcSchemaVersion = 2;     // v2: added rotation_radians.
-constexpr uint16_t kGeometry2DRectangleSchemaVersion = 1;
-constexpr uint16_t kGeometry2DPointSchemaVersion = 1;
+constexpr uint16_t kGeometry2DLineSchemaVersion = 2;      // v2: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DPolylineSchemaVersion = 2;  // v2: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DPolygonSchemaVersion = 2;   // v2: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DTextSchemaVersion = 2;      // v2: layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DCircleSchemaVersion = 2;    // v2: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DEllipseSchemaVersion = 3;   // v2: rotation_radians. v3: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DArcSchemaVersion = 3;       // v2: rotation_radians. v3: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DRectangleSchemaVersion = 2; // v2: line_type, layer_index, property_mode, color_rgba12.
+constexpr uint16_t kGeometry2DPointSchemaVersion = 2;     // v2: layer_index, property_mode, color_rgba12.
+constexpr uint16_t kLayer2DSchemaVersion = 1;
+constexpr uint16_t kGeometry2DDimensionSchemaVersion = 1;
+constexpr uint16_t kGeometry2DLeaderSchemaVersion = 1;
 constexpr uint16_t kAsset2DDefinitionSchemaVersion = 1;
 constexpr uint16_t kAsset2DInsertSchemaVersion = 2; // v2: added scale_x/scale_y/rotation_degrees.
 /* Persisted object id bounds. mv.ramshanker.in/software/id section 4.1 owns the band scheme;
@@ -113,7 +119,13 @@ constexpr bool IsGeometry2DObjectType(ObjectType value) {
         value == ObjectType::Ellipse2D ||
         value == ObjectType::Arc2D ||
         value == ObjectType::Rectangle2D ||
-        value == ObjectType::Point2D;
+        value == ObjectType::Point2D ||
+        value == ObjectType::Dimension2D ||
+        value == ObjectType::Leader2D;
+}
+
+constexpr bool IsLayer2DObjectType(ObjectType value) {
+    return value == ObjectType::Layer2D;
 }
 
 // Virtual 2D asset containers: never rendered themselves; they own 2D geometry through parent_id.
@@ -134,16 +146,19 @@ constexpr uint16_t DefaultSchemaVersionForObjectType(ObjectType objectType) {
     if (objectType == ObjectType::LineMember) return kGeometry3DLineMemberSchemaVersion;
     if (objectType == ObjectType::Asset2DDefinition) return kAsset2DDefinitionSchemaVersion;
     if (objectType == ObjectType::Asset2DInsert) return kAsset2DInsertSchemaVersion;
+    if (objectType == ObjectType::Layer2D) return kLayer2DSchemaVersion;
     if (IsGeometry2DObjectType(objectType)) {
         switch (objectType) {
-        case ObjectType::Polyline2D: return kGeometry2DPolylineSchemaVersion;
-        case ObjectType::Polygon2D:  return kGeometry2DPolygonSchemaVersion;
-        case ObjectType::Text2D:     return kGeometry2DTextSchemaVersion;
-        case ObjectType::Circle2D:   return kGeometry2DCircleSchemaVersion;
-        case ObjectType::Ellipse2D:  return kGeometry2DEllipseSchemaVersion;
+        case ObjectType::Polyline2D:  return kGeometry2DPolylineSchemaVersion;
+        case ObjectType::Polygon2D:   return kGeometry2DPolygonSchemaVersion;
+        case ObjectType::Text2D:      return kGeometry2DTextSchemaVersion;
+        case ObjectType::Circle2D:    return kGeometry2DCircleSchemaVersion;
+        case ObjectType::Ellipse2D:   return kGeometry2DEllipseSchemaVersion;
         case ObjectType::Arc2D:       return kGeometry2DArcSchemaVersion;
         case ObjectType::Rectangle2D: return kGeometry2DRectangleSchemaVersion;
         case ObjectType::Point2D:     return kGeometry2DPointSchemaVersion;
+        case ObjectType::Dimension2D: return kGeometry2DDimensionSchemaVersion;
+        case ObjectType::Leader2D:    return kGeometry2DLeaderSchemaVersion;
         default:                      return kGeometry2DLineSchemaVersion;
         }
     }
@@ -175,6 +190,9 @@ inline const char* ObjectTypeDisplayName(ObjectType value) {
     case ObjectType::Arc2D: return "Arc2D";
     case ObjectType::Rectangle2D: return "Rectangle2D";
     case ObjectType::Point2D: return "Point2D";
+    case ObjectType::Layer2D: return "Layer2D";
+    case ObjectType::Dimension2D: return "Dimension2D";
+    case ObjectType::Leader2D: return "Leader2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";

@@ -14,7 +14,7 @@ struct Cad2DLineRecord {
     float2 p0CU;
     float2 p1CU;
     float lineWeight;
-    uint lineWeightMode;
+    uint lineWeightMode; // low 8 bits: thickness mode (0/1/2/10/11); bits 8..15: Cad2DLineType (0..6)
     uint colorABGR;
     uint flags;
 };
@@ -28,6 +28,9 @@ struct PSInput {
     nointerpolation float2 p1Px : TEXCOORD2;
     nointerpolation float halfWidthPx : TEXCOORD3;
     nointerpolation uint colorABGR : COLOR0;
+    nointerpolation float segLenCU : TEXCOORD4;
+    nointerpolation uint lineType : TEXCOORD5;
+    nointerpolation float zoomPxPerCU : TEXCOORD6;
 };
 
 float2 ModelToScreen(float2 pCU) {
@@ -46,12 +49,12 @@ float4 ScreenToClip(float2 screenPx) {
         1.0);
 }
 
-float ResolveLineWidthPx(Cad2DLineRecord rec) {
+float ResolveLineWidthPx(Cad2DLineRecord rec, uint weightMode) {
     float widthPx = rec.lineWeight;
-    if (rec.lineWeightMode == 0u) {
+    if (weightMode == 0u) {
         widthPx = rec.lineWeight * zoomPixelsPerCU;
     }
-    else if (rec.lineWeightMode == 2u) {
+    else if (weightMode == 2u) {
         widthPx = rec.lineWeight * dpiY / 25.4;
     }
     return max(widthPx, minLineWeightPx);
@@ -70,18 +73,22 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
         return hidden;
     }
 
+    uint weightMode = rec.lineWeightMode & 0xFFu;
+    uint lineType = (rec.lineWeightMode >> 8) & 0xFFu;
+
     float2 p0 = ModelToScreen(rec.p0CU);
     float2 p1 = ModelToScreen(rec.p1CU);
 
-    float lineWidthPx = ResolveLineWidthPx(rec);
+    float lineWidthPx = ResolveLineWidthPx(rec, weightMode);
     // Point2D screen-space 'X' marker: two diagonals centered on p0CU, independent of zoom.
-    if (rec.lineWeightMode == 10u || rec.lineWeightMode == 11u) {
+    if (weightMode == 10u || weightMode == 11u) {
         float arm = max(rec.lineWeight, 3.0);
         float2 c = p0;
-        float2 d = (rec.lineWeightMode == 10u) ? float2(arm, arm) : float2(arm, -arm);
+        float2 d = (weightMode == 10u) ? float2(arm, arm) : float2(arm, -arm);
         p0 = c - d;
         p1 = c + d;
         lineWidthPx = max(1.5, minLineWeightPx);
+        lineType = 0u;
     }
     if (lineWidthPx <= 1.001) {
         float2 rawAxis = p1 - p0;
@@ -122,5 +129,8 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
     output.halfWidthPx = halfWidth;
     // Selection highlight: deep blue (ABGR 0xFFA6260D) when the SELECTED flag bit is set.
     output.colorABGR = (rec.flags & 1u) ? 0xFFA6260Du : rec.colorABGR;
+    output.segLenCU = length(rec.p1CU - rec.p0CU);
+    output.lineType = lineType;
+    output.zoomPxPerCU = zoomPixelsPerCU;
     return output;
 }

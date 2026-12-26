@@ -16,6 +16,7 @@
 // compiles when <math.h> was already pulled in (via DirectXMath in डेटा.h) *before* that define.
 #include "डेटा.h"
 #include "डेटा-सामान्य-3D.h" // PlacementForObject
+#include "डेटा-सामान्य-2D.h" // Cad2DLineType / Cad2DPrintThicknessMode for Page2D defaults
 
 #include <algorithm>
 #include <cmath>    // std::isfinite, std::floor
@@ -47,6 +48,9 @@ extern const PropertyTypeDescriptor kArc2DPropertyTable;
 extern const PropertyTypeDescriptor kRectangle2DPropertyTable;
 extern const PropertyTypeDescriptor kPoint2DPropertyTable;
 extern const PropertyTypeDescriptor kText2DPropertyTable;
+extern const PropertyTypeDescriptor kLayer2DPropertyTable;
+extern const PropertyTypeDescriptor kDimension2DPropertyTable;
+extern const PropertyTypeDescriptor kLeader2DPropertyTable;
 
 namespace {
 
@@ -88,6 +92,21 @@ const PropertyFieldDescriptor kFolderFields[] = {
         } },
 };
 
+const PropertyEnumOption kPage2DThicknessModeOptions[] = {
+    { static_cast<uint32_t>(Cad2DPrintThicknessMode::ModelComputerUnit), UITextID::PropWeightModeModel },
+    { static_cast<uint32_t>(Cad2DPrintThicknessMode::ScreenPixel),       UITextID::PropWeightModePixel },
+    { static_cast<uint32_t>(Cad2DPrintThicknessMode::PaperMM),           UITextID::PropWeightModePaperMM },
+};
+const PropertyEnumOption kPage2DLineTypeOptions[] = {
+    { static_cast<uint32_t>(Cad2DLineType::Solid),   UITextID::PropLineTypeSolid },
+    { static_cast<uint32_t>(Cad2DLineType::Dashed),  UITextID::PropLineTypeDashed },
+    { static_cast<uint32_t>(Cad2DLineType::Center),  UITextID::PropLineTypeCenter },
+    { static_cast<uint32_t>(Cad2DLineType::Hidden),  UITextID::PropLineTypeHidden },
+    { static_cast<uint32_t>(Cad2DLineType::DashDot), UITextID::PropLineTypeDashDot },
+    { static_cast<uint32_t>(Cad2DLineType::Dotted),  UITextID::PropLineTypeDotted },
+    { static_cast<uint32_t>(Cad2DLineType::Phantom), UITextID::PropLineTypePhantom },
+};
+
 const PropertyFieldDescriptor kPage2DFields[] = {
     { PropertyID::Name, UITextID::PropName, nullptr, nullptr,
         PropertyFieldKind::Utf8String, kNoMinLimit, kNoMaxLimit, nullptr, 0,
@@ -107,6 +126,22 @@ const PropertyFieldDescriptor kPage2DFields[] = {
         [](const META_DATA* o) -> double { return static_cast<const PAGE2D*>(o)->heightMM; },
         [](META_DATA* o, double v) { static_cast<PAGE2D*>(o)->heightMM = static_cast<float>(v); },
         PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::Color, UITextID::PropColor,
+        [](const META_DATA* o) -> double { return static_cast<double>(Cad2DColorToABGR8(static_cast<const PAGE2D*>(o)->defaultColorRGBA12)); },
+        [](META_DATA* o, double v) { static_cast<PAGE2D*>(o)->defaultColorRGBA12 = Cad2DColorFromABGR8(static_cast<uint32_t>(v)); },
+        PropertyFieldKind::ColorABGR, 0.0, 4294967295.0 },
+    { PropertyID::LineType, UITextID::PropLineType,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const PAGE2D*>(o)->defaultLineType); },
+        [](META_DATA* o, double v) { static_cast<PAGE2D*>(o)->defaultLineType = static_cast<uint8_t>(v <= 6.0 ? v : 0.0); },
+        PropertyFieldKind::Enum, 0.0, 6.0, kPage2DLineTypeOptions, static_cast<uint8_t>(std::size(kPage2DLineTypeOptions)) },
+    { PropertyID::LineWeight, UITextID::PropLineWeight,
+        [](const META_DATA* o) -> double { return static_cast<const PAGE2D*>(o)->defaultPrintThickness; },
+        [](META_DATA* o, double v) { static_cast<PAGE2D*>(o)->defaultPrintThickness = static_cast<float>(v); },
+        PropertyFieldKind::Float, kMinPositive, kNoMaxLimit },
+    { PropertyID::LineWeightMode, UITextID::PropLineWeightMode,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const PAGE2D*>(o)->defaultPrintThicknessMode); },
+        [](META_DATA* o, double v) { static_cast<PAGE2D*>(o)->defaultPrintThicknessMode = static_cast<uint8_t>(v <= 2.0 ? v : 2.0); },
+        PropertyFieldKind::Enum, 0.0, 2.0, kPage2DThicknessModeOptions, static_cast<uint8_t>(std::size(kPage2DThicknessModeOptions)) },
 };
 
 const PropertyFieldDescriptor kScene3DFields[] = {
@@ -154,6 +189,9 @@ const PropertyTypeDescriptor* const kPropertyTableRegistry[] = {
     &kRectangle2DPropertyTable,
     &kPoint2DPropertyTable,
     &kText2DPropertyTable,
+    &kLayer2DPropertyTable,
+    &kDimension2DPropertyTable,
+    &kLeader2DPropertyTable,
     &kFolderPropertyTable,
     &kPage2DPropertyTable,
     &kScene3DPropertyTable,

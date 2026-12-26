@@ -191,9 +191,9 @@ bool EnsureFileInfo(sqlite3* db, uint64_t objectCounterNext, std::string* errorM
         UpsertFileInfoText(db, "last_saved_by_application", "Vishwakarma", errorMessage) &&
         UpsertFileInfoText(db, "last_saved_time_utc", now, errorMessage) &&
         UpsertFileInfoText(db, "schema_catalog_hash",
-            "logical-hierarchy-geometry3d-page2d-line2d-polyline2d-polygon2d-rectangle2d-point2d-circle2d-ellipse2d-arc2d-text2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
+            "logical-hierarchy-geometry3d-page2d-layer2d-line2d-polyline2d-polygon2d-rectangle2d-point2d-circle2d-ellipse2d-arc2d-text2d-dimension2d-leader2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
             errorMessage) &&
-        UpsertFileInfoText(db, "schema_catalog_version", "9", errorMessage) &&
+        UpsertFileInfoText(db, "schema_catalog_version", "10", errorMessage) &&
         UpsertFileInfoText(db, "object_counter_next", std::to_string(objectCounterNext), errorMessage);
 }
 
@@ -222,6 +222,9 @@ std::string ObjectTypeName(ObjectType objectType) {
     case ObjectType::Arc2D: return "Arc2D";
     case ObjectType::Rectangle2D: return "Rectangle2D";
     case ObjectType::Point2D: return "Point2D";
+    case ObjectType::Layer2D: return "Layer2D";
+    case ObjectType::Dimension2D: return "Dimension2D";
+    case ObjectType::Leader2D: return "Leader2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";
@@ -263,6 +266,9 @@ bool ObjectTypeFromNumber(uint32_t value, ObjectType& objectType) {
     case 27: objectType = ObjectType::LineMember; return true;
     case 28: objectType = ObjectType::Rectangle2D; return true;
     case 29: objectType = ObjectType::Point2D; return true;
+    case 30: objectType = ObjectType::Layer2D; return true;
+    case 31: objectType = ObjectType::Dimension2D; return true;
+    case 32: objectType = ObjectType::Leader2D; return true;
     default: objectType = ObjectType::Unknown; return false;
     }
 }
@@ -985,7 +991,11 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
     }
 
     // Asset definitions and inserts get their ids before 2D geometry records, so a member row's
-    // parent (its insert / definition) always carries a lower object_id in a fresh save.
+    // Asset containers & Layer2D rows first: SQLite checks parent_id foreign keys per statement.
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (shouldSkipUnsavedDeleted(entry.object) || entry.objectType != ObjectType::Layer2D) continue;
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
+    }
     for (StoredObject2D& entry : tab.storageObjects2D) {
         if (shouldSkipUnsavedDeleted(entry.object) || entry.objectType != ObjectType::Asset2DDefinition) continue;
         if (!assignPersistedId(entry.object, entry.objectType)) return false;
@@ -1081,6 +1091,24 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         rows.push_back(std::move(row));
     }
 
+    // Layer2D rows (parent = owning Page2D) written before 2D geometry so layers load first.
+    for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (shouldSkipUnsavedDeleted(entry.object) || entry.objectType != ObjectType::Layer2D) continue;
+        std::vector<uint8_t> payload;
+        if (!EncodeObjectPayload(ObjectType::Layer2D, entry.object, payload, errorMessage)) return false;
+
+        ObjectStoreRow row;
+        row.objectId = entry.object->persistedId;
+        row.parentId = resolve2DParentId(entry.object);
+        row.objectType = ObjectType::Layer2D;
+        row.schemaVersion = entry.object->schemaVersion != 0
+            ? entry.object->schemaVersion
+            : VishwakarmaStorage::kLayer2DSchemaVersion;
+        row.lifecycleState = LifecycleForObject(*entry.object);
+        row.payload = std::move(payload);
+        rows.push_back(std::move(row));
+    }
+
     // Asset containers first: SQLite checks the parent_id foreign key per statement, so a
     // definition / insert row must exist before the geometry rows that reference it.
     for (StoredObject2D& entry : tab.storageObjects2D) {
@@ -1171,6 +1199,11 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
             break;
         case ObjectType::Text2D:
             if (static_cast<const Cad2DTextRecordCPU*>(entry.object)->text.empty()) continue;
+            break;
+        case ObjectType::Dimension2D:
+            break;
+        case ObjectType::Leader2D:
+            if (static_cast<const Cad2DLeaderRecordCPU*>(entry.object)->points.count() < 2) continue;
             break;
         default:
             continue;
@@ -1352,6 +1385,7 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
         tab.storageObjects2D.clear();
         tab.assetDefinitions2D.clear();
         tab.textObjects2D.clear();
+        tab.layers2D.clear();
         tab.expandedDataTreeNodeIds.clear();
         CloseAllInternalSubTabsLocked(tab);
         tab.defaultScene3DMemoryId = 0;
@@ -1376,7 +1410,7 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
     {
         SQLiteStatement countStmt;
         if (sqlite3_prepare_v2(database.db,
-            "SELECT COUNT(*) FROM object_store WHERE lifecycle_state = 0 AND object_type BETWEEN 13 AND 23;",
+            "SELECT COUNT(*) FROM object_store WHERE lifecycle_state = 0 AND object_type IN (13,14,15,16,17,18,19,22,23,28,29,30,31,32);",
             -1, &countStmt.stmt, nullptr) == SQLITE_OK &&
             sqlite3_step(countStmt.stmt) == SQLITE_ROW) {
             const uint64_t count2D = static_cast<uint64_t>(sqlite3_column_int64(countStmt.stmt, 0));
@@ -1412,6 +1446,8 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
                 tab.assetDefinitions2D.push_back(static_cast<Cad2DAssetDefinitionRecordCPU*>(obj));
             } else if (type == ObjectType::Text2D) {
                 tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
+            } else if (type == ObjectType::Layer2D) {
+                tab.layers2D.push_back(static_cast<Cad2DLayerRecordCPU*>(obj));
             }
         }
         tab.allIDsInThisTab.push_back(obj->memoryID);
@@ -1449,6 +1485,8 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             case ObjectType::Rectangle2D: obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU(); break;
             case ObjectType::Point2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();     break;
             case ObjectType::Text2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();      break;
+            case ObjectType::Dimension2D: obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU(); break;
+            case ObjectType::Leader2D:    obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();    break;
             default:
                 SetError(errorMessage, "Unsupported 2D object_type in .bha file: " + std::to_string(objectTypeNumber));
                 return false;
@@ -1470,6 +1508,29 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             obj2D->isDeleted = false;
             append2DObjectToTab(objectType, obj2D);
             pending2DGeometry.push_back({ objectType, obj2D->memoryID, obj2D });
+            continue;
+        }
+
+        if (VishwakarmaStorage::IsLayer2DObjectType(objectType)) {
+            auto* layer = new (tab.tabNo, ArenaPageType::World2D) Cad2DLayerRecordCPU();
+            if (!DecodeObjectPayload(ObjectType::Layer2D, payload, layer)) {
+                SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
+                return false;
+            }
+            layer->persistedId = objectId;
+            layer->persistedParentId = parentId;
+            layer->schemaVersion = schemaVersion != 0
+                ? schemaVersion
+                : DefaultSchemaVersionForObjectType(objectType);
+            layer->isDeleted = false;
+            if (parentId != 0) {
+                auto parentIt = persistedIdToMemoryId.find(parentId);
+                if (parentIt != persistedIdToMemoryId.end()) {
+                    layer->memoryIDContainer = parentIt->second;
+                }
+            }
+            append2DObjectToTab(ObjectType::Layer2D, layer);
+            persistedIdToMemoryId[objectId] = layer->memoryID;
             continue;
         }
 

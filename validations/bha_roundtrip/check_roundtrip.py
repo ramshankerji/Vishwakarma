@@ -51,6 +51,13 @@ SANITISED = {
     ("Ellipse2D", "line_weight"): 0.25,
     ("Arc2D", "line_weight"): 0.25,
     ("Text2D", "text_height_cu"): 3.5,
+    ("Layer2D", "print_thickness"): 0.25,
+    ("Dimension2D", "print_thickness"): 0.25,
+    ("Dimension2D", "text_height_cu"): 3.5,
+    ("Dimension2D", "arrow_size_cu"): 2.5,
+    ("Leader2D", "print_thickness"): 0.25,
+    ("Leader2D", "text_height_cu"): 3.5,
+    ("Leader2D", "arrow_size_cu"): 2.5,
 }
 
 
