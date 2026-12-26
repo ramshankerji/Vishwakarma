@@ -304,6 +304,18 @@ struct TabCad2DStorage {
     double marqueeDownXCU = 0.0;
     double marqueeDownYCU = 0.0;
 
+    // Engineering-thread private Direct Numerical Input state (no GPU page churn per keypress).
+    bool numericActive = false;
+    bool numericPolarMode = false;
+    bool numericForceAbsolute = false;
+    bool numericForceRelative = false;
+    uint8_t numericActiveSlot = 0;
+    bool numericSlotLocked[2] = { false, false };
+    std::string numericSlotText[2];
+    double lastHoverXCU = 0.0;
+    double lastHoverYCU = 0.0;
+    bool lastHoverValid = false;
+
     /* Lock-free RCU live tool preview (engineering thread publishes baked GPU records via atomic
     pointer exchange; every render thread reads activePreview with zero mutexes). Retired previews
     are recycled back into freePreviews once gSafeRetireFence passes their retireFence, so steady-

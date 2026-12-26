@@ -132,6 +132,56 @@ struct SnapHoverState {
 };
 constexpr uint64_t kSnapHoverLabelDelayMs = 400;
 
+/* Direct Numerical Input floating overlay + live bottom-status-bar coordinate readout.
+Single-writer (engineering thread), lock-free double-buffered readers (render threads).
+Typing into the beneath-cursor pill only updates this channel and the mapped preview buffer:
+zero Cad2DPageGPU or arena mutations occur until Enter commits. */
+struct DirectNumericSlotSnapshot {
+    char text[32] = {};
+    char label[12] = {};
+    bool locked = false;
+    bool valid = true;
+};
+
+struct DirectNumericOverlaySnapshot {
+    bool active = false;          // true when the beneath-cursor floating pill is visible
+    bool is3D = false;            // false = Page2D (X, Y), true = Scene3D (X, Y, Z)
+    bool hasHoverCoord = false;   // true when bottom status bar shows live cursor coordinates
+    bool polarMode = false;       // true when '<' polar mode is active (Length < Angle°)
+    bool relativeMode = false;    // true when input is relative (@ / anchored default)
+    bool valid = true;            // false when any typed field fails parsing/validation
+    uint8_t slotCount = 2;        // 2 for Page2D, 3 for Scene3D
+    uint8_t activeSlot = 0;       // 0..slotCount-1
+    int32_t subTabSlot = -1;      // view that produced this snapshot
+    double hoverX = 0.0;
+    double hoverY = 0.0;
+    double hoverZ = 0.0;
+    DirectNumericSlotSnapshot slots[3]{};
+};
+
+struct DirectNumericInputChannel {
+    DirectNumericOverlaySnapshot buffers[2]{};
+    std::atomic<uint8_t> activeBuffer{ 0 };
+    std::atomic<uint64_t> publishSeq{ 0 };
+
+    void Publish(const DirectNumericOverlaySnapshot& snap) {
+        const uint8_t next = static_cast<uint8_t>(activeBuffer.load(std::memory_order_relaxed) ^ 1u);
+        buffers[next] = snap;
+        activeBuffer.store(next, std::memory_order_release);
+        publishSeq.fetch_add(1, std::memory_order_release);
+    }
+
+    DirectNumericOverlaySnapshot Read() const {
+        for (int tries = 0; tries < 4; ++tries) {
+            const uint64_t s0 = publishSeq.load(std::memory_order_acquire);
+            const uint8_t idx = activeBuffer.load(std::memory_order_acquire);
+            DirectNumericOverlaySnapshot copy = buffers[idx];
+            if (publishSeq.load(std::memory_order_acquire) == s0) return copy;
+        }
+        return buffers[activeBuffer.load(std::memory_order_acquire)];
+    }
+};
+
 // Lifecycle of one fixed sub-tab slot inside DATASETTAB.
 // FREE -> OPEN -> PENDING_GPU_RELEASE -> FREE. A closed slot is only reused after every monitor's
 // render fence passed the value recorded at close time, so in-flight frames finish first.
@@ -280,6 +330,8 @@ struct DATASETTAB {
     ACTION_DETAILS snapHoverInput{};
     // Hover marker, engineering -> render, one direction. See SnapHoverState.
     SnapHoverState snapHover;
+    // Direct Numerical Input overlay & live cursor coordinates (engineering -> render, lock-free).
+    DirectNumericInputChannel directNumericOverlay;
     std::unique_ptr<std::mutex> storageObjectsMutex;
 
 	PlatformTabGpu dx; // Per-tab GPU resources (DX12/Vulkan/Metal via GPUPlatformSelector.h).

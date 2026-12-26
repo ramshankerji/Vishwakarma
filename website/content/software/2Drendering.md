@@ -81,6 +81,30 @@ implemented — see *Not built yet*.
 Analytic, not MSAA: coverage comes from the signed distance to the stroke edge in the pixel shader.
 Text reuses the UI's MSDF atlas infrastructure rather than carrying a second text renderer.
 
+### Direct Numerical Input & Live Coordinates
+
+Point-accepting 2D creation and transform tools support a **beneath-cursor floating input pill**
+rendered as a final pass inside `BuildUIOverlay()` (`UserInterface.cpp`), with **zero GPU page
+activity per keypress**. Keystrokes mutate only engineering-thread-private state, the existing
+mapped `Cad2DPreviewGpu` preview buffer, and a lock-free double-buffered `DirectNumericInputChannel`
+on `DATASETTAB` until `Enter` commits through the standard `Handle*Click` (or
+`ApplyTransform2DToSelection` for step-1 `Rotate` / `Scale`) handlers.
+
+- **Visibility:** appears on the first typed key (`0-9`, `-`, `+`, `.`, `,`, `#`, `@`, `<`) and
+  hides on `Enter` or `Esc`. The bottom status bar continuously displays right-aligned live cursor
+  coordinates (`X, Y` in `Page2D`; `X, Y, Z` in `Scene3D`).
+- **Coordinate frames:** relative (`dX, dY`) by default when the active tool holds an anchor;
+  absolute (`X, Y`) on the first point. `#` forces absolute; `@` forces relative.
+- **Navigation & polar:** `,` locks the current slot (locking live value if empty) and advances
+  (`X → Y`); `Tab` switches slots; `<` switches to polar mode (`Len < Ang°` CCW from `+X`).
+- **Single-value shortcuts:** radius for Circle/Polygon/Arc step 1; `Rx`/`Ry` for Ellipse steps
+  1/2; angle (deg) for Arc step 2; width for Rectangle step 1; distance along cursor/ortho ray for
+  Line/Polyline/Dimension/RadiusDim/Leader/Move/Copy/Offset; angle (deg CCW) for Rotate step 1 and
+  scale factor (`> 0`) for Scale step 1 (both commit directly using `(1, 0)` reference).
+- **2-stage `Esc`:** first `Esc` clears numeric input and restores cursor preview; second `Esc`
+  cancels the active tool. Literal text entry (`Text2D` after anchor, `Leader2D` text mode)
+  bypasses numeric capture. `Enter` is handled strictly in `ACTION_TYPE::KEYDOWN`.
+
 ## Page2D memory paging — as built
 
 Shipped 2026-08-25, as step 2 of the object-model sequencing recorded further down this page under
@@ -714,7 +738,6 @@ Computer Units with zero GPU record growth, `Layer2D` + Page2D Data Tree virtual
 ### Phase 2 — Real Engineering Drawings (Remaining)
 1. **`EDIT_STRETCH`:** remaining disabled Modify ribbon tool.
 2. **Part 2 Schema Merge (Remaining):** indexed color palettes, explicit draw order, `CLOSED` polyline flag, `TABLE`, `PARAGRAPH`.
-3. **Direct Numeric Entry While Drawing:** type length/width/radius/angle directly during interactive creation and transform commands.
 
 ### Phase 3 — Large-Drawing & Visual Polish
 6. **Page-local `double` origin rebasing:** eliminate `float32` stroke quantisation when zoomed into large-coordinate DXFs.

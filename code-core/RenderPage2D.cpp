@@ -1272,11 +1272,16 @@ void CommitPendingPolylineDraft(DATASETTAB& tab) {
     TransactionCommit(tab);
 }
 
+void ResetNumericInput2D(DATASETTAB& tab);
+void PublishNumericOverlay2D(DATASETTAB& tab);
+
 void ClearLineCreationState(DATASETTAB& tab) {
     if (!tab.cad2d) return;
     CommitPendingPolylineDraft(tab);
     CommitPendingTextDraft(tab);
     TabCad2DStorage& storage = *tab.cad2d;
+    ResetNumericInput2D(tab);
+    PublishNumericOverlay2D(tab);
     Cad2DClearPreview(storage);
     storage.lineCreationMode.store(false, std::memory_order_release);
     storage.lineCreationHasPreviousPoint.store(false, std::memory_order_release);
@@ -6758,6 +6763,602 @@ void HandleAssetInsertClick(DATASETTAB& tab, double xCU, double yCU) {
     Cad2DInstantiateAsset(tab, container, definitionId, xCU, yCU);
 }
 
+// ---- Direct Numerical Input (2D) ---------------------------------------------------------------
+// Engineering-thread private state + lock-free overlay publication. Keystrokes NEVER mutate
+// Cad2DPageGPU or arena objects; only the mapped preview buffer and DirectNumericInputChannel
+// are updated until Enter commits the resolved point via the existing Handle*Click handlers.
+
+enum class Cad2DNumericTool : uint8_t {
+    None = 0,
+    Line, Polyline, Polygon, Rectangle, Point,
+    Circle, Ellipse, Arc, Text,
+    Dimension, RadiusDim, Leader, AssetInsert,
+    Move, Copy, Offset, Mirror, Rotate, Scale
+};
+
+struct Cad2DNumericContext {
+    Cad2DNumericTool tool = Cad2DNumericTool::None;
+    uint32_t step = 0;
+    bool hasAnchor = false;
+    double anchorX = 0.0;
+    double anchorY = 0.0;
+};
+
+constexpr double kNumPi = 3.14159265358979323846;
+
+Cad2DNumericContext Cad2DActiveToolNumericContext(TabCad2DStorage& s) {
+    Cad2DNumericContext ctx{};
+    if (s.lineCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Line;
+        if (s.lineCreationHasPreviousPoint.load(std::memory_order_acquire)) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.lineCreationPreviousXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.lineCreationPreviousYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.polylineCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Polyline;
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        if (!s.polylineCreationPoints.empty()) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.polylineCreationPoints.back().x;
+            ctx.anchorY = s.polylineCreationPoints.back().y;
+        }
+        return ctx;
+    }
+    if (s.polygonCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Polygon;
+        if (s.polygonCreationHasCenter.load(std::memory_order_acquire)) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.polygonCreationCenterXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.polygonCreationCenterYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.rectangleCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Rectangle;
+        if (s.rectangleCreationHasFirstCorner.load(std::memory_order_acquire)) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.rectangleCreationFirstXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.rectangleCreationFirstYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.pointCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Point;
+        return ctx;
+    }
+    if (s.circleCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Circle;
+        if (s.circleCreationHasCenter.load(std::memory_order_acquire)) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.circleCreationCenterXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.circleCreationCenterYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.ellipseCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Ellipse;
+        ctx.step = s.ellipseCreationStep.load(std::memory_order_acquire);
+        if (ctx.step > 0) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.ellipseCreationCenterXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.ellipseCreationCenterYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.arcCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Arc;
+        ctx.step = s.arcCreationStep.load(std::memory_order_acquire);
+        if (ctx.step > 0) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.arcCreationCenterXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.arcCreationCenterYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.textCreationMode.load(std::memory_order_acquire)) {
+        // Excluded while literal text entry is active after anchor click.
+        if (!s.textCreationHasAnchor.load(std::memory_order_acquire)) {
+            ctx.tool = Cad2DNumericTool::Text;
+        }
+        return ctx;
+    }
+    if (s.dimensionCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Dimension;
+        ctx.step = s.dimensionCreationStep.load(std::memory_order_acquire);
+        if (ctx.step == 1) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.dimensionP1XCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.dimensionP1YCU.load(std::memory_order_acquire);
+        } else if (ctx.step >= 2) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.dimensionP2XCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.dimensionP2YCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.radiusDimCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::RadiusDim;
+        if (s.radiusDimHasCircle.load(std::memory_order_acquire)) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.radiusDimCenterXCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.radiusDimCenterYCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.leaderCreationMode.load(std::memory_order_acquire)) {
+        if (!s.leaderTextEntryMode.load(std::memory_order_acquire)) {
+            ctx.tool = Cad2DNumericTool::Leader;
+            std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+            if (!s.leaderCreationPoints.empty()) {
+                ctx.step = 1; ctx.hasAnchor = true;
+                ctx.anchorX = s.leaderCreationPoints.back().x;
+                ctx.anchorY = s.leaderCreationPoints.back().y;
+            }
+        }
+        return ctx;
+    }
+    if (s.assetInsertMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::AssetInsert;
+        return ctx;
+    }
+    const auto tk = static_cast<Cad2DTransformKind>(s.transform2DKind.load(std::memory_order_acquire));
+    if (tk != Cad2DTransformKind::None) {
+        switch (tk) {
+        case Cad2DTransformKind::Move:   ctx.tool = Cad2DNumericTool::Move; break;
+        case Cad2DTransformKind::Copy:   ctx.tool = Cad2DNumericTool::Copy; break;
+        case Cad2DTransformKind::Offset: ctx.tool = Cad2DNumericTool::Offset; break;
+        case Cad2DTransformKind::Mirror: ctx.tool = Cad2DNumericTool::Mirror; break;
+        case Cad2DTransformKind::Rotate: ctx.tool = Cad2DNumericTool::Rotate; break;
+        case Cad2DTransformKind::Scale:  ctx.tool = Cad2DNumericTool::Scale; break;
+        default: return ctx;
+        }
+        ctx.step = s.transform2DStep.load(std::memory_order_acquire);
+        if (ctx.step == 1) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.transform2DP1XCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.transform2DP1YCU.load(std::memory_order_acquire);
+        } else if (ctx.step >= 2) {
+            ctx.hasAnchor = true;
+            ctx.anchorX = s.transform2DP2XCU.load(std::memory_order_acquire);
+            ctx.anchorY = s.transform2DP2YCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    // Trim, Extend, Fillet, Chamfer, and idle Select are intentionally excluded.
+    return ctx;
+}
+
+bool ParseNumericDouble(const std::string& text, double& outVal) {
+    const char* start = text.c_str();
+    while (*start == ' ' || *start == '\t') ++start;
+    if (*start == '\0') return false;
+    char* end = nullptr;
+    const double val = std::strtod(start, &end);
+    if (end == start) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end != '\0' || !std::isfinite(val)) return false;
+    outVal = val;
+    return true;
+}
+
+void FormatCoordTrimmed(double v, char* buf, size_t n) {
+    if (std::abs(v) < 0.005) v = 0.0;
+    std::snprintf(buf, n, "%.2f", v);
+}
+
+void ResetNumericInput2D(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    s.numericActive = false;
+    s.numericPolarMode = false;
+    s.numericForceAbsolute = false;
+    s.numericForceRelative = false;
+    s.numericActiveSlot = 0;
+    s.numericSlotLocked[0] = false;
+    s.numericSlotLocked[1] = false;
+    s.numericSlotText[0].clear();
+    s.numericSlotText[1].clear();
+}
+
+struct ResolvedNumeric2D {
+    bool valid = false;
+    bool slotValid[2] = { true, true };
+    bool relativeMode = false;
+    bool directTransformCommit = false; // Rotate / Scale step 1 single-value direct commit
+    double directValue = 0.0;
+    double xCU = 0.0;
+    double yCU = 0.0;
+    double live0 = 0.0;
+    double live1 = 0.0;
+    const char* label0 = "X:";
+    const char* label1 = "Y:";
+};
+
+ResolvedNumeric2D ResolveNumericPoint2D(const DATASETTAB& tab, const Cad2DNumericContext& ctx) {
+    ResolvedNumeric2D res{};
+    const TabCad2DStorage& s = *tab.cad2d;
+    const double hoverX = s.lastHoverValid ? s.lastHoverXCU : (ctx.hasAnchor ? ctx.anchorX : 0.0);
+    const double hoverY = s.lastHoverValid ? s.lastHoverYCU : (ctx.hasAnchor ? ctx.anchorY : 0.0);
+
+    const bool useRelative = s.numericForceAbsolute ? false :
+                             (s.numericForceRelative ? true : ctx.hasAnchor);
+    res.relativeMode = useRelative;
+    const double ox = (useRelative && ctx.hasAnchor) ? ctx.anchorX : 0.0;
+    const double oy = (useRelative && ctx.hasAnchor) ? ctx.anchorY : 0.0;
+
+    const bool hasText0 = !s.numericSlotText[0].empty();
+    const bool hasText1 = !s.numericSlotText[1].empty();
+    double v0 = 0.0, v1 = 0.0;
+    if (hasText0) res.slotValid[0] = ParseNumericDouble(s.numericSlotText[0], v0);
+    if (hasText1) res.slotValid[1] = ParseNumericDouble(s.numericSlotText[1], v1);
+
+    if (s.numericPolarMode) {
+        res.label0 = "Len:";
+        res.label1 = "Ang:";
+        const double dx = hoverX - ox;
+        const double dy = hoverY - oy;
+        res.live0 = std::hypot(dx, dy);
+        res.live1 = (res.live0 > 1.0e-9) ? (std::atan2(dy, dx) * 180.0 / kNumPi) : 0.0;
+        if (!res.slotValid[0] || !res.slotValid[1]) return res;
+        const double len = hasText0 ? v0 : res.live0;
+        const double angDeg = hasText1 ? v1 : res.live1;
+        const double rad = angDeg * kNumPi / 180.0;
+        res.xCU = ox + len * std::cos(rad);
+        res.yCU = oy + len * std::sin(rad);
+        res.valid = true;
+        return res;
+    }
+
+    res.label0 = useRelative ? "dX:" : "X:";
+    res.label1 = useRelative ? "dY:" : "Y:";
+    res.live0 = hoverX - ox;
+    res.live1 = hoverY - oy;
+
+    // Single-value shortcuts when slot 0 is entered and slot 1 is empty & unlocked.
+    const bool isSingleValue = hasText0 && !hasText1 && !s.numericSlotLocked[1] && ctx.hasAnchor;
+    if (isSingleValue) {
+        double dx = hoverX - ctx.anchorX;
+        double dy = hoverY - ctx.anchorY;
+        if (tab.snapOrtho2D.load(std::memory_order_acquire)) {
+            if (std::abs(dx) >= std::abs(dy)) dy = 0.0;
+            else dx = 0.0;
+        }
+        const double rayLen = std::hypot(dx, dy);
+        const double ux = (rayLen > 1.0e-9) ? (dx / rayLen) : 1.0;
+        const double uy = (rayLen > 1.0e-9) ? (dy / rayLen) : 0.0;
+
+        switch (ctx.tool) {
+        case Cad2DNumericTool::Circle:
+        case Cad2DNumericTool::Polygon:
+            res.label0 = "R:";
+            if (!res.slotValid[0] || v0 <= kMinCurveRadiusCU) { res.slotValid[0] = false; return res; }
+            res.xCU = ctx.anchorX + ux * v0;
+            res.yCU = ctx.anchorY + uy * v0;
+            res.valid = true;
+            return res;
+        case Cad2DNumericTool::Arc:
+            if (ctx.step == 1) {
+                res.label0 = "R:";
+                if (!res.slotValid[0] || v0 <= kMinCurveRadiusCU) { res.slotValid[0] = false; return res; }
+                res.xCU = ctx.anchorX + ux * v0;
+                res.yCU = ctx.anchorY + uy * v0;
+                res.valid = true;
+                return res;
+            }
+            if (ctx.step >= 2) {
+                res.label0 = "Ang:";
+                if (!res.slotValid[0]) return res;
+                const double sx = s.arcCreationStartXCU.load(std::memory_order_acquire);
+                const double sy = s.arcCreationStartYCU.load(std::memory_order_acquire);
+                const double r = std::hypot(sx - ctx.anchorX, sy - ctx.anchorY);
+                const double rad = v0 * kNumPi / 180.0;
+                res.xCU = ctx.anchorX + r * std::cos(rad);
+                res.yCU = ctx.anchorY + r * std::sin(rad);
+                res.valid = true;
+                return res;
+            }
+            break;
+        case Cad2DNumericTool::Ellipse:
+            if (ctx.step == 1) {
+                res.label0 = "Rx:";
+                if (!res.slotValid[0] || v0 <= kMinCurveRadiusCU) { res.slotValid[0] = false; return res; }
+                res.xCU = ctx.anchorX + v0;
+                res.yCU = ctx.anchorY;
+                res.valid = true;
+                return res;
+            }
+            if (ctx.step >= 2) {
+                res.label0 = "Ry:";
+                if (!res.slotValid[0] || v0 <= kMinCurveRadiusCU) { res.slotValid[0] = false; return res; }
+                res.xCU = ctx.anchorX;
+                res.yCU = ctx.anchorY + v0;
+                res.valid = true;
+                return res;
+            }
+            break;
+        case Cad2DNumericTool::Rectangle:
+            res.label0 = "W:";
+            if (!res.slotValid[0] || std::abs(v0) <= 1.0e-6) { res.slotValid[0] = false; return res; }
+            {
+                const double signedW = (v0 > 0.0 && hoverX < ctx.anchorX) ? -v0 : v0;
+                res.xCU = ctx.anchorX + signedW;
+                res.yCU = (std::abs(hoverY - ctx.anchorY) > 1.0e-6) ? hoverY : (ctx.anchorY + std::abs(v0));
+            }
+            res.valid = true;
+            return res;
+        case Cad2DNumericTool::Rotate:
+            if (ctx.step == 1) {
+                res.label0 = "Ang:";
+                if (!res.slotValid[0]) return res;
+                const double rad = v0 * kNumPi / 180.0;
+                res.xCU = ctx.anchorX + std::cos(rad) * (rayLen > 1.0e-6 ? rayLen : 10.0);
+                res.yCU = ctx.anchorY + std::sin(rad) * (rayLen > 1.0e-6 ? rayLen : 10.0);
+                res.directTransformCommit = true;
+                res.directValue = v0;
+                res.valid = true;
+                return res;
+            }
+            break;
+        case Cad2DNumericTool::Scale:
+            if (ctx.step == 1) {
+                res.label0 = "Scale:";
+                if (!res.slotValid[0] || v0 <= 1.0e-6) { res.slotValid[0] = false; return res; }
+                res.xCU = ctx.anchorX + ux * v0;
+                res.yCU = ctx.anchorY + uy * v0;
+                res.directTransformCommit = true;
+                res.directValue = v0;
+                res.valid = true;
+                return res;
+            }
+            break;
+        case Cad2DNumericTool::Line:
+        case Cad2DNumericTool::Polyline:
+        case Cad2DNumericTool::Dimension:
+        case Cad2DNumericTool::RadiusDim:
+        case Cad2DNumericTool::Leader:
+        case Cad2DNumericTool::Move:
+        case Cad2DNumericTool::Copy:
+        case Cad2DNumericTool::Offset:
+            res.label0 = "Dist:";
+            if (!res.slotValid[0] || std::abs(v0) <= 1.0e-9) { res.slotValid[0] = false; return res; }
+            res.xCU = ctx.anchorX + ux * v0;
+            res.yCU = ctx.anchorY + uy * v0;
+            res.valid = true;
+            return res;
+        default:
+            break;
+        }
+    }
+
+    if (!res.slotValid[0] || !res.slotValid[1]) return res;
+    const double final0 = hasText0 ? v0 : res.live0;
+    const double final1 = hasText1 ? v1 : res.live1;
+    res.xCU = ox + final0;
+    res.yCU = oy + final1;
+    res.valid = true;
+    return res;
+}
+
+void PublishNumericOverlay2D(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    DirectNumericOverlaySnapshot snap{};
+    snap.is3D = false;
+    snap.slotCount = 2;
+    snap.subTabSlot = InputViewSlot(tab);
+    snap.hasHoverCoord = s.lastHoverValid;
+    snap.hoverX = s.lastHoverXCU;
+    snap.hoverY = s.lastHoverYCU;
+    snap.hoverZ = 0.0;
+
+    if (s.numericActive) {
+        const Cad2DNumericContext ctx = Cad2DActiveToolNumericContext(s);
+        if (ctx.tool == Cad2DNumericTool::None) {
+            ResetNumericInput2D(tab);
+        } else {
+            const ResolvedNumeric2D r = ResolveNumericPoint2D(tab, ctx);
+            snap.active = true;
+            snap.polarMode = s.numericPolarMode;
+            snap.relativeMode = r.relativeMode;
+            snap.valid = r.valid;
+            snap.activeSlot = s.numericActiveSlot;
+
+            auto fillSlot = [&](int idx, const char* label, double liveVal) {
+                DirectNumericSlotSnapshot& ds = snap.slots[idx];
+                std::snprintf(ds.label, sizeof(ds.label), "%s", label);
+                ds.locked = s.numericSlotLocked[idx];
+                ds.valid = r.slotValid[idx];
+                if (!s.numericSlotText[idx].empty()) {
+                    std::snprintf(ds.text, sizeof(ds.text), "%s", s.numericSlotText[idx].c_str());
+                } else {
+                    FormatCoordTrimmed(liveVal, ds.text, sizeof(ds.text));
+                }
+            };
+            fillSlot(0, r.label0, r.live0);
+            fillSlot(1, r.label1, r.live1);
+        }
+    }
+    tab.directNumericOverlay.Publish(snap);
+}
+
+void RefreshPreviewForNumeric2D(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    if (s.numericActive) {
+        const Cad2DNumericContext ctx = Cad2DActiveToolNumericContext(s);
+        if (ctx.tool != Cad2DNumericTool::None) {
+            const ResolvedNumeric2D r = ResolveNumericPoint2D(tab, ctx);
+            if (r.valid) PublishToolPreview(tab, r.xCU, r.yCU);
+        }
+    } else if (s.lastHoverValid) {
+        PublishToolPreview(tab, s.lastHoverXCU, s.lastHoverYCU);
+    }
+    PublishNumericOverlay2D(tab);
+}
+
+bool CommitNumericInput2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.cad2d->numericActive) return false;
+    TabCad2DStorage& s = *tab.cad2d;
+    const Cad2DNumericContext ctx = Cad2DActiveToolNumericContext(s);
+    if (ctx.tool == Cad2DNumericTool::None) {
+        ResetNumericInput2D(tab);
+        PublishNumericOverlay2D(tab);
+        return false;
+    }
+
+    const ResolvedNumeric2D r = ResolveNumericPoint2D(tab, ctx);
+    if (!r.valid) {
+        // Keep pill open with red border so user can correct invalid value.
+        PublishNumericOverlay2D(tab);
+        return true;
+    }
+
+    if (r.directTransformCommit && ctx.tool == Cad2DNumericTool::Rotate) {
+        const double rad = r.directValue * kNumPi / 180.0;
+        ApplyTransform2DToSelection(tab, Cad2DTransformKind::Rotate,
+            ctx.anchorX, ctx.anchorY,
+            ctx.anchorX + 1.0, ctx.anchorY,
+            ctx.anchorX + std::cos(rad), ctx.anchorY + std::sin(rad));
+        s.transform2DKind.store(0, std::memory_order_release);
+        s.transform2DStep.store(0, std::memory_order_release);
+    } else if (r.directTransformCommit && ctx.tool == Cad2DNumericTool::Scale) {
+        ApplyTransform2DToSelection(tab, Cad2DTransformKind::Scale,
+            ctx.anchorX, ctx.anchorY,
+            ctx.anchorX + 1.0, ctx.anchorY,
+            ctx.anchorX + r.directValue, ctx.anchorY);
+        s.transform2DKind.store(0, std::memory_order_release);
+        s.transform2DStep.store(0, std::memory_order_release);
+    } else {
+        switch (ctx.tool) {
+        case Cad2DNumericTool::Line:        HandleLineCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Polyline:    HandlePolylineCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Polygon:     HandlePolygonCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Rectangle:   HandleRectangleCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Point:       HandlePointCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Circle:      HandleCircleCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Ellipse:     HandleEllipseCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Arc:         HandleArcCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Text:        HandleTextCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Dimension:   HandleDimensionCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::RadiusDim:   HandleRadiusDimCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Leader:      HandleLeaderCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::AssetInsert: HandleAssetInsertClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Move:
+        case Cad2DNumericTool::Copy:
+        case Cad2DNumericTool::Offset:
+        case Cad2DNumericTool::Mirror:
+        case Cad2DNumericTool::Rotate:
+        case Cad2DNumericTool::Scale:       HandleTransform2DClick(tab, r.xCU, r.yCU); break;
+        default: break;
+        }
+    }
+
+    ResetNumericInput2D(tab);
+    RefreshPreviewForNumeric2D(tab);
+    return true;
+}
+
+bool HandleNumericInputChar2D(DATASETTAB& tab, int ch) {
+    if (!tab.cad2d) return false;
+    TabCad2DStorage& s = *tab.cad2d;
+    const Cad2DNumericContext ctx = Cad2DActiveToolNumericContext(s);
+    if (ctx.tool == Cad2DNumericTool::None) return false;
+
+    const bool isDigitOrSign = (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+';
+    const bool isControl = (ch == ',' || ch == '<' || ch == '#' || ch == '@');
+    const bool isBackspace = (ch == '\b' || ch == VK_BACK);
+
+    if (!s.numericActive) {
+        if (!isDigitOrSign && !isControl) return false;
+        s.numericActive = true;
+        s.numericPolarMode = false;
+        s.numericForceAbsolute = false;
+        s.numericForceRelative = false;
+        s.numericActiveSlot = 0;
+        s.numericSlotLocked[0] = false;
+        s.numericSlotLocked[1] = false;
+        s.numericSlotText[0].clear();
+        s.numericSlotText[1].clear();
+    } else if (!isDigitOrSign && !isControl && !isBackspace) {
+        return false;
+    }
+
+    if (isBackspace) {
+        std::string& cur = s.numericSlotText[s.numericActiveSlot];
+        if (!cur.empty()) {
+            cur.pop_back();
+            if (cur.empty()) s.numericSlotLocked[s.numericActiveSlot] = false;
+        } else if (s.numericActiveSlot == 1) {
+            s.numericSlotLocked[1] = false;
+            s.numericSlotLocked[0] = false;
+            s.numericActiveSlot = 0;
+        } else if (s.numericPolarMode) {
+            s.numericPolarMode = false;
+        } else if (s.numericForceAbsolute || s.numericForceRelative) {
+            s.numericForceAbsolute = false;
+            s.numericForceRelative = false;
+        } else {
+            ResetNumericInput2D(tab);
+        }
+        if (s.numericActive &&
+            s.numericSlotText[0].empty() && s.numericSlotText[1].empty() &&
+            !s.numericSlotLocked[0] && !s.numericSlotLocked[1] &&
+            !s.numericPolarMode && !s.numericForceAbsolute && !s.numericForceRelative) {
+            ResetNumericInput2D(tab);
+        }
+        RefreshPreviewForNumeric2D(tab);
+        return true;
+    }
+
+    if (ch == '#') {
+        s.numericForceAbsolute = true;
+        s.numericForceRelative = false;
+        RefreshPreviewForNumeric2D(tab);
+        return true;
+    }
+    if (ch == '@') {
+        s.numericForceRelative = true;
+        s.numericForceAbsolute = false;
+        RefreshPreviewForNumeric2D(tab);
+        return true;
+    }
+    if (ch == ',') {
+        const uint8_t curIdx = s.numericActiveSlot;
+        const ResolvedNumeric2D r = ResolveNumericPoint2D(tab, ctx);
+        if (s.numericSlotText[curIdx].empty()) {
+            char buf[32]{};
+            FormatCoordTrimmed(curIdx == 0 ? r.live0 : r.live1, buf, sizeof(buf));
+            s.numericSlotText[curIdx] = buf;
+        }
+        s.numericSlotLocked[curIdx] = true;
+        if (curIdx == 0) s.numericActiveSlot = 1;
+        RefreshPreviewForNumeric2D(tab);
+        return true;
+    }
+    if (ch == '<') {
+        s.numericPolarMode = true;
+        if (s.numericActiveSlot == 0 && !s.numericSlotText[0].empty()) {
+            s.numericSlotLocked[0] = true;
+            s.numericActiveSlot = 1;
+        } else if (s.numericActiveSlot == 0 && s.numericSlotText[0].empty()) {
+            s.numericActiveSlot = 1;
+        }
+        RefreshPreviewForNumeric2D(tab);
+        return true;
+    }
+
+    // Digit, decimal point, or sign: append to active slot (capped to fit fixed snapshot buffer).
+    std::string& cur = s.numericSlotText[s.numericActiveSlot];
+    if (cur.size() < 24) {
+        cur.push_back(static_cast<char>(ch));
+    }
+    RefreshPreviewForNumeric2D(tab);
+    return true;
+}
+
 // Declared near Page2DCoordinateFromInput; see the contract there.
 static bool Page2DSnappedPointFromInput(DATASETTAB& tab, const ACTION_DETAILS& input,
     double& outXCU, double& outYCU, SnapResult* outResult) {
@@ -6785,6 +7386,8 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
     if (!Cad2DIsActivePage2D(tab) || tab.mouseMiddleDown) {
         tab.snapHover.Clear();
         Cad2DClearPreview(*tab.cad2d);
+        tab.cad2d->lastHoverValid = false;
+        PublishNumericOverlay2D(tab);
         return;
     }
 
@@ -6798,22 +7401,48 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
         if (!Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
             tab.snapHover.Clear();
             Cad2DClearPreview(*tab.cad2d);
+            tab.cad2d->lastHoverValid = false;
+            PublishNumericOverlay2D(tab);
             return;
         }
+        tab.cad2d->lastHoverXCU = xCU;
+        tab.cad2d->lastHoverYCU = yCU;
+        tab.cad2d->lastHoverValid = true;
         tab.snapHover.Clear();
         PublishToolPreview(tab, xCU, yCU);
+        PublishNumericOverlay2D(tab);
         return;
     }
     if (!Cad2DResolveSnap(tab, input, xCU, yCU, result)) {
         tab.snapHover.Clear();
         Cad2DClearPreview(*tab.cad2d);
+        tab.cad2d->lastHoverValid = false;
+        PublishNumericOverlay2D(tab);
         return;
     }
 
+    tab.cad2d->lastHoverXCU = xCU;
+    tab.cad2d->lastHoverYCU = yCU;
+    tab.cad2d->lastHoverValid = true;
+
     /* The preview follows the resolved point whether or not a snap CANDIDATE won it: with nothing
     in reach the point is the ambient-grid one, and that is still exactly where a click would land.
-    Only the MARKER needs a hit - without one there is no glyph to draw. */
-    PublishToolPreview(tab, xCU, yCU);
+    When direct numerical input is active, keep the preview pinned to the resolved numeric point
+    so mouse movement never overwrites the user's typed constraint. Only the MARKER needs a hit -
+    without one there is no glyph to draw. */
+    if (tab.cad2d->numericActive) {
+        const Cad2DNumericContext ctx = Cad2DActiveToolNumericContext(*tab.cad2d);
+        if (ctx.tool != Cad2DNumericTool::None) {
+            const ResolvedNumeric2D r = ResolveNumericPoint2D(tab, ctx);
+            if (r.valid) PublishToolPreview(tab, r.xCU, r.yCU);
+        } else {
+            ResetNumericInput2D(tab);
+            PublishToolPreview(tab, xCU, yCU);
+        }
+    } else {
+        PublishToolPreview(tab, xCU, yCU);
+    }
+    PublishNumericOverlay2D(tab);
 
     if (!result.hit) {
         tab.snapHover.Clear();
@@ -7199,8 +7828,13 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.snapGridEnabled2D.store(!wasOn, std::memory_order_release);
             return true;
         }
-        if (input.x == VK_ESCAPE &&
-            (tab.cad2d->lineCreationMode.load(std::memory_order_acquire) ||
+        if (input.x == VK_ESCAPE) {
+            if (tab.cad2d->numericActive) {
+                ResetNumericInput2D(tab);
+                RefreshPreviewForNumeric2D(tab);
+                return true;
+            }
+            if (tab.cad2d->lineCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->polylineCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->polygonCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire) ||
@@ -7219,11 +7853,21 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
                 tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0 ||
                 tab.cad2d->marqueeActive.load(std::memory_order_acquire) ||
-                tab.cad2d->marqueePending)) {
-            ClearLineCreationState(tab);
+                tab.cad2d->marqueePending) {
+                ClearLineCreationState(tab);
+                return true;
+            }
+        }
+        if (input.x == VK_TAB && tab.cad2d->numericActive) {
+            tab.cad2d->numericActiveSlot ^= 1u;
+            PublishNumericOverlay2D(tab);
             return true;
         }
-        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
+        if (input.x == VK_RETURN && tab.cad2d->numericActive) {
+            return CommitNumericInput2D(tab);
+        }
+        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire)) {
             return true;
         }
         if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
@@ -7240,25 +7884,26 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         }
         break;
     case ACTION_TYPE::KEYUP:
-        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
+        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire)) {
             return true;
         }
-        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire)) {
-            if (input.x == VK_RETURN) {
-                return HandleLeaderCreationChar(tab, VK_RETURN);
-            }
-            if (tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
-                return true;
-            }
+        if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
+            return true;
         }
         break;
     case ACTION_TYPE::CHAR:
-        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire)) {
+        if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire)) {
             return HandleTextCreationChar(tab, input.x);
         }
         if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) &&
             tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
             return HandleLeaderCreationChar(tab, input.x);
+        }
+        if (HandleNumericInputChar2D(tab, input.x)) {
+            return true;
         }
         break;
     case ACTION_TYPE::MOUSEMOVE:
@@ -7458,7 +8103,9 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         }
         /* Re-publish from this same pixel at the end of the drain. The click just changed WHICH
         entity the tool is building - a new anchor, or none at all - and without this the rubber
-        band from before the click would stay on screen until the mouse next moved. */
+        band from before the click would stay on screen until the mouse next moved. Also clear any
+        half-typed numeric input so stale constraints do not carry into the next step. */
+        ResetNumericInput2D(tab);
         tab.snapHoverPending = true;
         tab.snapHoverInput = input;
         return true;
@@ -7520,6 +8167,9 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         // band left behind would sit on the drawing claiming a point that is not being offered.
         tab.snapHover.Clear();
         Cad2DClearPreview(*tab.cad2d);
+        ResetNumericInput2D(tab);
+        tab.cad2d->lastHoverValid = false;
+        PublishNumericOverlay2D(tab);
         return true;
     default:
         break;
