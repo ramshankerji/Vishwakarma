@@ -50,6 +50,22 @@ All edits run as atomic **Undo / Redo** transactions (`Ctrl+Z` / `Ctrl+Y`). Pres
 - **Chamfer** (`EDIT_CHAMFER`): Click two lines to bevel their corner (set `Dist 1 (CU)` and `Dist 2 (CU)` in the right-side Tool Settings pane; `0` joins at a sharp corner).
 - **Explode** (`EDIT_EXPLODE`): Unpacks `Asset2D` instances into independent objects, and explodes polylines, polygons, rectangles, dimensions, and leaders into `Line2D` (and `Text2D`) primitives.
 
+## Direct Numerical Input & Status Coordinates
+While any point-accepting 2D creation or transform tool is active (excluded: Trim, Extend, Fillet, Chamfer, literal text typing, and idle select), start typing directly to open a floating input pill beneath the cursor:
+- **Start typing (`0-9`, `-`, `+`, `.`, `,`, `#`, `@`, `<`):** shows the pill immediately; hides on `Enter` or `Esc`.
+- **Relative vs Absolute:** relative (`dX, dY`) by default once an anchor point is placed; absolute (`X, Y`) on the first point. Type `#` to force absolute or `@` to force relative.
+- **Multi-slot & Polar:** press `,` to lock the current slot and advance (`X → Y`), `Tab` to switch slots, or `<` to enter Polar mode (`Length < Angle°`, CCW from `+X`).
+- **Single-value shortcuts + `Enter`:**
+  - **Line / Polyline / Dimension / RadiusDim / Leader / Move / Copy / Offset:** distance along cursor/ortho ray (respects `F8` Ortho).
+  - **Circle / Polygon / Arc (step 1):** radius along cursor/ortho ray.
+  - **Ellipse (step 1 / step 2):** `Rx` / `Ry`.
+  - **Arc (step 2):** sweep end angle in degrees CCW from `+X`.
+  - **Rectangle (step 1):** width (keeps cursor height).
+  - **Rotate (step 1):** angle in degrees CCW (commits directly).
+  - **Scale (step 1):** positive scale factor (commits directly).
+- **Two-stage `Esc`:** first `Esc` clears typed numbers and restores cursor preview; second `Esc` cancels the active tool.
+- **Bottom Status Bar:** continuously shows live cursor coordinates on the right (`X, Y` in `Page2D`; `X, Y, Z` in `Scene3D`).
+
 ## Snapping & Grid
 - **`F3`:** Toggle master object snaps (End, Mid, Center, Quadrant, Intersection, Insertion, Perpendicular, Tangent, Nearest).
 - **`F7`:** Toggle ambient grid display and grid snap.
@@ -64,6 +80,6 @@ Every 2D object stores its own **12-bit-per-channel RGBA color** (48-bit color +
 Select any 2D object, layer, or `Page2D` (or multiple objects) to inspect and live-edit coordinates, dimensions (`Width`, `Height`, `Radius`), rotation, text content/height/justification, dimension overrides, color, linetype, print thickness, thickness mode, and origin modes in the right-side Properties Pane.
 
 ## Planned (Roadmap)
-- **Annotation & Layout:** Special Text / Paragraphs, Tables, and direct numeric entry while drawing.
+- **Annotation & Layout:** Special Text / Paragraphs and Tables.
 - **Advanced Geometry & Modify:** NURBS splines, Hatches / solid fills, Revision Clouds, Arrays, 2D Grids, and Stretch.
 - **Intelligent 2D (P&ID / SLD):** Parametric Vessels, Heat Exchangers, Filters, Pumps, Air Coolers, Compressors, Pipes, and Instruments with embedded editable engineering parameters.

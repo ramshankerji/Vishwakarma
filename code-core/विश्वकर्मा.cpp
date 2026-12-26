@@ -1613,12 +1613,39 @@ pan (section 8). */
 static void Scene3DUpdateSnapHover(DATASETTAB& tab, const ACTION_DETAILS& input) {
     if (tab.mouseMiddleDown || (tab.isAltDown && tab.mouseLeftDown)) {
         tab.snapHover.Clear();
+        DirectNumericOverlaySnapshot clearSnap{};
+        clearSnap.is3D = true;
+        clearSnap.slotCount = 3;
+        clearSnap.subTabSlot = InputViewSlot(tab);
+        tab.directNumericOverlay.Publish(clearSnap);
         return;
     }
 
     XMFLOAT3 point{};
     SnapResult result{};
-    if (!Scene3DPlacementPointFromInput(tab, input, point, &result) || !result.hit) {
+    if (!Scene3DPlacementPointFromInput(tab, input, point, &result)) {
+        tab.snapHover.Clear();
+        DirectNumericOverlaySnapshot clearSnap{};
+        clearSnap.is3D = true;
+        clearSnap.slotCount = 3;
+        clearSnap.subTabSlot = InputViewSlot(tab);
+        tab.directNumericOverlay.Publish(clearSnap);
+        return;
+    }
+
+    // Publish live 3D cursor coordinate for the bottom status bar regardless of snap hit.
+    DirectNumericOverlaySnapshot coordSnap{};
+    coordSnap.active = false;
+    coordSnap.is3D = true;
+    coordSnap.hasHoverCoord = true;
+    coordSnap.slotCount = 3;
+    coordSnap.subTabSlot = InputViewSlot(tab);
+    coordSnap.hoverX = static_cast<double>(point.x);
+    coordSnap.hoverY = static_cast<double>(point.y);
+    coordSnap.hoverZ = static_cast<double>(point.z);
+    tab.directNumericOverlay.Publish(coordSnap);
+
+    if (!result.hit) {
         tab.snapHover.Clear();
         return;
     }

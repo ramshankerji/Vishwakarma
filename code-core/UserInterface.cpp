@@ -4001,6 +4001,111 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
     }
 
+    // Direct Numerical Input floating pill: drawn as the FINAL overlay after all 2D/3D content,
+    // trailing tool icon, and snap marker so typing triggers zero GPU page activity.
+    auto measureAsciiWidth = [&](const char* s, float scale) -> float {
+        if (!s) return 0.0f;
+        float w = 0.0f;
+        for (const char* p = s; *p; ++p) {
+            auto it = glyphLookup.find(static_cast<char32_t>(static_cast<unsigned char>(*p)));
+            if (it != glyphLookup.end()) w += static_cast<float>(it->second.advanceX) * scale;
+        }
+        return w;
+    };
+
+    DirectNumericOverlaySnapshot numOverlaySnap{};
+    bool hasNumOverlaySnap = false;
+    int32_t numOverlayRenderSlot = -1;
+    if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS &&
+        (activeInternalSubTabType == VishwakarmaStorage::ObjectType::Page2D ||
+         activeInternalSubTabType == VishwakarmaStorage::ObjectType::Scene3D)) {
+        const DATASETTAB& tab = allTabs[activeTabIndex];
+        numOverlaySnap = tab.directNumericOverlay.Read();
+        numOverlayRenderSlot = FindPublishedSubTabSlot(tab, activeInternalSubTabMemoryId);
+        hasNumOverlaySnap = true;
+    }
+
+    if (hasNumOverlaySnap && numOverlaySnap.active &&
+        numOverlaySnap.subTabSlot == numOverlayRenderSlot &&
+        numOverlaySnap.slotCount > 0) {
+        const float pillScale = uiTextScale * 0.92f;
+        const float pillPadX = 6.0f;
+        const float pillH = std::round(std::max(18.0f, uiTextScale * NotoSansMSDF_Size * 1.45f));
+        const char* prefix = numOverlaySnap.polarMode ? "" :
+                             (numOverlaySnap.relativeMode ? "@ " : "# ");
+        const float prefixW = prefix[0] ? measureAsciiWidth(prefix, pillScale) : 0.0f;
+        const char* sepText = numOverlaySnap.polarMode ? " < " : " , ";
+        const float sepW = measureAsciiWidth(sepText, pillScale);
+        const float caretW = 1.5f;
+
+        float totalW = pillPadX * 2.0f + prefixW;
+        const uint8_t count = (std::min)(numOverlaySnap.slotCount, static_cast<uint8_t>(3));
+        for (uint8_t i = 0; i < count; ++i) {
+            if (i > 0) totalW += sepW;
+            totalW += measureAsciiWidth(numOverlaySnap.slots[i].label, pillScale) + 2.0f;
+            totalW += std::max(measureAsciiWidth(numOverlaySnap.slots[i].text, pillScale), 18.0f);
+            if (i == numOverlaySnap.activeSlot) totalW += caretW + 2.0f;
+        }
+        totalW = std::ceil(totalW);
+
+        const float belowOffsetY = iconSizePx + 10.0f;
+        const float minY = topUITotalHeightPx + 2.0f;
+        const float maxY = std::max(minY, H - statusBarHeightPx - pillH - 2.0f);
+        const float pillX = std::clamp(
+            std::round(input.mouseX - totalW * 0.5f),
+            2.0f, std::max(2.0f, W - totalW - 2.0f));
+        const float pillY = std::clamp(
+            std::round(input.mouseY + belowOffsetY),
+            minY, maxY);
+
+        const uint32_t pillBg = 0xF8FFFFFFu;
+        const uint32_t pillBorder = numOverlaySnap.valid
+            ? uiActiveColors.actionLatchedPillBorder
+            : 0xFF2B2BE5u; // Red in ABGR when invalid
+        pushRect(pillX, pillY, totalW, pillH, pillBg);
+        pushRect(pillX, pillY, totalW, 1.0f, pillBorder);
+        pushRect(pillX, pillY + pillH - 1.0f, totalW, 1.0f, pillBorder);
+        pushRect(pillX, pillY, 1.0f, pillH, pillBorder);
+        pushRect(pillX + totalW - 1.0f, pillY, 1.0f, pillH, pillBorder);
+
+        const float baseY = textBaselineY(pillY + 1.0f, pillH - 2.0f, pillScale);
+        const uint32_t labelColor = 0xFF666666u;
+        const uint32_t liveColor = 0xFF888888u;
+        const uint32_t errColor = 0xFF2B2BE5u;
+        const bool caretVisible = ((GetTickCount64() / 500ULL) % 2ULL) == 0ULL;
+
+        float curX = pillX + pillPadX;
+        if (prefix[0]) {
+            PushWidgetText(ctx, uiRes, curX, baseY, prefix, prefixW + 2.0f, labelColor, pillScale);
+            curX += prefixW;
+        }
+        for (uint8_t i = 0; i < count; ++i) {
+            if (i > 0) {
+                PushWidgetText(ctx, uiRes, curX, baseY, sepText, sepW + 2.0f, labelColor, pillScale);
+                curX += sepW;
+            }
+            const DirectNumericSlotSnapshot& slot = numOverlaySnap.slots[i];
+            const float lblW = measureAsciiWidth(slot.label, pillScale);
+            PushWidgetText(ctx, uiRes, curX, baseY, slot.label, lblW + 2.0f, labelColor, pillScale);
+            curX += lblW + 2.0f;
+
+            const bool isActive = (i == numOverlaySnap.activeSlot);
+            const uint32_t valColor = !slot.valid ? errColor :
+                ((slot.locked || isActive) ? uiActiveColors.actionText : liveColor);
+            const float valW = measureAsciiWidth(slot.text, pillScale);
+            PushWidgetText(ctx, uiRes, curX, baseY, slot.text, valW + 2.0f, valColor, pillScale);
+            curX += std::max(valW, 18.0f);
+            if (isActive) {
+                if (caretVisible) {
+                    const float caretH = std::max(10.0f, pillH - 6.0f);
+                    pushRect(std::round(curX), std::round(pillY + (pillH - caretH) * 0.5f),
+                        caretW, caretH, uiActiveColors.actionText);
+                }
+                curX += caretW + 2.0f;
+            }
+        }
+    }
+
     // Bottom status bar: active tool & short prompt (read lock-free from per-tab atomics).
     if (statusBarHeightPx > 0.0f && H > topUITotalHeightPx + statusBarHeightPx) {
         const float barY = H - statusBarHeightPx;
@@ -4109,8 +4214,28 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             statusLine += "   |   ";
             statusLine += activeToolHint;
         }
+
+        float rightReserveW = 0.0f;
+        char coordBuf[128]{};
+        if (hasNumOverlaySnap && numOverlaySnap.hasHoverCoord &&
+            numOverlaySnap.subTabSlot == numOverlayRenderSlot) {
+            auto cleanZero = [](double v) { return std::abs(v) < 0.005 ? 0.0 : v; };
+            if (numOverlaySnap.is3D) {
+                std::snprintf(coordBuf, sizeof(coordBuf), "X: %.2f   Y: %.2f   Z: %.2f",
+                    cleanZero(numOverlaySnap.hoverX), cleanZero(numOverlaySnap.hoverY), cleanZero(numOverlaySnap.hoverZ));
+            } else {
+                std::snprintf(coordBuf, sizeof(coordBuf), "X: %.2f   Y: %.2f",
+                    cleanZero(numOverlaySnap.hoverX), cleanZero(numOverlaySnap.hoverY));
+            }
+            const float coordW = measureAsciiWidth(coordBuf, textScaleStatus);
+            const float coordX = std::max(padX, W - padX - coordW);
+            PushWidgetText(ctx, uiRes, coordX, baseY, coordBuf, coordW + 2.0f,
+                uiActiveColors.actionText, textScaleStatus);
+            rightReserveW = coordW + 16.0f;
+        }
+
         PushWidgetText(ctx, uiRes, padX, baseY, statusLine.c_str(),
-            std::max(20.0f, W - 2.0f * padX), uiActiveColors.actionText, textScaleStatus);
+            std::max(20.0f, W - 2.0f * padX - rightReserveW), uiActiveColors.actionText, textScaleStatus);
 
         window.bottomOverlayHeightPx.store(
             static_cast<uint32_t>(std::lround(statusBarHeightPx)), std::memory_order_release);
