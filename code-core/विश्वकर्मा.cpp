@@ -2669,6 +2669,7 @@ static bool HandleZoomWindowInput(DATASETTAB& tab, const ACTION_DETAILS& input) 
          tab.cad2d->pointCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->trimMode.load(std::memory_order_acquire) ||
          tab.cad2d->extendMode.load(std::memory_order_acquire) ||
+         tab.cad2d->stretchMode.load(std::memory_order_acquire) ||
          tab.cad2d->dimensionCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->radiusDimCreationMode.load(std::memory_order_acquire) ||
          tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) ||
@@ -3487,6 +3488,9 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_TRANSFORM2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginTransform2D(*myTab, static_cast<Cad2DTransformKind>(nextWorkTODO.x));
+            } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_STRETCH2D) {
+                CancelPrimitive3DPlacement(*myTab);
+                Cad2DBeginStretch2D(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::EXPLODE_SELECTION2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DExplodeSelection(*myTab);

@@ -240,6 +240,7 @@ void Cad2DBeginChamfer2D(DATASETTAB& tab);
 // Arms a selection transform (Cad2DTransformKind) on the active Page2D. No-op when the 2D
 // selection is empty. The following clicks are consumed by Cad2DHandleInput; ESC cancels.
 void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind);
+void Cad2DBeginStretch2D(DATASETTAB& tab);
 void Cad2DExplodeSelection(DATASETTAB& tab);
 void Cad2DBeginTrim2D(DATASETTAB& tab);
 void Cad2DBeginExtend2D(DATASETTAB& tab);

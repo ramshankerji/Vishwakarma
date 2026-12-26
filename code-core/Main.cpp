@@ -674,6 +674,8 @@ void ProcessPendingUIActions() {
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_SCALE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRANSFORM2D,
                 static_cast<int>(Cad2DTransformKind::Scale));
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_STRETCH)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_STRETCH2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_TRIM)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRIM2D);
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXTEND)) {

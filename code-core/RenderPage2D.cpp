@@ -1407,6 +1407,12 @@ void ClearLineCreationState(DATASETTAB& tab) {
     storage.transform2DP1YCU.store(0.0, std::memory_order_release);
     storage.transform2DP2XCU.store(0.0, std::memory_order_release);
     storage.transform2DP2YCU.store(0.0, std::memory_order_release);
+    storage.stretchMode.store(false, std::memory_order_release);
+    storage.stretchStep.store(0, std::memory_order_release);
+    storage.stretchP1XCU.store(0.0, std::memory_order_release);
+    storage.stretchP1YCU.store(0.0, std::memory_order_release);
+    storage.stretchWindowDragging = false;
+    storage.stretchTargets.clear();
     storage.marqueeActive.store(false, std::memory_order_release);
     storage.marqueePending = false;
 }
@@ -2862,6 +2868,15 @@ void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind) {
     tab.cad2d->transform2DKind.store(static_cast<uint32_t>(kind), std::memory_order_release);
 }
 
+void Cad2DBeginStretch2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    const bool wasArmed = tab.cad2d->stretchMode.load(std::memory_order_acquire);
+    ClearLineCreationState(tab);
+    if (wasArmed) return; // Clicking the ribbon button while armed toggles off.
+    tab.cad2d->stretchMode.store(true, std::memory_order_release);
+    tab.cad2d->stretchStep.store(0, std::memory_order_release);
+}
+
 // Random user-visible asset number (6 digits), unique within this tab's definitions.
 // Caller must hold *tab.storageObjectsMutex.
 static uint32_t GenerateUniqueAssetNumberLocked(const DATASETTAB& tab) {
@@ -3796,6 +3811,11 @@ bool Cad2DSnapAnchorLocked(const TabCad2DStorage& s, double& outX, double& outY)
                 s.transform2DP1YCU.load(std::memory_order_acquire));
         }
     }
+    if (s.stretchMode.load(std::memory_order_acquire) &&
+        s.stretchStep.load(std::memory_order_acquire) >= 3) {
+        return take(s.stretchP1XCU.load(std::memory_order_acquire),
+            s.stretchP1YCU.load(std::memory_order_acquire));
+    }
     return false;
 }
 
@@ -4102,6 +4122,7 @@ void AppendTransformPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, dou
 // Forward declarations for Trim/Extend CPU helpers (defined right after marquee selection).
 void AppendTrimHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU, Cad2DPreviewGpu& out);
 void AppendExtendHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU, Cad2DPreviewGpu& out);
+void AppendStretchPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU, Cad2DPreviewGpu& out);
 
 Cad2DDimensionKind InferDimensionKind(double p1x, double p1y, double p2x, double p2y,
     double cursorX, double cursorY, bool shiftDown) {
@@ -4665,6 +4686,9 @@ void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
     }
     else if (s.transform2DKind.load(std::memory_order_acquire) != 0) {
         AppendTransformPreview(tab, s, xCU, yCU, *out);
+    }
+    else if (s.stretchMode.load(std::memory_order_acquire)) {
+        AppendStretchPreview(tab, s, xCU, yCU, *out);
     }
 
     if (out->Empty()) {
@@ -6997,6 +7021,860 @@ void HandleTransform2DClick(DATASETTAB& tab, double xCU, double yCU) {
     s.transform2DStep.store(0, std::memory_order_release);
 }
 
+// ---- Page2D Stretch (Commands::EDIT_STRETCH) ---------------------------------------------------
+// Pure geometry helpers shared verbatim between live preview and commit so preview == commit.
+
+bool MatchEntryEnclosedInBox2D(const StoredObject2D& entry, const Cad2DBox2D& box) {
+    switch (entry.objectType) {
+    case VishwakarmaStorage::ObjectType::Line2D: {
+        const auto& r = *static_cast<const Cad2DLineRecordCPU*>(entry.object);
+        return PointInBox2D(r.x1, r.y1, box) && PointInBox2D(r.x2, r.y2, box);
+    }
+    case VishwakarmaStorage::ObjectType::Polyline2D: {
+        const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(entry.object);
+        const Cad2DPoint2D* pts = r.points.data();
+        const uint32_t cnt = r.points.count();
+        if (cnt == 0) return false;
+        for (uint32_t i = 0; i < cnt; ++i) {
+            if (!PointInBox2D(pts[i].x, pts[i].y, box)) return false;
+        }
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Polygon2D: {
+        const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(entry.object);
+        if (r.radius <= 0.0) return false;
+        const uint32_t n = std::clamp(r.lineSegmentCount, 3u, 16u);
+        Cad2DDouble2 corners[16]{};
+        const double step = 360.0 / static_cast<double>(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const double a = (r.rotationDegrees + step * i) * kDegreesToRadians;
+            corners[i] = { r.centerX + std::sin(a) * r.radius,
+                           r.centerY + std::cos(a) * r.radius };
+        }
+        return ConvexPolyMatchesBox2D(corners, n, box, false);
+    }
+    case VishwakarmaStorage::ObjectType::Rectangle2D: {
+        const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
+        if (r.width <= 0.0 || r.height <= 0.0) return false;
+        Cad2DDouble2 corners[4]{};
+        ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+        return ConvexPolyMatchesBox2D(corners, 4, box, false);
+    }
+    case VishwakarmaStorage::ObjectType::Point2D: {
+        const auto& r = *static_cast<const Cad2DPointRecordCPU*>(entry.object);
+        return PointInBox2D(r.x, r.y, box);
+    }
+    case VishwakarmaStorage::ObjectType::Circle2D: {
+        const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(entry.object);
+        if (r.radius <= 0.0) return false;
+        return (r.centerX - r.radius >= box.minX) &&
+               (r.centerX + r.radius <= box.maxX) &&
+               (r.centerY - r.radius >= box.minY) &&
+               (r.centerY + r.radius <= box.maxY);
+    }
+    case VishwakarmaStorage::ObjectType::Ellipse2D: {
+        const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(entry.object);
+        if (r.radiusX <= 0.0 || r.radiusY <= 0.0) return false;
+        return SampleConicMatchesBox2D(r.centerX, r.centerY, r.radiusX, r.radiusY,
+            r.rotationRadians, false, 0.0, 0.0, 0.0, 0.0, box, false);
+    }
+    case VishwakarmaStorage::ObjectType::Arc2D: {
+        const auto& r = *static_cast<const Cad2DArcRecordCPU*>(entry.object);
+        if (r.radiusX <= 0.0 || r.radiusY <= 0.0) return false;
+        return SampleConicMatchesBox2D(r.centerX, r.centerY, r.radiusX, r.radiusY,
+            r.rotationRadians, true, r.startX, r.startY, r.endX, r.endY, box, false);
+    }
+    case VishwakarmaStorage::ObjectType::Text2D: {
+        const auto& r = *static_cast<const Cad2DTextRecordCPU*>(entry.object);
+        Cad2DDouble2 corners[4]{};
+        ComputeText2DCorners(r, corners);
+        return ConvexPolyMatchesBox2D(corners, 4, box, false);
+    }
+    case VishwakarmaStorage::ObjectType::Dimension2D: {
+        const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+        std::vector<Cad2DLineGPURecord> segs;
+        BuildDimension2DGeometry(r.kind, r.p1X, r.p1Y, r.p2X, r.p2Y, r.dimLineX, r.dimLineY,
+            r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+            r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, nullptr);
+        if (segs.empty()) return false;
+        for (const auto& sg : segs) {
+            if (!PointInBox2D(sg.x1, sg.y1, box) || !PointInBox2D(sg.x2, sg.y2, box)) return false;
+        }
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Leader2D: {
+        const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+        const Cad2DPoint2D* pts = r.points.data();
+        const uint32_t cnt = r.points.count();
+        if (cnt < 2) return false;
+        for (uint32_t i = 0; i < cnt; ++i) {
+            if (!PointInBox2D(pts[i].x, pts[i].y, box)) return false;
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool StretchLineGeometry(const Cad2DLineRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly,
+    double& ox1, double& oy1, double& ox2, double& oy2) {
+    const bool in1 = translateOnly || PointInBox2D(r.x1, r.y1, box);
+    const bool in2 = translateOnly || PointInBox2D(r.x2, r.y2, box);
+    if (!in1 && !in2) return false;
+    ox1 = in1 ? (r.x1 + dx) : r.x1;
+    oy1 = in1 ? (r.y1 + dy) : r.y1;
+    ox2 = in2 ? (r.x2 + dx) : r.x2;
+    oy2 = in2 ? (r.y2 + dy) : r.y2;
+    return std::hypot(ox2 - ox1, oy2 - oy1) > 1.0e-9;
+}
+
+bool StretchPolylineGeometry(const Cad2DPolylineRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly, std::vector<Cad2DPoint2D>& outPoints) {
+    const uint32_t cnt = r.points.count();
+    const Cad2DPoint2D* pts = r.points.data();
+    if (cnt < 2 || !pts) return false;
+    outPoints.resize(cnt);
+    bool anyMoved = false;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (translateOnly || PointInBox2D(pts[i].x, pts[i].y, box)) {
+            outPoints[i] = { pts[i].x + dx, pts[i].y + dy };
+            anyMoved = true;
+        } else {
+            outPoints[i] = pts[i];
+        }
+    }
+    return anyMoved;
+}
+
+bool StretchRectangleGeometry(const Cad2DRectangleRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly,
+    double& ocx, double& ocy, double& ow, double& oh, double& orot) {
+    if (r.width <= 0.0 || r.height <= 0.0) return false;
+    ocx = r.centerX; ocy = r.centerY; ow = r.width; oh = r.height; orot = r.rotationRadians;
+    if (translateOnly) {
+        ocx = r.centerX + dx;
+        ocy = r.centerY + dy;
+        return true;
+    }
+    Cad2DDouble2 corners[4]{};
+    ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (PointInBox2D(corners[i].x, corners[i].y, box)) mask |= (1u << i);
+    }
+    if (mask == 0) return false;
+    if (mask == 0xFu) {
+        ocx = r.centerX + dx;
+        ocy = r.centerY + dy;
+        return true;
+    }
+    if (mask == 0x5u || mask == 0xAu) {
+        // Two diagonally opposite corners: translate only if center is also inside.
+        if (!PointInBox2D(r.centerX, r.centerY, box)) return false;
+        ocx = r.centerX + dx;
+        ocy = r.centerY + dy;
+        return true;
+    }
+
+    const double c = std::cos(r.rotationRadians);
+    const double s = std::sin(r.rotationRadians);
+    const double dU = dx * c + dy * s;
+    const double dV = -dx * s + dy * c;
+    double uLo = -r.width * 0.5;
+    double uHi = r.width * 0.5;
+    double vLo = -r.height * 0.5;
+    double vHi = r.height * 0.5;
+
+    switch (mask) {
+    // 2 adjacent corners (1 edge): move that edge along its normal local axis.
+    case 0x3u: vLo += dV; break; // c0, c1 (-V edge)
+    case 0x6u: uHi += dU; break; // c1, c2 (+U edge)
+    case 0xCu: vHi += dV; break; // c2, c3 (+V edge)
+    case 0x9u: uLo += dU; break; // c3, c0 (-U edge)
+    // 1 corner captured: move its two incident bounds, keeping opposite corner fixed.
+    case 0x1u: uLo += dU; vLo += dV; break; // c0 (-U, -V)
+    case 0x2u: uHi += dU; vLo += dV; break; // c1 (+U, -V)
+    case 0x4u: uHi += dU; vHi += dV; break; // c2 (+U, +V)
+    case 0x8u: uLo += dU; vHi += dV; break; // c3 (-U, +V)
+    // 3 corners captured: keep the 1 outside corner anchored, move opposite bounds.
+    case 0xEu: uHi += dU; vHi += dV; break; // c0 anchored
+    case 0xDu: uLo += dU; vHi += dV; break; // c1 anchored
+    case 0xBu: uLo += dU; vLo += dV; break; // c2 anchored
+    case 0x7u: uHi += dU; vLo += dV; break; // c3 anchored
+    default: return false;
+    }
+
+    const double newW = std::abs(uHi - uLo);
+    const double newH = std::abs(vHi - vLo);
+    if (newW <= 1.0e-6 || newH <= 1.0e-6) return false;
+    const double midU = 0.5 * (uLo + uHi);
+    const double midV = 0.5 * (vLo + vHi);
+    ocx = r.centerX + midU * c - midV * s;
+    ocy = r.centerY + midU * s + midV * c;
+    ow = newW;
+    oh = newH;
+    return true;
+}
+
+bool StretchPolygonGeometry(const Cad2DPolygonRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly, double& ocx, double& ocy) {
+    if (r.radius <= 0.0) return false;
+    bool move = translateOnly || PointInBox2D(r.centerX, r.centerY, box);
+    if (!move) {
+        const uint32_t n = std::clamp(r.lineSegmentCount, 3u, 16u);
+        const double step = 360.0 / static_cast<double>(n);
+        move = true;
+        for (uint32_t i = 0; i < n; ++i) {
+            const double a = (r.rotationDegrees + step * i) * kDegreesToRadians;
+            if (!PointInBox2D(r.centerX + std::sin(a) * r.radius,
+                              r.centerY + std::cos(a) * r.radius, box)) {
+                move = false;
+                break;
+            }
+        }
+    }
+    if (!move) return false;
+    ocx = r.centerX + dx;
+    ocy = r.centerY + dy;
+    return true;
+}
+
+bool StretchArcGeometry(const Cad2DArcRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly,
+    double& ocx, double& ocy, double& orx, double& ory, double& orot,
+    double& osx, double& osy, double& oex, double& oey) {
+    if (r.radiusX <= kMinCurveRadiusCU || r.radiusY <= kMinCurveRadiusCU) return false;
+    ocx = r.centerX; ocy = r.centerY; orx = r.radiusX; ory = r.radiusY; orot = r.rotationRadians;
+    osx = r.startX; osy = r.startY; oex = r.endX; oey = r.endY;
+
+    const bool inCenter = PointInBox2D(r.centerX, r.centerY, box);
+    const bool inStart = PointInBox2D(r.startX, r.startY, box);
+    const bool inEnd = PointInBox2D(r.endX, r.endY, box);
+    if (translateOnly || (inStart && inEnd) || (inCenter && !inStart && !inEnd)) {
+        ocx = r.centerX + dx; ocy = r.centerY + dy;
+        osx = r.startX + dx;  osy = r.startY + dy;
+        oex = r.endX + dx;    oey = r.endY + dy;
+        return true;
+    }
+    if (!inStart && !inEnd) return false;
+
+    // Exactly one endpoint is inside: 3-point circumcircle refit in aspect-normalized local space
+    // through (newStart, oldArcMidpoint, newEnd), preserving rotation and aspect ratio.
+    const double c = std::cos(r.rotationRadians);
+    const double s = std::sin(r.rotationRadians);
+    const double aspect = r.radiusY / r.radiusX;
+    auto toNorm = [&](double wx, double wy) -> Cad2DDouble2 {
+        const double ex = wx - r.centerX;
+        const double ey = wy - r.centerY;
+        const double lx = ex * c + ey * s;
+        const double ly = (-ex * s + ey * c) / aspect;
+        return { lx, ly };
+    };
+    const Cad2DDouble2 oldStartN = toNorm(r.startX, r.startY);
+    const Cad2DDouble2 oldEndN = toNorm(r.endX, r.endY);
+    const double a0 = std::atan2(oldStartN.y, oldStartN.x);
+    const double a1 = std::atan2(oldEndN.y, oldEndN.x);
+    double sweep = a1 - a0;
+    while (sweep <= 0.0) sweep += 2.0 * kPi2D;
+    const double aMid = a0 + 0.5 * sweep;
+    const Cad2DDouble2 p1{ r.radiusX * std::cos(aMid), r.radiusX * std::sin(aMid) };
+
+    const double nsx = inStart ? (r.startX + dx) : r.startX;
+    const double nsy = inStart ? (r.startY + dy) : r.startY;
+    const double nex = inEnd ? (r.endX + dx) : r.endX;
+    const double ney = inEnd ? (r.endY + dy) : r.endY;
+    const Cad2DDouble2 p0 = toNorm(nsx, nsy);
+    const Cad2DDouble2 p2 = toNorm(nex, ney);
+
+    const double denom = 2.0 * (p0.x * (p1.y - p2.y) + p1.x * (p2.y - p0.y) + p2.x * (p0.y - p1.y));
+    if (std::abs(denom) <= 1.0e-9) return false;
+    const double p0Sq = p0.x * p0.x + p0.y * p0.y;
+    const double p1Sq = p1.x * p1.x + p1.y * p1.y;
+    const double p2Sq = p2.x * p2.x + p2.y * p2.y;
+    const double ux = (p0Sq * (p1.y - p2.y) + p1Sq * (p2.y - p0.y) + p2Sq * (p0.y - p1.y)) / denom;
+    const double uy = (p0Sq * (p2.x - p1.x) + p1Sq * (p0.x - p2.x) + p2Sq * (p1.x - p0.x)) / denom;
+    const double newRx = std::hypot(p0.x - ux, p0.y - uy);
+    const double newRy = newRx * aspect;
+    if (!std::isfinite(newRx) || !std::isfinite(newRy) ||
+        newRx <= kMinCurveRadiusCU || newRy <= kMinCurveRadiusCU ||
+        newRx > 1.0e8 || newRy > 1.0e8) {
+        return false;
+    }
+
+    const double localCx = ux;
+    const double localCy = uy * aspect;
+    ocx = r.centerX + localCx * c - localCy * s;
+    ocy = r.centerY + localCx * s + localCy * c;
+    orx = newRx;
+    ory = newRy;
+
+    auto wrap2Pi = [](double a) {
+        double w = std::fmod(a, 2.0 * kPi2D);
+        if (w < 0.0) w += 2.0 * kPi2D;
+        return w;
+    };
+    const double t0 = std::atan2(p0.y - uy, p0.x - ux);
+    const double t1 = std::atan2(p1.y - uy, p1.x - ux);
+    const double t2 = std::atan2(p2.y - uy, p2.x - ux);
+    if (wrap2Pi(t1 - t0) <= wrap2Pi(t2 - t0)) {
+        osx = nsx; osy = nsy; oex = nex; oey = ney;
+    } else {
+        osx = nex; osy = ney; oex = nsx; oey = nsy;
+    }
+    return true;
+}
+
+bool StretchDimensionGeometry(const Cad2DDimensionRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly,
+    double& op1x, double& op1y, double& op2x, double& op2y, double& odlx, double& odly) {
+    const bool in1 = translateOnly || PointInBox2D(r.p1X, r.p1Y, box);
+    const bool in2 = translateOnly || PointInBox2D(r.p2X, r.p2Y, box);
+    const bool inDL = translateOnly || PointInBox2D(r.dimLineX, r.dimLineY, box);
+    if (!in1 && !in2 && !inDL) return false;
+    op1x = in1 ? (r.p1X + dx) : r.p1X;
+    op1y = in1 ? (r.p1Y + dy) : r.p1Y;
+    op2x = in2 ? (r.p2X + dx) : r.p2X;
+    op2y = in2 ? (r.p2Y + dy) : r.p2Y;
+    odlx = inDL ? (r.dimLineX + dx) : r.dimLineX;
+    odly = inDL ? (r.dimLineY + dy) : r.dimLineY;
+    return true;
+}
+
+bool StretchLeaderGeometry(const Cad2DLeaderRecordCPU& r, const Cad2DBox2D& box,
+    double dx, double dy, bool translateOnly, std::vector<Cad2DPoint2D>& outPoints) {
+    const uint32_t cnt = r.points.count();
+    const Cad2DPoint2D* pts = r.points.data();
+    if (cnt < 2 || !pts) return false;
+    outPoints.resize(cnt);
+    bool anyMoved = false;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (translateOnly || PointInBox2D(pts[i].x, pts[i].y, box)) {
+            outPoints[i] = { pts[i].x + dx, pts[i].y + dy };
+            anyMoved = true;
+        } else {
+            outPoints[i] = pts[i];
+        }
+    }
+    return anyMoved;
+}
+
+bool FinalizeStretch2DWindow(DATASETTAB& tab, double axCU, double ayCU, double bxCU, double byCU) {
+    if (!tab.cad2d || !tab.storageObjectsMutex) return false;
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return false;
+
+    const Cad2DBox2D box{
+        (std::min)(axCU, bxCU), (std::min)(ayCU, byCU),
+        (std::max)(axCU, bxCU), (std::max)(ayCU, byCU)
+    };
+    if ((box.maxX - box.minX) <= 1.0e-9 && (box.maxY - box.minY) <= 1.0e-9) {
+        s.stretchTargets.clear();
+        s.stretchStep.store(0, std::memory_order_release);
+        return false;
+    }
+
+    std::vector<TabCad2DStorage::Stretch2DTarget> targets;
+    std::unordered_map<uint64_t, bool> insertAllEnclosed;
+    std::unordered_map<uint64_t, std::vector<TabCad2DStorage::Stretch2DTarget>> insertMembers;
+
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted || entry.object->memoryIDContainer != container) {
+                continue;
+            }
+            if (!VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
+
+            const uint16_t li = LayerIndexOfObject(entry.objectType, entry.object);
+            const bool layerBlocked = IsObjectLayerHiddenLocked(tab, entry.object, li) ||
+                                      IsObjectLayerLockedLocked(tab, entry.object, li);
+
+            const uint64_t genId = entry.object->memoryIDGenerator;
+            bool isAssetMember = false;
+            if (genId != 0) {
+                ResolvedObject parent = FindGeometryObject2D(tab, genId);
+                isAssetMember = parent && !parent.object->isDeleted &&
+                    parent.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert;
+            }
+
+            if (isAssetMember) {
+                if (layerBlocked) {
+                    insertAllEnclosed[genId] = false;
+                    continue;
+                }
+                const bool enclosed = MatchEntryEnclosedInBox2D(entry, box);
+                auto it = insertAllEnclosed.find(genId);
+                if (it == insertAllEnclosed.end()) insertAllEnclosed[genId] = enclosed;
+                else if (!enclosed) it->second = false;
+                insertMembers[genId].push_back({ entry.memoryId, entry.objectType, true });
+                continue;
+            }
+
+            if (layerBlocked) continue;
+
+            switch (entry.objectType) {
+            case VishwakarmaStorage::ObjectType::Line2D: {
+                const auto& r = *static_cast<const Cad2DLineRecordCPU*>(entry.object);
+                if (PointInBox2D(r.x1, r.y1, box) || PointInBox2D(r.x2, r.y2, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, false });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Polyline2D: {
+                const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                const uint32_t cnt = r.points.count();
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    if (PointInBox2D(pts[i].x, pts[i].y, box)) {
+                        targets.push_back({ entry.memoryId, entry.objectType, false });
+                        break;
+                    }
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Point2D: {
+                const auto& r = *static_cast<const Cad2DPointRecordCPU*>(entry.object);
+                if (PointInBox2D(r.x, r.y, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, true });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Rectangle2D: {
+                const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
+                if (r.width > 0.0 && r.height > 0.0) {
+                    Cad2DDouble2 corners[4]{};
+                    ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                    bool anyIn = false;
+                    for (int i = 0; i < 4; ++i) {
+                        if (PointInBox2D(corners[i].x, corners[i].y, box)) { anyIn = true; break; }
+                    }
+                    if (anyIn) targets.push_back({ entry.memoryId, entry.objectType, false });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Polygon2D: {
+                const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(entry.object);
+                double ocx = 0.0, ocy = 0.0;
+                if (StretchPolygonGeometry(r, box, 0.0, 0.0, false, ocx, ocy)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, true });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Circle2D: {
+                const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(entry.object);
+                if (r.radius > 0.0 && PointInBox2D(r.centerX, r.centerY, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, true });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Ellipse2D: {
+                const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(entry.object);
+                if (r.radiusX > 0.0 && r.radiusY > 0.0 && PointInBox2D(r.centerX, r.centerY, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, true });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Arc2D: {
+                const auto& r = *static_cast<const Cad2DArcRecordCPU*>(entry.object);
+                if (r.radiusX > kMinCurveRadiusCU && r.radiusY > kMinCurveRadiusCU &&
+                    (PointInBox2D(r.centerX, r.centerY, box) ||
+                     PointInBox2D(r.startX, r.startY, box) ||
+                     PointInBox2D(r.endX, r.endY, box))) {
+                    targets.push_back({ entry.memoryId, entry.objectType, false });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Text2D: {
+                if (MatchEntryEnclosedInBox2D(entry, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, true });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(entry.object);
+                if (PointInBox2D(r.p1X, r.p1Y, box) ||
+                    PointInBox2D(r.p2X, r.p2Y, box) ||
+                    PointInBox2D(r.dimLineX, r.dimLineY, box)) {
+                    targets.push_back({ entry.memoryId, entry.objectType, false });
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                const uint32_t cnt = r.points.count();
+                if (cnt >= 2 && pts) {
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        if (PointInBox2D(pts[i].x, pts[i].y, box)) {
+                            targets.push_back({ entry.memoryId, entry.objectType, false });
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+
+        // Asset2DInsert translates as a whole only when ALL live members are wholly enclosed.
+        for (const auto& [genId, allEnclosed] : insertAllEnclosed) {
+            if (!allEnclosed) continue;
+            auto mit = insertMembers.find(genId);
+            if (mit == insertMembers.end() || mit->second.empty()) continue;
+            targets.push_back({ genId, VishwakarmaStorage::ObjectType::Asset2DInsert, true });
+            for (const auto& m : mit->second) {
+                targets.push_back(m);
+            }
+        }
+    }
+
+    if (targets.empty()) {
+        s.stretchTargets.clear();
+        s.stretchStep.store(0, std::memory_order_release);
+        return false;
+    }
+
+    s.stretchBoxMinXCU = box.minX;
+    s.stretchBoxMinYCU = box.minY;
+    s.stretchBoxMaxXCU = box.maxX;
+    s.stretchBoxMaxYCU = box.maxY;
+    s.stretchTargets = std::move(targets);
+    s.stretchStep.store(2, std::memory_order_release);
+    return true;
+}
+
+void AppendStretchPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, double yCU,
+    Cad2DPreviewGpu& out) {
+    if (!tab.storageObjectsMutex) return;
+    const uint32_t step = s.stretchStep.load(std::memory_order_acquire);
+
+    auto appendBox = [&](double x0, double y0, double x1, double y1) {
+        const double w = std::abs(x1 - x0);
+        const double h = std::abs(y1 - y0);
+        if (w <= 1.0e-6 && h <= 1.0e-6) return;
+        const uint32_t boxColor = 0xFF45A028u; // Green crossing-window hue (ABGR)
+        out.lines.push_back(ToGpuLineRecord(x0, y0, x1, y0, 1.0f, Cad2DLineWeightMode::ScreenPixel, boxColor, Cad2DLineType::Dashed));
+        out.lines.push_back(ToGpuLineRecord(x1, y0, x1, y1, 1.0f, Cad2DLineWeightMode::ScreenPixel, boxColor, Cad2DLineType::Dashed));
+        out.lines.push_back(ToGpuLineRecord(x1, y1, x0, y1, 1.0f, Cad2DLineWeightMode::ScreenPixel, boxColor, Cad2DLineType::Dashed));
+        out.lines.push_back(ToGpuLineRecord(x0, y1, x0, y0, 1.0f, Cad2DLineWeightMode::ScreenPixel, boxColor, Cad2DLineType::Dashed));
+    };
+
+    if (step == 1) {
+        appendBox(s.stretchCorner1XCU, s.stretchCorner1YCU, xCU, yCU);
+        return;
+    }
+    if (step == 2) {
+        appendBox(s.stretchBoxMinXCU, s.stretchBoxMinYCU, s.stretchBoxMaxXCU, s.stretchBoxMaxYCU);
+        return;
+    }
+    if (step != 3 || s.stretchTargets.empty()) return;
+
+    const double p1x = s.stretchP1XCU.load(std::memory_order_acquire);
+    const double p1y = s.stretchP1YCU.load(std::memory_order_acquire);
+    const double dx = xCU - p1x;
+    const double dy = yCU - p1y;
+    if (std::hypot(dx, dy) <= 1.0e-9) {
+        appendBox(s.stretchBoxMinXCU, s.stretchBoxMinYCU, s.stretchBoxMaxXCU, s.stretchBoxMaxYCU);
+        return;
+    }
+
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    const Cad2DBox2D box{ s.stretchBoxMinXCU, s.stretchBoxMinYCU, s.stretchBoxMaxXCU, s.stretchBoxMaxYCU };
+
+    out.lines.push_back(MakePreviewLineGpu(p1x, p1y, xCU, yCU));
+
+    std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+    std::vector<Cad2DPoint2D> polyPts;
+    for (const auto& t : s.stretchTargets) {
+        if (t.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) continue;
+        ResolvedObject res = FindGeometryObject2D(tab, t.objectId);
+        if (!res || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
+        switch (res.objectType) {
+        case VishwakarmaStorage::ObjectType::Line2D: {
+            const auto& r = *static_cast<const Cad2DLineRecordCPU*>(res.object);
+            double x1, y1, x2, y2;
+            if (StretchLineGeometry(r, box, dx, dy, t.translateOnly, x1, y1, x2, y2)) {
+                out.lines.push_back(ToGpuLineRecord(x1, y1, x2, y2,
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Polyline2D: {
+            const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
+            if (StretchPolylineGeometry(r, box, dx, dy, t.translateOnly, polyPts)) {
+                AppendPolylineLineRecords(polyPts.data(), static_cast<uint32_t>(polyPts.size()),
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines,
+                    Cad2DLineType::Solid, r.isClosed != 0);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Polygon2D: {
+            const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
+            double cx, cy;
+            if (StretchPolygonGeometry(r, box, dx, dy, t.translateOnly, cx, cy)) {
+                AppendPolygonLineRecords(cx, cy, r.radius, r.lineSegmentCount, r.rotationDegrees,
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Rectangle2D: {
+            const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
+            double cx, cy, w, h, rot;
+            if (StretchRectangleGeometry(r, box, dx, dy, t.translateOnly, cx, cy, w, h, rot)) {
+                AppendRectangleLineRecords(cx, cy, w, h, rot,
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Point2D: {
+            const auto& r = *static_cast<const Cad2DPointRecordCPU*>(res.object);
+            AppendPointLineRecords(r.x + dx, r.y + dy, r.sizePx, kCad2DPreviewColorABGR, out.lines);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Circle2D: {
+            const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
+            out.curves.push_back(ToGpuCircleRecord(r.centerX + dx, r.centerY + dy, r.radius,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Ellipse2D: {
+            const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
+            out.curves.push_back(ToGpuEllipseRecord(r.centerX + dx, r.centerY + dy, r.radiusX, r.radiusY,
+                r.rotationRadians, r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Arc2D: {
+            const auto& r = *static_cast<const Cad2DArcRecordCPU*>(res.object);
+            double cx, cy, rx, ry, rot, sx, sy, ex, ey;
+            if (StretchArcGeometry(r, box, dx, dy, t.translateOnly, cx, cy, rx, ry, rot, sx, sy, ex, ey)) {
+                out.curves.push_back(ToGpuArcRecord(cx, cy, rx, ry, rot, sx, sy, ex, ey,
+                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Text2D: {
+            const auto& r = *static_cast<const Cad2DTextRecordCPU*>(res.object);
+            AppendTextGeometry(r.x + dx, r.y + dy, r.textHeightCU, r.rotationRadians, kCad2DPreviewColorABGR,
+                r.font, r.justification, r.xOffsetCU, r.yOffsetCU, r.text.view(),
+                out.textVertices, out.textIndices);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Dimension2D: {
+            const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+            double p1x2, p1y2, p2x2, p2y2, dlx2, dly2;
+            if (StretchDimensionGeometry(r, box, dx, dy, t.translateOnly, p1x2, p1y2, p2x2, p2y2, dlx2, dly2)) {
+                Dimension2DTextLayout lay{};
+                BuildDimension2DGeometry(r.kind, p1x2, p1y2, p2x2, p2y2, dlx2, dly2,
+                    r.textHeightCU, r.arrowSizeCU, r.textOverride.view(),
+                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                    &out.lines, &lay);
+                if (!lay.text.empty()) {
+                    AppendTextGeometry(lay.x, lay.y, r.textHeightCU, lay.rotationRadians, kCad2DPreviewColorABGR,
+                        0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+                }
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Leader2D: {
+            const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+            if (StretchLeaderGeometry(r, box, dx, dy, t.translateOnly, polyPts)) {
+                Dimension2DTextLayout lay{};
+                BuildLeader2DGeometry(polyPts.data(), static_cast<uint32_t>(polyPts.size()), r.text.view(),
+                    r.textHeightCU, r.arrowSizeCU,
+                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                    &out.lines, &lay);
+                if (!lay.text.empty()) {
+                    AppendTextGeometry(lay.x, lay.y, r.textHeightCU, 0.0f, kCad2DPreviewColorABGR,
+                        0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+void ApplyStretch2D(DATASETTAB& tab, double dx, double dy) {
+    if (!tab.cad2d || !tab.storageObjectsMutex) return;
+    if (std::hypot(dx, dy) <= 1.0e-9) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    if (s.stretchTargets.empty()) return;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+
+    const Cad2DBox2D box{ s.stretchBoxMinXCU, s.stretchBoxMinYCU, s.stretchBoxMaxXCU, s.stretchBoxMaxYCU };
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    bool needTextRebuild = false;
+    bool anyChanged = false;
+
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        TransactionBegin(tab, Commands::EDIT_STRETCH, TransactionKind::UserEdit);
+
+        auto emitModify = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
+            obj->dataVersion++;
+            anyChanged = true;
+            if (type == VishwakarmaStorage::ObjectType::Text2D) {
+                needTextRebuild = true;
+                return;
+            }
+            if (type == VishwakarmaStorage::ObjectType::Dimension2D ||
+                type == VishwakarmaStorage::ObjectType::Leader2D) {
+                needTextRebuild = true;
+            }
+            CommandToCopyThread2D cmd{};
+            if (BuildGpuCommandFor2DObject(tab, type, obj, true, cmd)) {
+                gpuCmds.push_back(std::move(cmd));
+            }
+        };
+
+        std::vector<Cad2DPoint2D> polyPts;
+        for (const auto& t : s.stretchTargets) {
+            ResolvedObject res = FindGeometryObject2D(tab, t.objectId);
+            if (!res || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
+            switch (res.objectType) {
+            case VishwakarmaStorage::ObjectType::Asset2DInsert: {
+                auto* ins = static_cast<Cad2DAssetInsertRecordCPU*>(res.object);
+                RecordObjectChange(tab, ins->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Asset2DInsert);
+                ins->x += dx;
+                ins->y += dy;
+                ins->dataVersion++;
+                anyChanged = true;
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Line2D: {
+                auto* r = static_cast<Cad2DLineRecordCPU*>(res.object);
+                double x1, y1, x2, y2;
+                if (!StretchLineGeometry(*r, box, dx, dy, t.translateOnly, x1, y1, x2, y2)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Line2D);
+                r->x1 = x1; r->y1 = y1; r->x2 = x2; r->y2 = y2;
+                emitModify(VishwakarmaStorage::ObjectType::Line2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Polyline2D: {
+                auto* r = static_cast<Cad2DPolylineRecordCPU*>(res.object);
+                if (!StretchPolylineGeometry(*r, box, dx, dy, t.translateOnly, polyPts)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polyline2D);
+                r->setPoints(polyPts);
+                emitModify(VishwakarmaStorage::ObjectType::Polyline2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Polygon2D: {
+                auto* r = static_cast<Cad2DPolygonRecordCPU*>(res.object);
+                double cx, cy;
+                if (!StretchPolygonGeometry(*r, box, dx, dy, t.translateOnly, cx, cy)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Polygon2D);
+                r->centerX = cx; r->centerY = cy;
+                emitModify(VishwakarmaStorage::ObjectType::Polygon2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Rectangle2D: {
+                auto* r = static_cast<Cad2DRectangleRecordCPU*>(res.object);
+                double cx, cy, w, h, rot;
+                if (!StretchRectangleGeometry(*r, box, dx, dy, t.translateOnly, cx, cy, w, h, rot)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Rectangle2D);
+                r->centerX = cx; r->centerY = cy; r->width = w; r->height = h; r->rotationRadians = rot;
+                emitModify(VishwakarmaStorage::ObjectType::Rectangle2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Point2D: {
+                auto* r = static_cast<Cad2DPointRecordCPU*>(res.object);
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Point2D);
+                r->x += dx; r->y += dy;
+                emitModify(VishwakarmaStorage::ObjectType::Point2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Circle2D: {
+                auto* r = static_cast<Cad2DCircleRecordCPU*>(res.object);
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Circle2D);
+                r->centerX += dx; r->centerY += dy;
+                emitModify(VishwakarmaStorage::ObjectType::Circle2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Ellipse2D: {
+                auto* r = static_cast<Cad2DEllipseRecordCPU*>(res.object);
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Ellipse2D);
+                r->centerX += dx; r->centerY += dy;
+                emitModify(VishwakarmaStorage::ObjectType::Ellipse2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Arc2D: {
+                auto* r = static_cast<Cad2DArcRecordCPU*>(res.object);
+                double cx, cy, rx, ry, rot, sx, sy, ex, ey;
+                if (!StretchArcGeometry(*r, box, dx, dy, t.translateOnly, cx, cy, rx, ry, rot, sx, sy, ex, ey)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Arc2D);
+                r->centerX = cx; r->centerY = cy; r->radiusX = rx; r->radiusY = ry; r->rotationRadians = rot;
+                r->startX = sx; r->startY = sy; r->endX = ex; r->endY = ey;
+                emitModify(VishwakarmaStorage::ObjectType::Arc2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Text2D: {
+                auto* r = static_cast<Cad2DTextRecordCPU*>(res.object);
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Text2D);
+                r->x += dx; r->y += dy;
+                emitModify(VishwakarmaStorage::ObjectType::Text2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                auto* r = static_cast<Cad2DDimensionRecordCPU*>(res.object);
+                double p1x, p1y, p2x, p2y, dlx, dly;
+                if (!StretchDimensionGeometry(*r, box, dx, dy, t.translateOnly, p1x, p1y, p2x, p2y, dlx, dly)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Dimension2D);
+                r->p1X = p1x; r->p1Y = p1y; r->p2X = p2x; r->p2Y = p2y; r->dimLineX = dlx; r->dimLineY = dly;
+                emitModify(VishwakarmaStorage::ObjectType::Dimension2D, r);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                auto* r = static_cast<Cad2DLeaderRecordCPU*>(res.object);
+                if (!StretchLeaderGeometry(*r, box, dx, dy, t.translateOnly, polyPts)) break;
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Leader2D);
+                r->setPoints(polyPts);
+                emitModify(VishwakarmaStorage::ObjectType::Leader2D, r);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+
+        if (anyChanged) TransactionCommit(tab);
+        else TransactionAbort(tab);
+    }
+
+    if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, container);
+}
+
+void HandleStretch2DDisplacementClick(DATASETTAB& tab, double xCU, double yCU) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    if (!s.stretchMode.load(std::memory_order_acquire)) return;
+    const uint32_t step = s.stretchStep.load(std::memory_order_acquire);
+    if (step == 2) {
+        s.stretchP1XCU.store(xCU, std::memory_order_release);
+        s.stretchP1YCU.store(yCU, std::memory_order_release);
+        s.stretchStep.store(3, std::memory_order_release);
+        return;
+    }
+    if (step == 3) {
+        const double p1x = s.stretchP1XCU.load(std::memory_order_acquire);
+        const double p1y = s.stretchP1YCU.load(std::memory_order_acquire);
+        const double dx = xCU - p1x;
+        const double dy = yCU - p1y;
+        if (std::hypot(dx, dy) <= 1.0e-9) return;
+        ApplyStretch2D(tab, dx, dy);
+        ClearLineCreationState(tab); // One-shot; re-arm from the ribbon.
+    }
+}
+
 // Places one instance of the asset chosen in the Insert Asset pane at the clicked point (defaults
 // to the first definition). The mode stays armed for repeated placing.
 void HandleAssetInsertClick(DATASETTAB& tab, double xCU, double yCU) {
@@ -7029,7 +7907,7 @@ enum class Cad2DNumericTool : uint8_t {
     Line, Polyline, Polygon, Rectangle, Point,
     Circle, Ellipse, Arc, Text,
     Dimension, RadiusDim, Leader, AssetInsert,
-    Move, Copy, Offset, Mirror, Rotate, Scale
+    Move, Copy, Offset, Mirror, Rotate, Scale, Stretch
 };
 
 struct Cad2DNumericContext {
@@ -7180,6 +8058,19 @@ Cad2DNumericContext Cad2DActiveToolNumericContext(TabCad2DStorage& s) {
             ctx.hasAnchor = true;
             ctx.anchorX = s.transform2DP2XCU.load(std::memory_order_acquire);
             ctx.anchorY = s.transform2DP2YCU.load(std::memory_order_acquire);
+        }
+        return ctx;
+    }
+    if (s.stretchMode.load(std::memory_order_acquire)) {
+        const uint32_t step = s.stretchStep.load(std::memory_order_acquire);
+        if (step >= 2) {
+            ctx.tool = Cad2DNumericTool::Stretch;
+            ctx.step = step;
+            if (step >= 3) {
+                ctx.hasAnchor = true;
+                ctx.anchorX = s.stretchP1XCU.load(std::memory_order_acquire);
+                ctx.anchorY = s.stretchP1YCU.load(std::memory_order_acquire);
+            }
         }
         return ctx;
     }
@@ -7378,6 +8269,7 @@ ResolvedNumeric2D ResolveNumericPoint2D(const DATASETTAB& tab, const Cad2DNumeri
         case Cad2DNumericTool::Move:
         case Cad2DNumericTool::Copy:
         case Cad2DNumericTool::Offset:
+        case Cad2DNumericTool::Stretch:
             res.label0 = "Dist:";
             if (!res.slotValid[0] || std::abs(v0) <= 1.0e-9) { res.slotValid[0] = false; return res; }
             res.xCU = ctx.anchorX + ux * v0;
@@ -7508,6 +8400,7 @@ bool CommitNumericInput2D(DATASETTAB& tab) {
         case Cad2DNumericTool::Mirror:
         case Cad2DNumericTool::Rotate:
         case Cad2DNumericTool::Scale:       HandleTransform2DClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Stretch:     HandleStretch2DDisplacementClick(tab, r.xCU, r.yCU); break;
         default: break;
         }
     }
@@ -7649,10 +8542,13 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
 
     double xCU = 0.0, yCU = 0.0;
     SnapResult result{};
+    const bool isStretchWindowStep = tab.cad2d->stretchMode.load(std::memory_order_acquire) &&
+        tab.cad2d->stretchStep.load(std::memory_order_acquire) < 2;
     const bool isTrimOrExtend = tab.cad2d->trimMode.load(std::memory_order_acquire) ||
         tab.cad2d->extendMode.load(std::memory_order_acquire) ||
         tab.cad2d->filletMode.load(std::memory_order_acquire) ||
-        tab.cad2d->chamferMode.load(std::memory_order_acquire);
+        tab.cad2d->chamferMode.load(std::memory_order_acquire) ||
+        isStretchWindowStep;
     if (isTrimOrExtend) {
         if (!Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
             tab.snapHover.Clear();
@@ -8072,7 +8968,8 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.cad2d->arcCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->textCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
-            tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0;
+            tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0 ||
+            tab.cad2d->stretchMode.load(std::memory_order_acquire);
         if (input.actionType == ACTION_TYPE::KEYDOWN && input.x == VK_ESCAPE && anyCreationMode) {
             ClearLineCreationState(tab);
             return true;
@@ -8125,6 +9022,7 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 tab.cad2d->textCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
                 tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0 ||
+                tab.cad2d->stretchMode.load(std::memory_order_acquire) ||
                 tab.cad2d->marqueeActive.load(std::memory_order_acquire) ||
                 tab.cad2d->marqueePending) {
                 ClearLineCreationState(tab);
@@ -8209,6 +9107,15 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             const int32_t mdx = std::abs(input.x - tab.cad2d->marqueeDownXPx);
             const int32_t mdy = std::abs(input.y - tab.cad2d->marqueeDownYPx);
             if (mdx > 4 || mdy > 4) {
+                tab.cad2d->marqueeActive.store(true, std::memory_order_release);
+            }
+        }
+        if (tab.cad2d->stretchWindowDragging && tab.mouseLeftDown) {
+            tab.cad2d->marqueeCurXPx.store(input.x, std::memory_order_release);
+            tab.cad2d->marqueeCurYPx.store(input.y, std::memory_order_release);
+            const int32_t sdx = std::abs(input.x - tab.cad2d->stretchDownXPx);
+            const int32_t sdy = std::abs(input.y - tab.cad2d->stretchDownYPx);
+            if (sdx > 4 || sdy > 4) {
                 tab.cad2d->marqueeActive.store(true, std::memory_order_release);
             }
         }
@@ -8368,6 +9275,35 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 HandleTransform2DClick(tab, xCU, yCU);
             }
         }
+        else if (tab.cad2d->stretchMode.load(std::memory_order_acquire)) {
+            const uint32_t sStep = tab.cad2d->stretchStep.load(std::memory_order_acquire);
+            if (sStep == 0) {
+                double xCU = 0.0, yCU = 0.0;
+                if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                    tab.cad2d->stretchWindowDragging = true;
+                    tab.cad2d->stretchDownXPx = input.x;
+                    tab.cad2d->stretchDownYPx = input.y;
+                    tab.cad2d->stretchCorner1XCU = xCU;
+                    tab.cad2d->stretchCorner1YCU = yCU;
+                    tab.cad2d->marqueeSubTabSlot.store(InputViewSlot(tab), std::memory_order_release);
+                    tab.cad2d->marqueeStartXPx.store(input.x, std::memory_order_release);
+                    tab.cad2d->marqueeStartYPx.store(input.y, std::memory_order_release);
+                    tab.cad2d->marqueeCurXPx.store(input.x, std::memory_order_release);
+                    tab.cad2d->marqueeCurYPx.store(input.y, std::memory_order_release);
+                    tab.cad2d->marqueeActive.store(false, std::memory_order_release);
+                }
+            } else if (sStep == 1) {
+                double xCU = 0.0, yCU = 0.0;
+                if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                    FinalizeStretch2DWindow(tab, tab.cad2d->stretchCorner1XCU, tab.cad2d->stretchCorner1YCU, xCU, yCU);
+                }
+            } else {
+                double xCU = 0.0, yCU = 0.0;
+                if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                    HandleStretch2DDisplacementClick(tab, xCU, yCU);
+                }
+            }
+        }
         else {
             // No creation tool active: arm marquee/click selection (committed on LBUTTONUP).
             double xCU = 0.0, yCU = 0.0;
@@ -8395,6 +9331,30 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         return true;
     case ACTION_TYPE::LBUTTONUP:
         tab.mouseLeftDown = false;
+        if (tab.cad2d->stretchWindowDragging) {
+            tab.cad2d->stretchWindowDragging = false;
+            const bool wasDragging = tab.cad2d->marqueeActive.exchange(false, std::memory_order_acq_rel);
+            if (wasDragging) {
+                double endXCU = tab.cad2d->stretchCorner1XCU;
+                double endYCU = tab.cad2d->stretchCorner1YCU;
+                int viewportWidth = 0, viewportHeight = 0, viewportTop = 0;
+                if (GetVisibleSceneViewportForTab(tab, viewportWidth, viewportHeight, viewportTop)) {
+                    const Cad2DViewState& view = Cad2DInputView(tab);
+                    const double zoom = (std::max)(
+                        (double)view.zoomPixelsPerCU.load(std::memory_order_acquire),
+                        (double)kCad2DZoomMinPixelsPerCU);
+                    const double centerX = view.centerXCU.load(std::memory_order_acquire);
+                    const double centerY = view.centerYCU.load(std::memory_order_acquire);
+                    endXCU = centerX + ((double)input.x - (double)viewportWidth * 0.5) / zoom;
+                    endYCU = centerY + ((double)viewportHeight * 0.5 - (double)(input.y - viewportTop)) / zoom;
+                }
+                FinalizeStretch2DWindow(tab, tab.cad2d->stretchCorner1XCU, tab.cad2d->stretchCorner1YCU, endXCU, endYCU);
+            } else {
+                tab.cad2d->stretchStep.store(1, std::memory_order_release);
+            }
+            tab.snapHoverPending = true;
+            tab.snapHoverInput = input;
+        }
         if (tab.cad2d->marqueePending) {
             tab.cad2d->marqueePending = false;
             const bool wasDragging = tab.cad2d->marqueeActive.exchange(false, std::memory_order_acq_rel);
@@ -8449,6 +9409,7 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         tab.mouseRightDown = false;
         tab.cad2d->marqueePending = false;
         tab.cad2d->marqueeActive.store(false, std::memory_order_release);
+        tab.cad2d->stretchWindowDragging = false;
         // Lost capture means the cursor is no longer ours to reason about; a marker or a rubber
         // band left behind would sit on the drawing claiming a point that is not being offered.
         tab.snapHover.Clear();
