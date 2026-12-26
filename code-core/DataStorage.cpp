@@ -191,9 +191,9 @@ bool EnsureFileInfo(sqlite3* db, uint64_t objectCounterNext, std::string* errorM
         UpsertFileInfoText(db, "last_saved_by_application", "Vishwakarma", errorMessage) &&
         UpsertFileInfoText(db, "last_saved_time_utc", now, errorMessage) &&
         UpsertFileInfoText(db, "schema_catalog_hash",
-            "logical-hierarchy-geometry3d-page2d-line2d-polyline2d-polygon2d-circle2d-ellipse2d-arc2d-text2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
+            "logical-hierarchy-geometry3d-page2d-line2d-polyline2d-polygon2d-rectangle2d-point2d-circle2d-ellipse2d-arc2d-text2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
             errorMessage) &&
-        UpsertFileInfoText(db, "schema_catalog_version", "8", errorMessage) &&
+        UpsertFileInfoText(db, "schema_catalog_version", "9", errorMessage) &&
         UpsertFileInfoText(db, "object_counter_next", std::to_string(objectCounterNext), errorMessage);
 }
 
@@ -220,6 +220,8 @@ std::string ObjectTypeName(ObjectType objectType) {
     case ObjectType::Circle2D: return "Circle2D";
     case ObjectType::Ellipse2D: return "Ellipse2D";
     case ObjectType::Arc2D: return "Arc2D";
+    case ObjectType::Rectangle2D: return "Rectangle2D";
+    case ObjectType::Point2D: return "Point2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";
@@ -259,6 +261,8 @@ bool ObjectTypeFromNumber(uint32_t value, ObjectType& objectType) {
     case 25: objectType = ObjectType::Tee; return true;
     case 26: objectType = ObjectType::Flange; return true;
     case 27: objectType = ObjectType::LineMember; return true;
+    case 28: objectType = ObjectType::Rectangle2D; return true;
+    case 29: objectType = ObjectType::Point2D; return true;
     default: objectType = ObjectType::Unknown; return false;
     }
 }
@@ -1158,6 +1162,13 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
             if (arc.radiusX <= 0.0 || arc.radiusY <= 0.0) continue;
             break;
         }
+        case ObjectType::Rectangle2D: {
+            const auto& rect = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
+            if (rect.width <= 0.0 || rect.height <= 0.0) continue;
+            break;
+        }
+        case ObjectType::Point2D:
+            break;
         case ObjectType::Text2D:
             if (static_cast<const Cad2DTextRecordCPU*>(entry.object)->text.empty()) continue;
             break;
@@ -1434,8 +1445,10 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             case ObjectType::Polygon2D:  obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();  break;
             case ObjectType::Circle2D:   obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();   break;
             case ObjectType::Ellipse2D:  obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();  break;
-            case ObjectType::Arc2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();      break;
-            case ObjectType::Text2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();     break;
+            case ObjectType::Arc2D:       obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();       break;
+            case ObjectType::Rectangle2D: obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU(); break;
+            case ObjectType::Point2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();     break;
+            case ObjectType::Text2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();      break;
             default:
                 SetError(errorMessage, "Unsupported 2D object_type in .bha file: " + std::to_string(objectTypeNumber));
                 return false;

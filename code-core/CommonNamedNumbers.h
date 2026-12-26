@@ -38,6 +38,8 @@ enum class ObjectType : uint32_t {
     Tee = 25,
     Flange = 26,
     LineMember = 27,
+    Rectangle2D = 28,
+    Point2D = 29,
 };
 
 enum class LifecycleState : uint32_t {
@@ -57,6 +59,8 @@ constexpr uint16_t kGeometry2DTextSchemaVersion = 1;
 constexpr uint16_t kGeometry2DCircleSchemaVersion = 1;
 constexpr uint16_t kGeometry2DEllipseSchemaVersion = 2; // v2: added rotation_radians.
 constexpr uint16_t kGeometry2DArcSchemaVersion = 2;     // v2: added rotation_radians.
+constexpr uint16_t kGeometry2DRectangleSchemaVersion = 1;
+constexpr uint16_t kGeometry2DPointSchemaVersion = 1;
 constexpr uint16_t kAsset2DDefinitionSchemaVersion = 1;
 constexpr uint16_t kAsset2DInsertSchemaVersion = 2; // v2: added scale_x/scale_y/rotation_degrees.
 /* Persisted object id bounds. mv.ramshanker.in/software/id section 4.1 owns the band scheme;
@@ -107,7 +111,9 @@ constexpr bool IsGeometry2DObjectType(ObjectType value) {
         value == ObjectType::Text2D ||
         value == ObjectType::Circle2D ||
         value == ObjectType::Ellipse2D ||
-        value == ObjectType::Arc2D;
+        value == ObjectType::Arc2D ||
+        value == ObjectType::Rectangle2D ||
+        value == ObjectType::Point2D;
 }
 
 // Virtual 2D asset containers: never rendered themselves; they own 2D geometry through parent_id.
@@ -135,8 +141,10 @@ constexpr uint16_t DefaultSchemaVersionForObjectType(ObjectType objectType) {
         case ObjectType::Text2D:     return kGeometry2DTextSchemaVersion;
         case ObjectType::Circle2D:   return kGeometry2DCircleSchemaVersion;
         case ObjectType::Ellipse2D:  return kGeometry2DEllipseSchemaVersion;
-        case ObjectType::Arc2D:      return kGeometry2DArcSchemaVersion;
-        default:                     return kGeometry2DLineSchemaVersion;
+        case ObjectType::Arc2D:       return kGeometry2DArcSchemaVersion;
+        case ObjectType::Rectangle2D: return kGeometry2DRectangleSchemaVersion;
+        case ObjectType::Point2D:     return kGeometry2DPointSchemaVersion;
+        default:                      return kGeometry2DLineSchemaVersion;
         }
     }
     return kGeometry3DMvpSchemaVersion;
@@ -165,6 +173,8 @@ inline const char* ObjectTypeDisplayName(ObjectType value) {
     case ObjectType::Circle2D: return "Circle2D";
     case ObjectType::Ellipse2D: return "Ellipse2D";
     case ObjectType::Arc2D: return "Arc2D";
+    case ObjectType::Rectangle2D: return "Rectangle2D";
+    case ObjectType::Point2D: return "Point2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";

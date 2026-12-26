@@ -175,6 +175,10 @@ bool EncodeObjectPayload(ObjectType objectType, const META_DATA* object,
         return static_cast<const Cad2DEllipseRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Arc2D:
         return static_cast<const Cad2DArcRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Rectangle2D:
+        return static_cast<const Cad2DRectangleRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Point2D:
+        return static_cast<const Cad2DPointRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Text2D:
         return static_cast<const Cad2DTextRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Asset2DDefinition:
@@ -275,6 +279,12 @@ bool DecodeObjectPayload(ObjectType objectType, const std::vector<uint8_t>& payl
         break;
     case ObjectType::Arc2D:
         ok = static_cast<Cad2DArcRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Rectangle2D:
+        ok = static_cast<Cad2DRectangleRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Point2D:
+        ok = static_cast<Cad2DPointRecordCPU*>(object)->decode(payload);
         break;
     case ObjectType::Text2D:
         ok = static_cast<Cad2DTextRecordCPU*>(object)->decode(payload);

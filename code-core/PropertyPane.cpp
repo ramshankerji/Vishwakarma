@@ -44,6 +44,8 @@ extern const PropertyTypeDescriptor kPolygon2DPropertyTable;
 extern const PropertyTypeDescriptor kCircle2DPropertyTable;
 extern const PropertyTypeDescriptor kEllipse2DPropertyTable;
 extern const PropertyTypeDescriptor kArc2DPropertyTable;
+extern const PropertyTypeDescriptor kRectangle2DPropertyTable;
+extern const PropertyTypeDescriptor kPoint2DPropertyTable;
 extern const PropertyTypeDescriptor kText2DPropertyTable;
 
 namespace {
@@ -149,6 +151,8 @@ const PropertyTypeDescriptor* const kPropertyTableRegistry[] = {
     &kCircle2DPropertyTable,
     &kEllipse2DPropertyTable,
     &kArc2DPropertyTable,
+    &kRectangle2DPropertyTable,
+    &kPoint2DPropertyTable,
     &kText2DPropertyTable,
     &kFolderPropertyTable,
     &kPage2DPropertyTable,

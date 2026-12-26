@@ -635,6 +635,10 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYLINE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POINT)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POINT_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_CIRCLE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_CIRCLE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ELLIPSE)) {
@@ -658,6 +662,15 @@ void ProcessPendingUIActions() {
         } else if (action.id == static_cast<uint32_t>(Commands::EDIT_MOVE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRANSFORM2D,
                 static_cast<int>(Cad2DTransformKind::Move));
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_SCALE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRANSFORM2D,
+                static_cast<int>(Cad2DTransformKind::Scale));
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_TRIM)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_TRIM2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXTEND)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_EXTEND2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::EDIT_EXPLODE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::EXPLODE_SELECTION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_ASSET2D)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::CREATE_ASSET2D_FROM_SELECTION);
         } else if (action.id == static_cast<uint32_t>(Commands::INSERT_ASSET2D)) {

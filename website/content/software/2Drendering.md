@@ -29,7 +29,7 @@ preferences.
    far out. That is correct CAD behaviour. Font `0` is Noto Sans.
 7. **2D shaders are prefixed `Shader2D_`** and built through the existing `FxCompile` pattern.
 8. **All 2D rendering code lives in** `RenderPage2D.h/.cpp` and `RenderPage2D-DirectX12.h/.cpp`.
-   The nine `Cad2D*RecordCPU` engineering records do **not**: they live in `डेटा-सामान्य-2D.h`,
+   The eleven `Cad2D*RecordCPU` engineering records do **not**: they live in `डेटा-सामान्य-2D.h`,
    because they are the object model, not a rendering concern.
 
 ## What is built
@@ -257,24 +257,58 @@ bought is the hit test itself.
 **Picking — CPU, analytic, per record type.** `Cad2DHandleSelectionClick` (`RenderPage2D.cpp`)
 converts the click to ComputerUnits, takes a **6-pixel tolerance divided by the current zoom** so the
 pick radius is constant on screen at any zoom, and walks the active tab's `storageObjects2D` under
-`storageObjectsMutex` computing a true distance per type — point-to-segment for lines, polyline spans
-and polygon edges, point-to-circle for circles, point-to-ellipse for ellipses and arcs. Nearest
-inside tolerance wins. Thin geometry and lineweight are handled by the tolerance being a
-screen-space constant, which is the property this section wanted compute picking for.
+`storageObjectsMutex` computing a true distance per type — point-to-segment for lines, polyline spans,
+polygon edges and rectangle edges, point-to-point for `Point2D`, point-to-circle for circles,
+point-to-ellipse for ellipses, sweep-checked `DistPointToArc2D` for arcs, and a single rotated
+bounding rectangle (`ComputeText2DObb`, no per-character testing) for `Text2D`. Nearest inside
+tolerance wins. Thin geometry and lineweight are handled by the tolerance being a screen-space
+constant, which is the property this section wanted compute picking for.
+
+**Box / marquee selection & `Ctrl+A` (CPU).** Left-dragging beyond 4 px with no active tool arms a
+marquee (`TabCad2DStorage::marqueeActive`, drawn by `UserInterface.cpp`): left-to-right selects
+objects strictly **enclosed** in the blue solid window box, and right-to-left selects objects
+**crossing** or enclosed in the green dashed crossing box. `Ctrl+Click` / `Ctrl+Drag` extends the
+selection; `Ctrl+A` (`Cad2DSelectAll`) selects all live geometry on the active `Page2D`.
 
 **Asset instances select as a unit.** If the hit record's `memoryIDGenerator` names an
-`Asset2DInsert`, the click expands to every record sharing that generator, across all seven geometry
+`Asset2DInsert`, the click expands to every record sharing that generator, across all nine geometry
 types. A placed asset therefore behaves as one object to the user without being one object in
-storage.
+storage. Marquee crossing selects an insert if any member crosses; window selects it if all live
+members are enclosed.
 
-**Highlight — one 4-byte store per object, zero copy-thread mutexes, and no overlay pass.** The hit
-ids go into `TabCad2DStorage::selectedObjectIds` and are shipped by value in a
+**Highlight — one 4-byte store per object for lines/curves, rebuild for text.** The hit ids go into
+`TabCad2DStorage::selectedObjectIds` and are shipped by value in a
 `CommandToCopyThread2DType::SetSelection` command to the copy thread. The copy thread diffs that
 snapshot against its own copy-thread-private `stampedSelection` (taking **no mutex at all**) and
 writes `kCad2DSelectedFlag` into the `flags` word of each affected object's GPU records. The line and
-curve vertex shaders read the bit and override the stroke colour. So there is no selection overlay
-pass, no second draw and no ID render target: the highlight is a property of records that are already
-being drawn.
+curve vertex shaders read the bit and override the stroke colour. Glyph quads carry no flags word,
+so `Cad2DCommitSelectionChange` triggers `Cad2DRebuildContainerTextForGpu` only when a `Text2D`
+object enters or leaves the selection, baking `kCad2DSelectedColorABGR` (`0xFFA6260Du`) into its
+selected glyph vertices.
+
+## Phase 1 drafting additions — as built (2026-12-26)
+
+All Phase 1 drafting logic lives in `RenderPage2D.cpp` (with codecs and Properties Pane descriptors
+in `डेटा-सामान्य-2D.cpp` per Placement C, and a 9-line point-marker branch in
+`Shader2D_LineVertex.hlsl`):
+
+- **Dedicated `Rectangle2D` (ObjectType 28) & `Point2D` (ObjectType 29):** `Cad2DRectangleRecordCPU`
+  (`centerX, centerY, width, height, rotationRadians`, schema v1) expands to four `Cad2DLineGPURecord`
+  edges; `Cad2DPointRecordCPU` (`x, y, sizePx, colorABGR`, schema v1) emits two line records with
+  `lineWeightMode = 10u / 11u` that `Shader2D_LineVertex.hlsl` expands into a zoom-independent
+  screen-space `×` marker. Placed in a dedicated ribbon column between Line and Circle. `.bha`
+  `schema_catalog_version` bumped to `9`.
+- **Core Modify tools (CPU, undoable transactions):**
+  - **`EDIT_EXPLODE` (`Cad2DExplodeSelection`):** unpacks `Asset2DInsert` membership (clearing
+    `memoryIDGenerator` and soft-deleting the insert) and explodes standalone `Polyline2D`,
+    `Polygon2D`, and `Rectangle2D` objects into individual `Line2D` segments.
+  - **`EDIT_SCALE` (`Cad2DTransformKind::Scale`):** 3-click reference scale (base, reference, target)
+    sharing the `Cad2DTransformKind` preview and apply pipeline, including scaled `Text2D` height
+    and offsets.
+  - **`EDIT_TRIM` / `EDIT_EXTEND`:** CPU intersection engine (`CollectTrimExtendBoundariesLocked`,
+    closed-form segment/conic & circle-circle intersections with ellipse sampling fallback) trimming
+    or extending against the pre-selected cutting/boundary edges (or all live page geometry when
+    none are selected), with amber hover previews of the exact removed or extended span.
 
 The flag word is staged **once per object**, not once per record — every record of an object carries
 the same flags — so selecting a 16-segment polygon stages 4 bytes, not 64. Because the copy thread
@@ -658,3 +692,32 @@ delete/select, GPU-to-GPU compaction.
 | Picking/snapping needs separate system | Rendering and selection are not automatically solved together |
 | Many PSOs                              | Requires careful batching by primitive type/style             |
 | GPU synchronization complexity         | UAV barriers, resource states, counters, indirect args        |
+
+## MVP-TODO
+
+Tracking the remaining work needed to take Page2D from a fast GPU rendering foundation to a fully
+usable 2D CAD drafting module. As items ship, they are removed from this list and folded into the
+as-built sections above. User-facing documentation lives at `website/content/2D/_index.md`
+(`https://mv.ramshanker.in/2d/`).
+
+*(Phase 1 — marquee selection + `Ctrl+A`, `Text2D` selection/highlight + `Arc2D` sweep fix,
+dedicated `Rectangle2D` & `Point2D`, and CPU `EDIT_EXPLODE` / `EDIT_SCALE` / `EDIT_TRIM` /
+`EDIT_EXTEND` — shipped 2026-12-26 and moved into the body above.)*
+
+### Phase 2 — Real Engineering Drawings
+1. **Basic Dimensions & Leaders:** linear, aligned, and radius dimensions (`CREATE_DIMENSION`, `CREATE_RADIUS`) plus leaders (`CREATE_LEADER`).
+2. **Linetypes:** Solid / Dashed / Centre / Hidden line patterns evaluated by cumulative distance in `Shader2D_Line*` / `Shader2D_Curve*`.
+3. **`EDIT_FILLET`, `EDIT_CHAMFER`, and `EDIT_STRETCH`:** remaining disabled Modify ribbon tools.
+4. **Layers & Part 2 Schema Merge:** per-field merge of layers, linetypes, indexed color palettes, and explicit draw order from `डेटा-सामान्य-2D.h` Part 2 (plus `CLOSED` polyline flag, `TABLE`, `PARAGRAPH`).
+5. **Direct Numeric Entry While Drawing:** type length/width/radius/angle directly during interactive creation and transform commands.
+
+### Phase 3 — Large-Drawing & Visual Polish
+6. **Page-local `double` origin rebasing:** eliminate `float32` stroke quantisation when zoomed into large-coordinate DXFs.
+7. **Polyline joins & caps:** vertex-shader miter/bevel/round joins.
+8. **Per-page frustum culling** (and later GPU compute tile binning).
+9. **Spatial index:** accelerate CPU hit-testing, marquee selection, snapping candidates, and zoom-to-extents beyond linear O(N) scans.
+10. **Hatches & solid fills** (`CREATE_HATCH`) and **NURBS / splines** (`CREATE_NURBS`).
+11. **Dedicated CAD render target:** allow composing 2D over 3D and multi-window views cleanly.
+12. **Asset2D insert live preview:** show ghost instance under the cursor before the placing click.
+13. **Inactive-container VRAM eviction & CPU arena defragmentation** (`DefragmentRAMChunks`).
+14. **Unexercised / open verification items:** printing against paged 2D buffers, curve-page compaction, and the unreproduced minimise-for-1-minute crash with large 2D drawings loaded.

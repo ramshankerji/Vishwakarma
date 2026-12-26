@@ -3497,6 +3497,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             tab.cad2d && tab.cad2d->polylineCreationMode.load(std::memory_order_acquire);
         const bool polygonCreationMode =
             tab.cad2d && tab.cad2d->polygonCreationMode.load(std::memory_order_acquire);
+        const bool rectangleCreationMode =
+            tab.cad2d && tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire);
+        const bool pointCreationMode =
+            tab.cad2d && tab.cad2d->pointCreationMode.load(std::memory_order_acquire);
+        const bool trimMode =
+            tab.cad2d && tab.cad2d->trimMode.load(std::memory_order_acquire);
+        const bool extendMode =
+            tab.cad2d && tab.cad2d->extendMode.load(std::memory_order_acquire);
         const bool circleCreationMode =
             tab.cad2d && tab.cad2d->circleCreationMode.load(std::memory_order_acquire);
         const bool ellipseCreationMode =
@@ -3508,12 +3516,17 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         const auto transformKind = static_cast<Cad2DTransformKind>(tab.cad2d
             ? tab.cad2d->transform2DKind.load(std::memory_order_acquire) : 0u);
         if (lineCreationMode || polylineCreationMode || polygonCreationMode ||
+            rectangleCreationMode || pointCreationMode || trimMode || extendMode ||
             circleCreationMode || ellipseCreationMode || arcCreationMode ||
             transformKind != Cad2DTransformKind::None) {
             const float cursorIconSize = iconSizePx;
             const float cursorIconGap = 6.0f;
             Commands cursorCommand = Commands::CREATE_LINE;
             if (polygonCreationMode) cursorCommand = Commands::CREATE_POLYGON;
+            else if (rectangleCreationMode) cursorCommand = Commands::CREATE_RECTANGLE;
+            else if (pointCreationMode) cursorCommand = Commands::CREATE_POINT;
+            else if (trimMode) cursorCommand = Commands::EDIT_TRIM;
+            else if (extendMode) cursorCommand = Commands::EDIT_EXTEND;
             else if (polylineCreationMode) cursorCommand = Commands::CREATE_POLYLINE;
             else if (circleCreationMode) cursorCommand = Commands::CREATE_CIRCLE;
             else if (ellipseCreationMode) cursorCommand = Commands::CREATE_ELLIPSE;
@@ -3523,6 +3536,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             else if (transformKind == Cad2DTransformKind::Mirror) cursorCommand = Commands::EDIT_MIRROR;
             else if (transformKind == Cad2DTransformKind::Rotate) cursorCommand = Commands::EDIT_ROTATE;
             else if (transformKind == Cad2DTransformKind::Move) cursorCommand = Commands::EDIT_MOVE;
+            else if (transformKind == Cad2DTransformKind::Scale) cursorCommand = Commands::EDIT_SCALE;
             const char32_t cursorIcon =
                 SVGIconRenderer::IconForID(static_cast<uint32_t>(cursorCommand));
             const float iconX = std::clamp(
@@ -3533,6 +3547,44 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         }
 
         const int page2DViewSlot = FindPublishedSubTabSlot(tab, activeInternalSubTabMemoryId);
+        if (tab.cad2d && tab.cad2d->marqueeActive.load(std::memory_order_acquire) &&
+            tab.cad2d->marqueeSubTabSlot.load(std::memory_order_acquire) == page2DViewSlot) {
+            const int32_t sx = tab.cad2d->marqueeStartXPx.load(std::memory_order_acquire);
+            const int32_t sy = tab.cad2d->marqueeStartYPx.load(std::memory_order_acquire);
+            const int32_t cx = tab.cad2d->marqueeCurXPx.load(std::memory_order_acquire);
+            const int32_t cy = tab.cad2d->marqueeCurYPx.load(std::memory_order_acquire);
+            const bool isCrossing = cx < sx;
+            const float x0 = std::clamp(static_cast<float>((std::min)(sx, cx)), 0.0f, W);
+            const float y0 = std::clamp(static_cast<float>((std::min)(sy, cy)), topUITotalHeightPx, std::max(topUITotalHeightPx, H - statusBarHeightPx));
+            const float x1 = std::clamp(static_cast<float>((std::max)(sx, cx)), 0.0f, W);
+            const float y1 = std::clamp(static_cast<float>((std::max)(sy, cy)), topUITotalHeightPx, std::max(topUITotalHeightPx, H - statusBarHeightPx));
+            const float boxW = std::max(1.0f, x1 - x0);
+            const float boxH = std::max(1.0f, y1 - y0);
+            // Window (L->R) = translucent blue + solid border; Crossing (R->L) = translucent green + dashed border.
+            const uint32_t fillColor = isCrossing ? 0x2845A028u : 0x28D47800u;
+            const uint32_t borderColor = isCrossing ? 0xFF45A028u : 0xFFD47800u;
+            pushRect(x0, y0, boxW, boxH, fillColor);
+            if (!isCrossing) {
+                pushRect(x0, y0, boxW, 1.0f, borderColor);
+                pushRect(x0, y1 - 1.0f, boxW, 1.0f, borderColor);
+                pushRect(x0, y0, 1.0f, boxH, borderColor);
+                pushRect(x1 - 1.0f, y0, 1.0f, boxH, borderColor);
+            } else {
+                constexpr float kDash = 6.0f;
+                constexpr float kStep = 10.0f;
+                for (float dx = 0.0f; dx < boxW; dx += kStep) {
+                    const float segW = std::min(kDash, boxW - dx);
+                    pushRect(x0 + dx, y0, segW, 1.0f, borderColor);
+                    pushRect(x0 + dx, y1 - 1.0f, segW, 1.0f, borderColor);
+                }
+                for (float dy = 0.0f; dy < boxH; dy += kStep) {
+                    const float segH = std::min(kDash, boxH - dy);
+                    pushRect(x0, y0 + dy, 1.0f, segH, borderColor);
+                    pushRect(x1 - 1.0f, y0 + dy, 1.0f, segH, borderColor);
+                }
+            }
+        }
+
         if (textCreationMode && page2DViewSlot >= 0 &&
             tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire) &&
             ((GetTickCount64() / 500ULL) % 2ULL) == 0ULL) {
@@ -3730,6 +3782,18 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 } else if (tab.cad2d->polygonCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Polygon 2D";
                     activeToolHint = "Pick center and radius point";
+                } else if (tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Rectangle 2D";
+                    activeToolHint = "Pick two opposite corners (Esc to exit)";
+                } else if (tab.cad2d->pointCreationMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Create Point 2D";
+                    activeToolHint = "Click to place point (Esc to exit)";
+                } else if (tab.cad2d->trimMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Trim 2D";
+                    activeToolHint = "Click segment/arc to trim against cutting edges (Esc to exit)";
+                } else if (tab.cad2d->extendMode.load(std::memory_order_acquire)) {
+                    activeToolLabel = "Extend 2D";
+                    activeToolHint = "Click near end of line/polyline/arc to extend (Esc to exit)";
                 } else if (tab.cad2d->circleCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Circle 2D";
                     activeToolHint = "Pick center and radius point";
@@ -3760,6 +3824,9 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 } else if (tk == Cad2DTransformKind::Move) {
                     activeToolLabel = "Move 2D";
                     activeToolHint = "Pick base point and destination";
+                } else if (tk == Cad2DTransformKind::Scale) {
+                    activeToolLabel = "Scale 2D";
+                    activeToolHint = "Pick base point, reference point, and target point";
                 }
             } else if (activeInternalSubTabType == VishwakarmaStorage::ObjectType::Scene3D) {
                 const auto prim = static_cast<VishwakarmaStorage::ObjectType>(
