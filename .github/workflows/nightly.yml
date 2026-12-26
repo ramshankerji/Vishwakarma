@@ -291,7 +291,7 @@ jobs:
           'Latest BetaTest build, automatically generated.'
           ''
           '### Pre-Alpha Notice & Caveats'
-          '- **Do NOT open untrusted `.dxf`, `.std`, or `.bha` files:** `JantarExtension.exe` does not yet have AppContainer + Job Object sandboxing, and native parsers are not yet fuzzed.'
+          '- **Do NOT open untrusted `.dxf` or `.bha` files:** `JantarExtension.exe` does not yet have AppContainer + Job Object sandboxing, and native parsers are not yet fuzzed.'
           '- **Steel Profile Catalog — DRAFT / UNVERIFIED — NOT FOR PRODUCTION DESIGN:** Dimensions in `Catalog/profiles_hot_*.csv` (`Line Member`) have not yet been proof-checked against IS/EN/AISC standards.'
           '- **Windows SmartScreen:** Expected until paid/MSIX code signing is in place (https://mv.ramshanker.in/start/installation/).'
         ) -join "`n"

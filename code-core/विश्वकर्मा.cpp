@@ -2354,7 +2354,7 @@ static void ImportSYNCFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     std::unordered_map<uint32_t, XMFLOAT3> nodePositions;
     nodePositions.reserve(model->nodes.size());
 
-    TransactionBegin(*myTab, Commands::IMPORT_STD, TransactionKind::Import);
+    TransactionBegin(*myTab, Commands::INVALID, TransactionKind::Import);
     for (const auto& node : model->nodes) {
         SPHERE* shape = new (myTab->tabNo, ArenaPageType::World3D) SPHERE();
         shape->center = { node.x, node.y, node.z };
