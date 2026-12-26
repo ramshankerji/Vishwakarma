@@ -28,3 +28,6 @@
 [submodule "code-external/wolfssl"]
 	path = code-external/wolfssl
 	url = https://github.com/wolfSSL/wolfssl.git
+[submodule "extensions/VishwakarmaExtensions"]
+	path = extensions/VishwakarmaExtensions
+	url = https://github.com/ramshankerji/VishwakarmaExtensions.git

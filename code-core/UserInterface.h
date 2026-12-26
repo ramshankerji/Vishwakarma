@@ -907,12 +907,7 @@ constexpr UIControlDefinition AllUIControls[] = {
 
     // ACTION GROUP 11: Utility.
     // Subgroup : Import & Export
-    { Commands::IMPORT_STD,             UITextID::IMPORT_STD, U'x', 1, 3, 0, 0, true, true, 11 , 20 },
-    { Commands::IMPORT_CII,             UITextID::IMPORT_CII, U'x', 1, 3, 1, 0, true, false, 11 , 20 },
-    { Commands::IMPORT_DXF,             UITextID::IMPORT_DXF, U'x', 1, 3, 2, 0, true, true, 11 , 20 },
-    { Commands::IMPORT_DWG,             UITextID::IMPORT_DWG, U'x', 1, 3, 0, 0, true, false, 11 , 20 },
-    { Commands::EXPORT_STD,             UITextID::EXPORT_STD, U'x', 1, 3, 1, 0, true, false, 11 , 20 },
-    { Commands::EXPORT_DWG,             UITextID::EXPORT_DWG, U'x', 1, 3, 2, 0, true, false, 11 , 20 },
+    { Commands::IMPORT_DXF,             UITextID::IMPORT_DXF, U'x', 1, 1, 0, 0, true, true, 11 , 20 },
 
     // ACTION GROUP 12: Extensions
     // Subgroup : General

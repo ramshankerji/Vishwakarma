@@ -18,7 +18,6 @@
     VISHWAKARMA_SVG_ICON(1979457375u, "icon_1979457375_snap_workplane_y.svg") \
     VISHWAKARMA_SVG_ICON(2162683985u, "icon_2162683985_line_element_column.svg") \
     VISHWAKARMA_SVG_ICON(2198107607u, "icon_2198107607_select_lines.svg") \
-    VISHWAKARMA_SVG_ICON(2209549389u, "icon_2209549389_import_std.svg") \
     VISHWAKARMA_SVG_ICON(2216987200u, "icon_2216987200_view_right.svg") \
     VISHWAKARMA_SVG_ICON(2229446048u, "icon_2229446048_refresh_bom.svg") \
     VISHWAKARMA_SVG_ICON(2230905462u, "icon_2230905462_edit_offset.svg") \
@@ -31,13 +30,11 @@
     VISHWAKARMA_SVG_ICON(2301422498u, "icon_2301422498_create_dimension.svg") \
     VISHWAKARMA_SVG_ICON(2313464443u, "icon_2313464443_load_combinations.svg") \
     VISHWAKARMA_SVG_ICON(2321563062u, "icon_2321563062_create_spool.svg") \
-    VISHWAKARMA_SVG_ICON(2358406449u, "icon_2358406449_export_std.svg") \
     VISHWAKARMA_SVG_ICON(2359984007u, "icon_2359984007_rf_single.svg") \
     VISHWAKARMA_SVG_ICON(2361768401u, "icon_2361768401_load_uniform.svg") \
     VISHWAKARMA_SVG_ICON(2362355165u, "icon_2362355165_snap_from_object.svg") \
     VISHWAKARMA_SVG_ICON(2362776882u, "icon_2362776882_hide_reset.svg") \
     VISHWAKARMA_SVG_ICON(2377130800u, "icon_2377130800_edit_extend_3d.svg") \
-    VISHWAKARMA_SVG_ICON(2388485190u, "icon_2388485190_import_cii.svg") \
     VISHWAKARMA_SVG_ICON(2434967661u, "icon_2434967661_create_filter_2d.svg") \
     VISHWAKARMA_SVG_ICON(2446377915u, "icon_2446377915_code_civil_is800_lsd.svg") \
     VISHWAKARMA_SVG_ICON(2470232457u, "icon_2470232457_status_visualize.svg") \
@@ -96,7 +93,6 @@
     VISHWAKARMA_SVG_ICON(2851619487u, "icon_2851619487_instrument_tg.svg") \
     VISHWAKARMA_SVG_ICON(2852057700u, "icon_2852057700_hole_circular.svg") \
     VISHWAKARMA_SVG_ICON(2852589774u, "icon_2852589774_code_civil_gb50010.svg") \
-    VISHWAKARMA_SVG_ICON(2858667348u, "icon_2858667348_export_dwg.svg") \
     VISHWAKARMA_SVG_ICON(2860235357u, "icon_2860235357_create_nurbs.svg") \
     VISHWAKARMA_SVG_ICON(2877273443u, "icon_2877273443_split.svg") \
     VISHWAKARMA_SVG_ICON(2887127434u, "icon_2887127434_grating_poly.svg") \
@@ -111,7 +107,6 @@
     VISHWAKARMA_SVG_ICON(2961511288u, "icon_2961511288_support_roller.svg") \
     VISHWAKARMA_SVG_ICON(2974120935u, "icon_2974120935_project_open.svg") \
     VISHWAKARMA_SVG_ICON(3011627523u, "icon_3011627523_create_exchanger_3d.svg") \
-    VISHWAKARMA_SVG_ICON(3018706313u, "icon_3018706313_import_dwg.svg") \
     VISHWAKARMA_SVG_ICON(3019869714u, "icon_3019869714_analysis_static.svg") \
     VISHWAKARMA_SVG_ICON(3039129324u, "icon_3039129324_create_pile.svg") \
     VISHWAKARMA_SVG_ICON(3063610067u, "icon_3063610067_bolt_group_rect.svg") \

@@ -39,7 +39,7 @@ if ([string]::IsNullOrWhiteSpace($resolvedProtocPath)) {
     exit 1
 }
 
-$extensionNames = @("Interoperability-STD", "Interoperability-DXF")
+$extensionNames = @("Interoperability-DXF")
 
 foreach ($extensionName in $extensionNames) {
     $targetDir = Join-Path $OutDir "extensions\$extensionName"

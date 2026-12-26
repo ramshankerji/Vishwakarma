@@ -291,12 +291,7 @@ WordID,ShortWordName,English,Comments
 2229446048,REFRESH_BOM,Refresh BOM,Refresh BOM
 3234551993,CREATE_REPORTS,Create Reports,Create Reports
 4270694089,BOM_RATES,BOM Rates,BOM Rates
-2209549389,IMPORT_STD,Import STD,Import STD
-2388485190,IMPORT_CII,Import CII,Import CII
 3620992973,IMPORT_DXF,Import DXF,Import DXF
-3018706313,IMPORT_DWG,Import DWG,Import DWG
-2358406449,EXPORT_STD,Export STD,Export STD
-2858667348,EXPORT_DWG,Export DWG,Export DWG
 4099564531,SCRIPT_PANNEL,Script Panel,Script Panel
 3271869050,SOFTWARE_UPDATE_CHECK,Check Update,Run the software-update check/download cycle right now
 2978692428,SNAP2D_TOGGLE,Object Snap,Master object-snap switch for the Page2D (F3). Ambient rounding stays on.

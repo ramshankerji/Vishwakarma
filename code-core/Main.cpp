@@ -704,8 +704,6 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::HIDE_UNSELECTED_OBJECTS);
         } else if (action.id == static_cast<uint32_t>(Commands::HIDE_RESET)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::HIDE_RESET_OBJECTS);
-        } else if (action.id == static_cast<uint32_t>(Commands::IMPORT_STD)) {
-            ExtensionCommunications::QueueImportStdCommand(GetActiveTabForUIAction());
         } else if (action.id == static_cast<uint32_t>(Commands::IMPORT_DXF)) {
             ExtensionCommunications::QueueImportDxfCommand(GetActiveTabForUIAction());
         } else if (action.id == static_cast<uint32_t>(Commands::SOFTWARE_UPDATE_CHECK)) {

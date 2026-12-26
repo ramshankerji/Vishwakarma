@@ -683,7 +683,7 @@ function Copy-PayloadTree([string]$stageDir) {
     }
 
     if ($appCfg.HasExtensions) {
-        foreach ($extName in @("Interoperability-STD", "Interoperability-DXF")) {
+        foreach ($extName in @("Interoperability-DXF")) {
             $srcExt = Join-Path $buildDir "extensions\$extName"
             if (-not (Test-Path $srcExt)) { throw "Missing deployed extension folder $srcExt." }
             $dstExt = Join-Path $stageDir "extensions\$extName"
@@ -1043,7 +1043,7 @@ try {
 
 ### Pre-Alpha Notice & Caveats
 - **Early Pre-Alpha Software:** Provided as-is under GNU AGPLv3 for evaluation and feedback.
-- **Do NOT open untrusted `.dxf`, `.std`, or `.bha` files:** `JantarExtension.exe` does not yet have Windows AppContainer + Job Object OS sandboxing, and native file parsers are not yet fuzz-tested.
+- **Do NOT open untrusted `.dxf` or `.bha` files:** `JantarExtension.exe` does not yet have Windows AppContainer + Job Object OS sandboxing, and native file parsers are not yet fuzz-tested.
 - **Steel Profile Catalog — DRAFT / UNVERIFIED — NOT FOR PRODUCTION DESIGN:** Dimensions in `Catalog/profiles_hot_*.csv` (`Line Member`) have not yet been proof-checked against IS/EN/AISC standards.
 - **Windows SmartScreen:** Until commercial/MSIX code signing is in place, Windows SmartScreen will show an *"Unknown publisher"* warning. Click **More Info -> Run Anyway** (see https://mv.ramshanker.in/start/installation/).
 '@
