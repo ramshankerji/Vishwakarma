@@ -770,6 +770,11 @@ void शंकर::CleanupWindowResources(DX12ResourcesPerWindow& winRes) {
         winRes.pCad2DPreviewCurveDataBegin = nullptr;
     }
     winRes.cad2dPreviewCurveBuffer.Reset();
+    if (winRes.pCad2DPreviewFillDataBegin) {
+        winRes.cad2dPreviewFillBuffer->Unmap(0, nullptr);
+        winRes.pCad2DPreviewFillDataBegin = nullptr;
+    }
+    winRes.cad2dPreviewFillBuffer.Reset();
     if (winRes.pCad2DPreviewTextVertexDataBegin) {
         winRes.cad2dPreviewTextVertexBuffer->Unmap(0, nullptr);
         winRes.pCad2DPreviewTextVertexDataBegin = nullptr;

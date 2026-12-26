@@ -24,6 +24,8 @@
 #include "Shader2D_LinePixel.h"
 #include "Shader2D_CurveVertex.h"
 #include "Shader2D_CurvePixel.h"
+#include "Shader2D_FillVertex.h"
+#include "Shader2D_FillPixel.h"
 #include "Shader2D_TextVertex.h"
 #include "Shader2D_TextPixel.h"
 
@@ -48,10 +50,12 @@ engineering thread through CommandToCopyThread2D - no CPU record access, no mute
 struct Cad2DContainerGpu {
     std::vector<Cad2DLineGPURecord> lines;
     std::vector<Cad2DCurveGPURecord> curves;
+    std::vector<Cad2DFillGPURecord> fills;
     std::vector<Cad2DTextVertex> textVertices;
     std::vector<uint32_t> textIndices;
     std::vector<Cad2DObjectSpan> lineSpans;
     std::vector<Cad2DObjectSpan> curveSpans;
+    std::vector<Cad2DObjectSpan> fillSpans;
 };
 
 uint32_t TopUIHeightPx(int monitorId, const DX12ResourcesPerWindow& winRes) {
@@ -133,7 +137,8 @@ void PublishCad2DSnapshot(TabCad2DStorage& storage) {
 }
 
 void InitCad2DTabResources(TabCad2DStorage& storage) {
-    if (storage.dx.lineRootSignature && storage.dx.curveRootSignature && storage.dx.textRootSignature) return;
+    if (storage.dx.lineRootSignature && storage.dx.curveRootSignature &&
+        storage.dx.fillRootSignature && storage.dx.textRootSignature) return;
 
     {
         CD3DX12_ROOT_PARAMETER1 rootParams[2] = {};
@@ -240,6 +245,58 @@ void InitCad2DTabResources(TabCad2DStorage& storage) {
     }
 
     {
+        CD3DX12_ROOT_PARAMETER1 rootParams[2] = {};
+        rootParams[0].InitAsConstantBufferView(0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
+            D3D12_SHADER_VISIBILITY_ALL);
+        rootParams[1].InitAsShaderResourceView(0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
+            D3D12_SHADER_VISIBILITY_VERTEX);
+
+        CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rootDesc;
+        rootDesc.Init_1_1(_countof(rootParams), rootParams, 0, nullptr,
+            D3D12_ROOT_SIGNATURE_FLAG_NONE);
+
+        ComPtr<ID3DBlob> signature;
+        SerializeRootSignature(rootDesc, signature);
+        ThrowIfFailed(gpu.device->CreateRootSignature(0, signature->GetBufferPointer(),
+            signature->GetBufferSize(), IID_PPV_ARGS(&storage.dx.fillRootSignature)));
+        storage.dx.fillRootSignature->SetName(L"Cad2D Fill");
+
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
+        psoDesc.InputLayout = { nullptr, 0 };
+        psoDesc.pRootSignature = storage.dx.fillRootSignature.Get();
+        psoDesc.VS = CD3DX12_SHADER_BYTECODE(g_2dFillVertexShader, sizeof(g_2dFillVertexShader));
+        psoDesc.PS = CD3DX12_SHADER_BYTECODE(g_2dFillPixelShader, sizeof(g_2dFillPixelShader));
+        psoDesc.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
+        psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        psoDesc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
+        psoDesc.BlendState.RenderTarget[0].BlendEnable = TRUE;
+        psoDesc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        psoDesc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        psoDesc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        psoDesc.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+        psoDesc.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        psoDesc.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        psoDesc.DepthStencilState.DepthEnable = FALSE;
+        psoDesc.DepthStencilState.StencilEnable = FALSE;
+        psoDesc.SampleMask = UINT_MAX;
+        psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        psoDesc.NumRenderTargets = 1;
+        psoDesc.RTVFormats[0] = gpu.rttFormat;
+        psoDesc.SampleDesc.Count = 1;
+        ThrowIfFailed(gpu.device->CreateGraphicsPipelineState(&psoDesc,
+            IID_PPV_ARGS(&storage.dx.fillPSO)));
+
+        D3D12_INDIRECT_ARGUMENT_DESC arg = {};
+        arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+        D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
+        sigDesc.pArgumentDescs = &arg;
+        sigDesc.NumArgumentDescs = 1;
+        sigDesc.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
+        ThrowIfFailed(gpu.device->CreateCommandSignature(&sigDesc, nullptr,
+            IID_PPV_ARGS(&storage.dx.fillCommandSignature)));
+    }
+
+    {
         CD3DX12_DESCRIPTOR_RANGE1 ranges[2] = {};
         ranges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UI_MAX_ATLAS_TEXTURES, 0, 0,
             D3D12_DESCRIPTOR_RANGE_FLAG_NONE);
@@ -315,6 +372,9 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.dx.curveCommandSignature.Reset();
     storage.dx.curvePSO.Reset();
     storage.dx.curveRootSignature.Reset();
+    storage.dx.fillCommandSignature.Reset();
+    storage.dx.fillPSO.Reset();
+    storage.dx.fillRootSignature.Reset();
     storage.dx.textPSO.Reset();
     storage.dx.textRootSignature.Reset();
 
@@ -372,6 +432,25 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.textCreationYCU.store(0.0, std::memory_order_release);
     storage.textCreationObjectId = 0;
     storage.textCreationDraft.clear();
+    storage.arrayMode.store(false, std::memory_order_release);
+    storage.arrayPolarHasCenter.store(false, std::memory_order_release);
+    storage.arrayPreviewDirty.store(false, std::memory_order_release);
+    storage.arraySourceIds.clear();
+    storage.hatchCreationMode.store(false, std::memory_order_release);
+    storage.hatchPreviewDirty.store(false, std::memory_order_release);
+    storage.hatchBoundaryIds.clear();
+    storage.nurbsCreationMode.store(false, std::memory_order_release);
+    storage.nurbsCreationPoints.clear();
+    storage.grid2DCreationMode.store(false, std::memory_order_release);
+    storage.revCloudCreationMode.store(false, std::memory_order_release);
+    storage.revCloudHasFirstCorner.store(false, std::memory_order_release);
+    storage.revCloudFreehandDragging = false;
+    storage.revCloudPoints.clear();
+    storage.paragraphCreationMode.store(false, std::memory_order_release);
+    storage.paragraphCreationStep.store(0, std::memory_order_release);
+    storage.paragraphCreationObjectId = 0;
+    storage.paragraphCreationDraft.clear();
+    storage.tableCreationMode.store(false, std::memory_order_release);
     storage.transform2DKind.store(0, std::memory_order_release);
     storage.transform2DStep.store(0, std::memory_order_release);
     storage.transform2DP1XCU.store(0.0, std::memory_order_release);
@@ -447,6 +526,14 @@ static void EnsureWindowCad2DPreviewBuffers(DX12ResourcesPerWindow& winRes) {
     ThrowIfFailed(winRes.cad2dPreviewCurveBuffer->Map(0, &readRange,
         reinterpret_cast<void**>(&winRes.pCad2DPreviewCurveDataBegin)));
 
+    auto fillDesc = CD3DX12_RESOURCE_DESC::Buffer(
+        (UINT64)kCad2DPreviewMaxFills * FRAMES_PER_RENDERTARGETS * sizeof(Cad2DFillGPURecord));
+    ThrowIfFailed(gpu.device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE,
+        &fillDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+        IID_PPV_ARGS(&winRes.cad2dPreviewFillBuffer)));
+    ThrowIfFailed(winRes.cad2dPreviewFillBuffer->Map(0, &readRange,
+        reinterpret_cast<void**>(&winRes.pCad2DPreviewFillDataBegin)));
+
     auto textVertexDesc = CD3DX12_RESOURCE_DESC::Buffer(
         (UINT64)kCad2DPreviewMaxTextVertices * FRAMES_PER_RENDERTARGETS * sizeof(Cad2DTextVertex));
     ThrowIfFailed(gpu.device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE,
@@ -497,15 +584,30 @@ static void RecordCad2DPreview(ID3D12GraphicsCommandList* commandList,
 
     const uint32_t lineCount = (std::min)((uint32_t)preview->lines.size(), kCad2DPreviewMaxLines);
     const uint32_t curveCount = (std::min)((uint32_t)preview->curves.size(), kCad2DPreviewMaxCurves);
+    const uint32_t fillCount = (std::min)((uint32_t)preview->fills.size(), kCad2DPreviewMaxFills);
     const bool textFits = preview->textVertices.size() <= kCad2DPreviewMaxTextVertices &&
         preview->textIndices.size() <= kCad2DPreviewMaxTextIndices;
     const uint32_t textIndexCount = textFits ? (uint32_t)preview->textIndices.size() : 0u;
-    if (lineCount == 0 && curveCount == 0 && textIndexCount == 0) return;
+    if (lineCount == 0 && curveCount == 0 && fillCount == 0 && textIndexCount == 0) return;
 
     EnsureWindowCad2DPreviewBuffers(winRes);
     if (!winRes.pCad2DPreviewLineDataBegin || !winRes.pCad2DPreviewCurveDataBegin) return;
 
     commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    if (fillCount > 0 && winRes.pCad2DPreviewFillDataBegin && storage.dx.fillRootSignature && storage.dx.fillPSO) {
+        const size_t byteOffset =
+            (size_t)winRes.frameIndex * kCad2DPreviewMaxFills * sizeof(Cad2DFillGPURecord);
+        memcpy(winRes.pCad2DPreviewFillDataBegin + byteOffset, preview->fills.data(),
+            (size_t)fillCount * sizeof(Cad2DFillGPURecord));
+
+        commandList->SetGraphicsRootSignature(storage.dx.fillRootSignature.Get());
+        commandList->SetPipelineState(storage.dx.fillPSO.Get());
+        commandList->SetGraphicsRootConstantBufferView(0, viewCBV);
+        commandList->SetGraphicsRootShaderResourceView(1,
+            winRes.cad2dPreviewFillBuffer->GetGPUVirtualAddress() + byteOffset);
+        commandList->DrawInstanced(3, fillCount, 0, 0);
+    }
 
     if (lineCount > 0) {
         const size_t byteOffset =
@@ -675,6 +777,22 @@ void RenderPage2D(ID3D12GraphicsCommandList* commandList, DX12ResourcesPerWindow
     auto containerPages = snapshot->pagesByContainer.find(activeContainerMemoryId);
     if (containerPages == snapshot->pagesByContainer.end()) return;
     const std::vector<Cad2DPageGPU*>& pages = containerPages->second;
+
+    if (storage.dx.fillRootSignature && storage.dx.fillPSO && storage.dx.fillCommandSignature) {
+        commandList->SetGraphicsRootSignature(storage.dx.fillRootSignature.Get());
+        commandList->SetPipelineState(storage.dx.fillPSO.Get());
+        commandList->SetGraphicsRootConstantBufferView(0, viewCBV);
+        commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+        for (Cad2DPageGPU* page : pages) {
+            if (!page || page->kind != Cad2DPageKind::Fill) continue;
+            if (page->count.load(std::memory_order_acquire) == 0) continue;
+            if (!page->buffer || !page->indirectBuffer) continue;
+            commandList->SetGraphicsRootShaderResourceView(1, page->buffer->GetGPUVirtualAddress());
+            commandList->ExecuteIndirect(storage.dx.fillCommandSignature.Get(), 1,
+                page->indirectBuffer.Get(), 0, nullptr, 0);
+        }
+    }
 
     commandList->SetGraphicsRootSignature(storage.dx.lineRootSignature.Get());
     commandList->SetPipelineState(storage.dx.linePSO.Get());
@@ -919,6 +1037,38 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
                 out.curveSpans.push_back({ cmd->id, static_cast<uint32_t>(before), 1u });
                 break;
             }
+            case CommandToCopyThread2DType::UpsertMultiCurves: {
+                if (container == 0) break;
+                markOldForHide(cmd->id);
+                if (cmd->multiCurves.empty()) break;
+                Cad2DContainerGpu& out = appendWork[container];
+                const size_t before = out.curves.size();
+                const bool isSel = effectiveSelection.count(cmd->id) != 0;
+                out.curves.reserve(out.curves.size() + cmd->multiCurves.size());
+                for (Cad2DCurveGPURecord rec : cmd->multiCurves) {
+                    if (isSel) rec.flags |= kCad2DSelectedFlag;
+                    out.curves.push_back(rec);
+                }
+                out.curveSpans.push_back({ cmd->id, static_cast<uint32_t>(before),
+                    static_cast<uint32_t>(cmd->multiCurves.size()) });
+                break;
+            }
+            case CommandToCopyThread2DType::UpsertFill: {
+                if (container == 0) break;
+                markOldForHide(cmd->id);
+                if (cmd->fills.empty()) break;
+                Cad2DContainerGpu& out = appendWork[container];
+                const size_t before = out.fills.size();
+                const bool isSel = effectiveSelection.count(cmd->id) != 0;
+                out.fills.reserve(out.fills.size() + cmd->fills.size());
+                for (Cad2DFillGPURecord rec : cmd->fills) {
+                    if (isSel) rec.flags |= kCad2DSelectedFlag;
+                    out.fills.push_back(rec);
+                }
+                out.fillSpans.push_back({ cmd->id, static_cast<uint32_t>(before),
+                    static_cast<uint32_t>(cmd->fills.size()) });
+                break;
+            }
             case CommandToCopyThread2DType::AppendText: {
                 if (container == 0) break;
                 // If an earlier command in this batch scheduled a full text rebuild for this container,
@@ -965,7 +1115,7 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
             statRecordsExpanded += content.textVertices.size();
         }
         for (const auto& [container, content] : appendWork) {
-            statRecordsExpanded += content.lines.size() + content.curves.size() + content.textVertices.size();
+            statRecordsExpanded += content.lines.size() + content.curves.size() + content.fills.size() + content.textVertices.size();
         }
         if (appendWork.empty() && textRebuildWork.empty() && hideWork.empty() &&
             selectionDelta.empty() && !snapshotDirty) {
@@ -1079,7 +1229,8 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
             page->kind = kind;
             page->capacity = capacity;
             const uint64_t stride = kind == Cad2DPageKind::Line ? sizeof(Cad2DLineGPURecord)
-                : kind == Cad2DPageKind::Curve ? sizeof(Cad2DCurveGPURecord) : sizeof(Cad2DTextVertex);
+                : kind == Cad2DPageKind::Curve ? sizeof(Cad2DCurveGPURecord)
+                : kind == Cad2DPageKind::Fill ? sizeof(Cad2DFillGPURecord) : sizeof(Cad2DTextVertex);
             page->buffer = CreateDefaultBuffer(static_cast<uint64_t>(capacity) * stride);
             if (kind == Cad2DPageKind::Text) {
                 page->indexCapacity = capacity / 4 * 6;
@@ -1245,6 +1396,8 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
             };
 
         auto AppendContent = [&](uint64_t container, const Cad2DContainerGpu& content) {
+            AppendRecords(container, Cad2DPageKind::Fill, content.fills.data(), content.fillSpans,
+                sizeof(Cad2DFillGPURecord), kCad2DFillPageCapacity);
             AppendRecords(container, Cad2DPageKind::Line, content.lines.data(), content.lineSpans,
                 sizeof(Cad2DLineGPURecord), kCad2DLinePageCapacity);
             AppendRecords(container, Cad2DPageKind::Curve, content.curves.data(), content.curveSpans,
@@ -1263,10 +1416,10 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         auto StoreFlagWord = [&](const Cad2DGpuLocation& location, uint32_t flags) {
             if (!location.page || location.count == 0) return;
             if (location.page->kind == Cad2DPageKind::Text) return; // Glyph quads have no flags.
-            const uint32_t stride = location.page->kind == Cad2DPageKind::Line
-                ? sizeof(Cad2DLineGPURecord) : sizeof(Cad2DCurveGPURecord);
-            const uint32_t flagOffset = location.page->kind == Cad2DPageKind::Line
-                ? offsetof(Cad2DLineGPURecord, flags) : offsetof(Cad2DCurveGPURecord, flags);
+            const uint32_t stride = location.page->kind == Cad2DPageKind::Line ? sizeof(Cad2DLineGPURecord)
+                : location.page->kind == Cad2DPageKind::Fill ? sizeof(Cad2DFillGPURecord) : sizeof(Cad2DCurveGPURecord);
+            const uint32_t flagOffset = location.page->kind == Cad2DPageKind::Line ? offsetof(Cad2DLineGPURecord, flags)
+                : location.page->kind == Cad2DPageKind::Fill ? offsetof(Cad2DFillGPURecord, flags) : offsetof(Cad2DCurveGPURecord, flags);
 
             uint8_t* mapped = nullptr;
             ID3D12Resource* stagingResource = nullptr;
@@ -1290,8 +1443,8 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         cpuRecordsMutex was released long before this point. */
         auto CompactPage = [&](size_t index) {
             Cad2DPageGPU* stale = storage.activePages[index].get();
-            const uint32_t stride = stale->kind == Cad2DPageKind::Line
-                ? sizeof(Cad2DLineGPURecord) : sizeof(Cad2DCurveGPURecord);
+            const uint32_t stride = stale->kind == Cad2DPageKind::Line ? sizeof(Cad2DLineGPURecord)
+                : stale->kind == Cad2DPageKind::Fill ? sizeof(Cad2DFillGPURecord) : sizeof(Cad2DCurveGPURecord);
 
             /* A placement survives when the registry still names exactly IT. Comparing firstRecord
             as well as the page is not belt-and-braces: a duplicate append leaves two placements
@@ -1412,7 +1565,7 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
         for (Cad2DPageGPU* page : freshPages) {
             if (page->kind == Cad2DPageKind::Text) continue; // Text draws from the count directly.
             D3D12_DRAW_ARGUMENTS drawArgs{};
-            drawArgs.VertexCountPerInstance = 6;
+            drawArgs.VertexCountPerInstance = (page->kind == Cad2DPageKind::Fill) ? 3u : 6u;
             drawArgs.InstanceCount = FillOf(page);
             StageInto(page->indirectBuffer.Get(), 0, &drawArgs, sizeof(drawArgs));
         }

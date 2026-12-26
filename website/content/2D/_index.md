@@ -22,7 +22,7 @@ In Vishwakarma, every `Page2D` is an infinite GPU-accelerated parametric CAD sur
 
 ## Creation Tools (2D General → Create)
 - **Line** (`CREATE_LINE`): Chained line segments with live amber rubber-band preview. Press `Esc` to exit.
-- **Polyline** (`CREATE_POLYLINE`): Multi-segment polyline updated live as you click vertices.
+- **Polyline** (`CREATE_POLYLINE`): Multi-segment polyline updated live as you click vertices. Press `C` to close (`isClosed = 1`) or `Enter` / right-click to finish open.
 - **Polygon** (`CREATE_POLYGON`): Regular polygon defined by center and radius.
 - **Rectangle** (`CREATE_RECTANGLE`): Dedicated parametric rectangle (`Center`, `Width`, `Height`, `Rotation`), picked by two opposite corners.
 - **Point** (`CREATE_POINT`): Dedicated 2D drafting/reference point marker (`×`), placed with a single click.
@@ -30,10 +30,17 @@ In Vishwakarma, every `Page2D` is an infinite GPU-accelerated parametric CAD sur
 - **Circle** (`CREATE_CIRCLE`): Defined by center and radius.
 - **Arc** (`CREATE_ARC`): Elliptical/circular CCW arc defined by center, start point, and end point.
 - **Ellipse** (`CREATE_ELLIPSE`): Defined by center, major radius, and minor radius.
+- **NURBS / Spline** (`CREATE_NURBS`): Smooth free-form curve with **Control Vertices** and **Fit Points** creation modes (press `C` to close, `Enter`/right-click to finish). Preserves continuous linetype dash phase along the curve.
+- **Hatch** (`CREATE_HATCH`): Solid (default **35% opacity**) and patterned fills (`ANSI31`, `ANSI32`, `Cross`, `DiagCross`, `Horizontal`, `Vertical`, `Dots`). Supports both **Select Closed Entities** (with automatic island nesting; `Enter`/right-click commits) and **Pick Internal Point** (automatic closed face detection).
+- **Grid 2D** (`CREATE_GRID2D`): Structural axis grid with spacing lists (e.g. `"5000, 5000, 6000"`), labels (`"A,B,C,D"` / `"1,2,3"`), configurable bubble radius/extension/sides, and 1-click placement. Grid intersections are snappable via **`SNAP2D_GRID_OBJECT`**.
+- **Revision Cloud** (`CREATE_CLOUD`): Outward-normalized circular scallop arcs in **Rectangular**, **Polygonal**, or **Freehand** drag modes.
 - **Text** (`CREATE_TEXT`): MSDF vector text anchored at a clicked point (Noto Sans). Type directly, `Enter` to commit.
+- **Paragraph / Special Text** (`CREATE_SPECIALTEXT`): Multi-line word-wrapped text box — click anchor and width, then type inline (`Enter` = newline, `Ctrl+Enter` or `Esc` = commit). Optional 4-line border.
+- **Table** (`CREATE_TABLE`): Engineering schedule/title-block grid with Tool Settings dimensions, header double rule, word-wrapped cells, and 1-click placement. Edit individual cell contents from the Properties Pane (`TableActiveRow`, `TableActiveCol`, `TableCellText`).
 - **Dimension** (`CREATE_DIMENSION`): Linear (horizontal/vertical auto-inferred) and Aligned (`Shift`) dimensions with extension lines, chevron arrowheads, and live measurement labels.
 - **Radius Dimension** (`CREATE_RADIUS`): Click a circle or arc (or pick center + circumference) and place the `"R <value>"` label.
 - **Leader** (`CREATE_LEADER`): Separate annotation object — pick arrow tip and elbow/landing vertices, then press `Enter` or right-click to type the callout text (`Enter` commits).
+- **Array** (`CREATE_ARRAY`): Parametric associative **Rectangular** or **Polar** array generator over the current selection. Re-edit rows, columns, spacing, counts, and angles live from the Properties Pane.
 - **Create / Insert Asset 2D** (`CREATE_ASSET2D`, `INSERT_ASSET2D`): Bundle a selection into a reusable block definition and stamp scaled/rotated instances onto any `Page2D`.
 
 ## Modification Commands (2D General → Modify)
@@ -48,7 +55,8 @@ All edits run as atomic **Undo / Redo** transactions (`Ctrl+Z` / `Ctrl+Y`). Pres
 - **Extend** (`EDIT_EXTEND`): Click near the end of a line, open polyline, or arc to extend it to the nearest boundary edge. Hover shows an amber preview of the extension.
 - **Fillet** (`EDIT_FILLET`): Click two lines to round their corner with a tangent arc (set `Radius (CU)` in the right-side Tool Settings pane; `0` joins at a sharp corner).
 - **Chamfer** (`EDIT_CHAMFER`): Click two lines to bevel their corner (set `Dist 1 (CU)` and `Dist 2 (CU)` in the right-side Tool Settings pane; `0` joins at a sharp corner).
-- **Explode** (`EDIT_EXPLODE`): Unpacks `Asset2D` instances into independent objects, and explodes polylines, polygons, rectangles, dimensions, and leaders into `Line2D` (and `Text2D`) primitives.
+- **Stretch** (`EDIT_STRETCH`): Select a crossing window (drag or two clicks), then pick base and destination points to stretch enclosed vertices and NURBS control points (wholly enclosed objects move rigidly).
+- **Explode** (`EDIT_EXPLODE`): Unpacks `Asset2D` instances and `Array2D` generators into independent objects, and explodes polylines, polygons, rectangles, hatches, NURBS curves, grids, revision clouds, tables, paragraphs, dimensions, and leaders into basic primitives.
 
 ## Direct Numerical Input & Status Coordinates
 While any point-accepting 2D creation or transform tool is active (excluded: Trim, Extend, Fillet, Chamfer, literal text typing, and idle select), start typing directly to open a floating input pill beneath the cursor:
@@ -72,7 +80,7 @@ While any point-accepting 2D creation or transform tool is active (excluded: Tri
 - **`F8`:** Toggle Ortho direction lock.
 
 ## Layers, Data Tree & Styling Origins
-Expand any `Page2D` node in the left Data Tree to browse organizing folders — **Layers**, **Lines**, **Polylines**, **Polygons**, **Rectangles**, **Points**, **Circles**, **Ellipses**, **Arcs**, **Texts**, **Dimensions**, **Leaders**, and **Assets**. Folders are collapsed by default so large drawings stay responsive; click a layer to edit its visibility, lock state, color, linetype, and print thickness, or click any object to select it.
+Expand any `Page2D` node in the left Data Tree to browse organizing folders — **Layers**, **Lines**, **Polylines**, **Polygons**, **Rectangles**, **Points**, **Circles**, **Ellipses**, **Arcs**, **Texts**, **Dimensions**, **Leaders**, **Assets**, **Hatches**, **NURBS**, **Grids**, **Rev Clouds**, **Paragraphs**, **Tables**, and **Arrays**. Folders are collapsed by default so large drawings stay responsive; click a layer to edit its visibility, lock state, color, linetype, and print thickness, or click any object to select it.
 
 Every 2D object stores its own **12-bit-per-channel RGBA color** (48-bit color + 16-bit metadata persisted in `.bha`), **Line Type**, and **Print Thickness**, plus a compact `propertyMode` origin selector per property: `ByUser`, `ByLayer`, `ByGenerator`, `ByPage2D`, or `ByFile`. Inherited properties always preserve the object's stored value on disk.
 
@@ -80,6 +88,5 @@ Every 2D object stores its own **12-bit-per-channel RGBA color** (48-bit color +
 Select any 2D object, layer, or `Page2D` (or multiple objects) to inspect and live-edit coordinates, dimensions (`Width`, `Height`, `Radius`), rotation, text content/height/justification, dimension overrides, color, linetype, print thickness, thickness mode, and origin modes in the right-side Properties Pane.
 
 ## Planned (Roadmap)
-- **Annotation & Layout:** Special Text / Paragraphs and Tables.
-- **Advanced Geometry & Modify:** NURBS splines, Hatches / solid fills, Revision Clouds, Arrays, 2D Grids, and Stretch.
+- **Table & Layout Polish:** Interactive table cell-merge UI, indexed color palettes, and explicit draw order.
 - **Intelligent 2D (P&ID / SLD):** Parametric Vessels, Heat Exchangers, Filters, Pumps, Air Coolers, Compressors, Pipes, and Instruments with embedded editable engineering parameters.

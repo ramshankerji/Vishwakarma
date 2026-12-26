@@ -197,6 +197,20 @@ bool EncodeObjectPayload(ObjectType objectType, const META_DATA* object,
         return static_cast<const Cad2DDimensionRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Leader2D:
         return static_cast<const Cad2DLeaderRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Hatch2D:
+        return static_cast<const Cad2DHatchRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Nurbs2D:
+        return static_cast<const Cad2DNurbsRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Grid2D:
+        return static_cast<const Cad2DGridRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::RevCloud2D:
+        return static_cast<const Cad2DRevCloudRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Table2D:
+        return static_cast<const Cad2DTableRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Paragraph2D:
+        return static_cast<const Cad2DParagraphRecordCPU*>(object)->encode(payload, errorMessage);
+    case ObjectType::Array2D:
+        return static_cast<const Cad2DArrayRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Asset2DDefinition:
         return static_cast<const Cad2DAssetDefinitionRecordCPU*>(object)->encode(payload, errorMessage);
     case ObjectType::Asset2DInsert: {
@@ -313,6 +327,27 @@ bool DecodeObjectPayload(ObjectType objectType, const std::vector<uint8_t>& payl
         break;
     case ObjectType::Leader2D:
         ok = static_cast<Cad2DLeaderRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Hatch2D:
+        ok = static_cast<Cad2DHatchRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Nurbs2D:
+        ok = static_cast<Cad2DNurbsRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Grid2D:
+        ok = static_cast<Cad2DGridRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::RevCloud2D:
+        ok = static_cast<Cad2DRevCloudRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Table2D:
+        ok = static_cast<Cad2DTableRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Paragraph2D:
+        ok = static_cast<Cad2DParagraphRecordCPU*>(object)->decode(payload);
+        break;
+    case ObjectType::Array2D:
+        ok = static_cast<Cad2DArrayRecordCPU*>(object)->decode(payload);
         break;
     case ObjectType::Asset2DDefinition:
         ok = static_cast<Cad2DAssetDefinitionRecordCPU*>(object)->decode(payload);

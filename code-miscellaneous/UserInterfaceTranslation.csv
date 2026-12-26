@@ -436,3 +436,51 @@ WordID,ShortWordName,English,Comments
 1510,PropDimAligned,Aligned,Dimension2D kind enum option.
 1511,PropDimRadius,Radius,Dimension2D kind enum option.
 1512,PropClosed,Closed,Properties pane field label. Whether a polyline is closed.
+3812459107,CREATE_TABLE,Table,Create a 2D engineering table.
+3204314225,SNAP2D_GRID_OBJECT,Grid Obj,Snap to parametric Grid2D intersections.
+1513,PropPattern,Pattern,Properties pane field label. Hatch2D pattern.
+1514,PropPatternScale,Scale,Properties pane field label. Hatch2D pattern scale.
+1515,PropPatternAngle,Angle (deg),Properties pane field label. Pattern or array angle.
+1516,PropOriginX,Origin X,Properties pane field label. Origin X coordinate.
+1517,PropOriginY,Origin Y,Properties pane field label. Origin Y coordinate.
+1518,PropDegree,Degree,Properties pane field label. Nurbs2D polynomial degree.
+1519,PropXSpacings,X Spacings,Properties pane field label. Grid2D X bay spacings.
+1520,PropYSpacings,Y Spacings,Properties pane field label. Grid2D Y bay spacings.
+1521,PropXLabels,X Labels,Properties pane field label. Grid2D X bubble labels.
+1522,PropYLabels,Y Labels,Properties pane field label. Grid2D Y bubble labels.
+1523,PropBubbleRadius,Bubble Rad.,Properties pane field label. Grid2D bubble radius.
+1524,PropExtension,Extension,Properties pane field label. Grid2D line overhang.
+1525,PropBubbleSides,Bubble Sides,Properties pane field label. Grid2D bubble side mask.
+1526,PropArcLength,Arc Length,Properties pane field label. RevCloud2D scallop chord length.
+1527,PropBulgeRatio,Bulge Ratio,Properties pane field label. RevCloud2D scallop bulge ratio.
+1528,PropInvertBulge,Invert Bulge,Properties pane field label. RevCloud2D invert scallop direction.
+1529,PropBoxWidth,Box Width,Properties pane field label. Paragraph2D wrap width.
+1530,PropLineSpacing,Line Spacing,Properties pane field label. Paragraph2D line spacing factor.
+1531,PropShowBorder,Show Border,Properties pane field label. Paragraph2D border toggle.
+1532,PropBorderPadding,Border Pad,Properties pane field label. Paragraph2D border padding.
+1533,PropRows,Rows,Properties pane field label. Row count.
+1534,PropCols,Cols,Properties pane field label. Column count.
+1535,PropColWidth,Col Width,Properties pane field label. Table2D default column width.
+1536,PropRowHeight,Row Height,Properties pane field label. Table2D default row height.
+1537,PropHeaderRows,Header Rows,Properties pane field label. Table2D header row count.
+1538,PropActiveRow,Edit Row,Properties pane field label. Table2D active cell row.
+1539,PropActiveCol,Edit Col,Properties pane field label. Table2D active cell column.
+1540,PropCellText,Cell Text,Properties pane field label. Table2D active cell text.
+1541,PropArrayKind,Array Mode,Properties pane field label. Array2D mode (Rectangular/Polar).
+1542,PropSpacingX,Spacing X,Properties pane field label. Array2D X spacing.
+1543,PropSpacingY,Spacing Y,Properties pane field label. Array2D Y spacing.
+1544,PropPolarCount,Count,Properties pane field label. Array2D polar item count.
+1545,PropTotalAngle,Total Angle,Properties pane field label. Array2D polar total angle.
+1546,PropStepAngle,Step Angle,Properties pane field label. Array2D polar step angle.
+1547,PropUseStepAngle,Use Step,Properties pane field label. Array2D polar use step angle.
+1548,PropRotateItems,Rotate Items,Properties pane field label. Array2D polar rotate items.
+1549,PropHatchSolid,Solid,Hatch pattern enum option.
+1550,PropHatchAnsi31,ANSI31,Hatch pattern enum option.
+1551,PropHatchAnsi32,ANSI32,Hatch pattern enum option.
+1552,PropHatchCross,Cross,Hatch pattern enum option.
+1553,PropHatchDiagCross,DiagCross,Hatch pattern enum option.
+1554,PropHatchHorizontal,Horizontal,Hatch pattern enum option.
+1555,PropHatchVertical,Vertical,Hatch pattern enum option.
+1556,PropHatchDots,Dots,Hatch pattern enum option.
+1557,PropArrayRect,Rectangular,Array2D kind enum option.
+1558,PropArrayPolar,Polar,Array2D kind enum option.

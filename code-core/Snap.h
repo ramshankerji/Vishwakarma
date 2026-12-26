@@ -83,7 +83,7 @@ constexpr uint32_t kDefaultSnapMask2D =
     SnapMaskBit(SnapKind::End) | SnapMaskBit(SnapKind::Mid) | SnapMaskBit(SnapKind::Center) |
     SnapMaskBit(SnapKind::Quadrant) | SnapMaskBit(SnapKind::Intersection) |
     SnapMaskBit(SnapKind::Perpendicular) | SnapMaskBit(SnapKind::Tangent) |
-    SnapMaskBit(SnapKind::Insertion);
+    SnapMaskBit(SnapKind::Insertion) | SnapMaskBit(SnapKind::GridObject);
 
 constexpr uint32_t kDefaultSnapMask3D =
     SnapMaskBit(SnapKind::MemberEnd) | SnapMaskBit(SnapKind::MemberMid) |

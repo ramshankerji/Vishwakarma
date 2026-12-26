@@ -643,6 +643,8 @@ struct DX12ResourcesPerWindow {// Presentation Logic
     UINT8* pCad2DPreviewLineDataBegin = nullptr;
     ComPtr<ID3D12Resource> cad2dPreviewCurveBuffer;
     UINT8* pCad2DPreviewCurveDataBegin = nullptr;
+    ComPtr<ID3D12Resource> cad2dPreviewFillBuffer;
+    UINT8* pCad2DPreviewFillDataBegin = nullptr;
     // Text is the one preview class that needs an index buffer as well: its converter emits glyph
     // quads, not shader-expanded records.
     ComPtr<ID3D12Resource> cad2dPreviewTextVertexBuffer;

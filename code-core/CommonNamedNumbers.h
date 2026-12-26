@@ -43,6 +43,13 @@ enum class ObjectType : uint32_t {
     Layer2D = 30,
     Dimension2D = 31,
     Leader2D = 32,
+    Hatch2D = 33,
+    Nurbs2D = 34,
+    Grid2D = 35,
+    RevCloud2D = 36,
+    Table2D = 37,
+    Paragraph2D = 38,
+    Array2D = 39,
 };
 
 enum class LifecycleState : uint32_t {
@@ -67,6 +74,13 @@ constexpr uint16_t kGeometry2DPointSchemaVersion = 2;     // v2: layer_index, pr
 constexpr uint16_t kLayer2DSchemaVersion = 1;
 constexpr uint16_t kGeometry2DDimensionSchemaVersion = 1;
 constexpr uint16_t kGeometry2DLeaderSchemaVersion = 1;
+constexpr uint16_t kGeometry2DHatchSchemaVersion = 1;
+constexpr uint16_t kGeometry2DNurbsSchemaVersion = 1;
+constexpr uint16_t kGeometry2DGridSchemaVersion = 1;
+constexpr uint16_t kGeometry2DRevCloudSchemaVersion = 1;
+constexpr uint16_t kGeometry2DTableSchemaVersion = 1;
+constexpr uint16_t kGeometry2DParagraphSchemaVersion = 1;
+constexpr uint16_t kArray2DSchemaVersion = 1;
 constexpr uint16_t kAsset2DDefinitionSchemaVersion = 1;
 constexpr uint16_t kAsset2DInsertSchemaVersion = 2; // v2: added scale_x/scale_y/rotation_degrees.
 /* Persisted object id bounds. mv.ramshanker.in/software/id section 4.1 owns the band scheme;
@@ -121,11 +135,21 @@ constexpr bool IsGeometry2DObjectType(ObjectType value) {
         value == ObjectType::Rectangle2D ||
         value == ObjectType::Point2D ||
         value == ObjectType::Dimension2D ||
-        value == ObjectType::Leader2D;
+        value == ObjectType::Leader2D ||
+        value == ObjectType::Hatch2D ||
+        value == ObjectType::Nurbs2D ||
+        value == ObjectType::Grid2D ||
+        value == ObjectType::RevCloud2D ||
+        value == ObjectType::Table2D ||
+        value == ObjectType::Paragraph2D;
 }
 
 constexpr bool IsLayer2DObjectType(ObjectType value) {
     return value == ObjectType::Layer2D;
+}
+
+constexpr bool IsArray2DObjectType(ObjectType value) {
+    return value == ObjectType::Array2D;
 }
 
 // Virtual 2D asset containers: never rendered themselves; they own 2D geometry through parent_id.
@@ -146,6 +170,7 @@ constexpr uint16_t DefaultSchemaVersionForObjectType(ObjectType objectType) {
     if (objectType == ObjectType::LineMember) return kGeometry3DLineMemberSchemaVersion;
     if (objectType == ObjectType::Asset2DDefinition) return kAsset2DDefinitionSchemaVersion;
     if (objectType == ObjectType::Asset2DInsert) return kAsset2DInsertSchemaVersion;
+    if (objectType == ObjectType::Array2D) return kArray2DSchemaVersion;
     if (objectType == ObjectType::Layer2D) return kLayer2DSchemaVersion;
     if (IsGeometry2DObjectType(objectType)) {
         switch (objectType) {
@@ -159,6 +184,12 @@ constexpr uint16_t DefaultSchemaVersionForObjectType(ObjectType objectType) {
         case ObjectType::Point2D:     return kGeometry2DPointSchemaVersion;
         case ObjectType::Dimension2D: return kGeometry2DDimensionSchemaVersion;
         case ObjectType::Leader2D:    return kGeometry2DLeaderSchemaVersion;
+        case ObjectType::Hatch2D:     return kGeometry2DHatchSchemaVersion;
+        case ObjectType::Nurbs2D:     return kGeometry2DNurbsSchemaVersion;
+        case ObjectType::Grid2D:      return kGeometry2DGridSchemaVersion;
+        case ObjectType::RevCloud2D:  return kGeometry2DRevCloudSchemaVersion;
+        case ObjectType::Table2D:     return kGeometry2DTableSchemaVersion;
+        case ObjectType::Paragraph2D: return kGeometry2DParagraphSchemaVersion;
         default:                      return kGeometry2DLineSchemaVersion;
         }
     }
@@ -193,6 +224,13 @@ inline const char* ObjectTypeDisplayName(ObjectType value) {
     case ObjectType::Layer2D: return "Layer2D";
     case ObjectType::Dimension2D: return "Dimension2D";
     case ObjectType::Leader2D: return "Leader2D";
+    case ObjectType::Hatch2D: return "Hatch2D";
+    case ObjectType::Nurbs2D: return "Nurbs2D";
+    case ObjectType::Grid2D: return "Grid2D";
+    case ObjectType::RevCloud2D: return "RevCloud2D";
+    case ObjectType::Table2D: return "Table2D";
+    case ObjectType::Paragraph2D: return "Paragraph2D";
+    case ObjectType::Array2D: return "Array2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";

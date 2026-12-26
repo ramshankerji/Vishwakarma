@@ -193,6 +193,7 @@
     VISHWAKARMA_SVG_ICON(3804626501u, "icon_3804626501_create_block.svg") \
     VISHWAKARMA_SVG_ICON(3811158475u, "icon_3811158475_create_page.svg") \
     VISHWAKARMA_SVG_ICON(3811570028u, "icon_3811570028_code_mech_asme_viii.svg") \
+    VISHWAKARMA_SVG_ICON(3812459107u, "icon_3812459107_create_table.svg") \
     VISHWAKARMA_SVG_ICON(3827302734u, "icon_3827302734_analysis_spectrum.svg") \
     VISHWAKARMA_SVG_ICON(3831194862u, "icon_3831194862_create_hatch.svg") \
     VISHWAKARMA_SVG_ICON(3864312238u, "icon_3864312238_max_zoom_heirarchy.svg") \

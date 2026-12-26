@@ -44,13 +44,14 @@ composition pass were deferred and have not been built.
 
 ### The GPU record ABI
 
-Three fixed-stride, self-contained streams. Colour and lineweight are inline — there is no
+Four fixed-stride, self-contained streams. Colour and lineweight are inline — there is no
 attribute-index indirection, no layer table and no z-order field.
 
 | Record | Size | Carries |
 |---|---:|---|
-| `Cad2DLineGPURecord` | 32 B | two endpoints, lineweight + mode, colour, `flags` |
+| `Cad2DLineGPURecord` | 32 B | two endpoints, lineweight + mode (bits 0..7 thickness mode, 8..15 linetype, **16..31 cumulative dash phase `× 2048`**), colour, `flags` |
 | `Cad2DCurveGPURecord` | 64 B | centre, two radii, start/end, rotation, curve type, `flags` |
+| `Cad2DFillGPURecord` | 64 B | triangle vertices `(x0,y0)-(x1,y1)-(x2,y2)`, pattern origin, scale, angle, lineweight, pattern + mode, colour, `flags` |
 | `Cad2DTextVertex` | 24 B | position, UV, colour, atlas index |
 
 The `flags` word is load-bearing and is what the paging section below is built on: `kCad2DSelectedFlag`
@@ -60,7 +61,47 @@ word, which is why text is the exception throughout.
 
 Binding is small: `b0` view constants plus one root SRV holding the current page's record buffer,
 per draw. Text additionally binds the monitor's UI SRV heap and the sampler heap. Drawing is one
-`ExecuteIndirect` per page.
+`ExecuteIndirect` per page, with the **Fill** pass drawn **before** Lines, Curves, and Text so
+strokes and annotations always read cleanly over solid/patterned hatches.
+
+### Option A Engineering Drawing Primitives (Schema Catalog v11)
+
+All seven new `ObjectType` values (`33..39`) live in `ArenaPageType::World2D` (with variable-length
+payloads in `ArenaPageType::DynamicBlob` using `DynamicBlobSlotKind` `6..13`), preserve the
+1-GPU-class-per-object paging invariant, and are persisted in `.bha` schema catalog v11:
+
+- **`Array2D` (`ObjectType::Array2D = 39`, `CREATE_ARRAY`):** Parametric associative generator
+  owning its prototype and copied members via `memoryIDGenerator = array.memoryID` (rectangular or
+  polar modes). Live Properties Pane edits trigger `Cad2DRegenerateArray2D`; `EDIT_EXPLODE` detaches
+  members; `Delete` cascades through all array members.
+- **`Hatch2D` (`ObjectType::Hatch2D = 33`, `CREATE_HATCH`):** Non-associative stored boundary
+  loops rendered on the new `Cad2DPageKind::Fill` GPU stream (`Shader2D_Fill{Vertex,Pixel}.hlsl`)
+  with CPU ear-clipping and hole-bridging. Supports both *Select Closed Entities* (auto island
+  nesting) and *Pick Internal Point* (PSLG intersection splitting + minimal CCW face extraction).
+  Solid fills default to **35% opacity** (`colorRGBA12` alpha); patterns include `ANSI31`, `ANSI32`,
+  `Cross`, `DiagCross`, `Horizontal`, `Vertical`, and `Dots` with zoom-out SDF fade.
+- **`Nurbs2D` (`ObjectType::Nurbs2D = 34`, `CREATE_NURBS`):** Curvature-adaptive Cox–de Boor
+  subdivision into `Cad2DLineGPURecord` with zero-ABI-growth 16-bit cumulative dash phase packed into
+  bits `16..31` of `lineWeightMode` (supporting up to 32 CU, beyond `Phantom`'s 22 CU period).
+  Supports both CV and centripetal Fit-Point creation (solving to canonical CVs + knots on commit),
+  `EDIT_STRETCH` CV editing, Trim/Extend cutting edges, and `EDIT_EXPLODE` to a single `Polyline2D`.
+- **`Grid2D` (`ObjectType::Grid2D = 35`, `CREATE_GRID2D`) & `RevCloud2D` (`ObjectType::RevCloud2D = 36`, `CREATE_CLOUD`):**
+  - `Grid2D` emits 24-segment solid `Line` bubble rings + centered MSDF labels (`Default` `Center`
+    linetype, structural mm defaults `"5000, 5000, 6000"` / `"5000, 5000"`, `"A,B,C,D"` / `"1,2,3"`).
+    Exports grid intersections as `SnapKind::GridObject` (enabled in `kDefaultSnapMask2D` with
+    latched `SNAP2D_GRID_OBJECT` ribbon toggle). `EDIT_EXPLODE` produces `Line2D` + analytic
+    `Circle2D` + `Text2D`.
+  - `RevCloud2D` supports Rectangular, Polygonal, and Freehand creation with outward-normalized
+    analytic circular scallop arcs via `CommandToCopyThread2DType::UpsertMultiCurves`.
+    `EDIT_EXPLODE` produces `Arc2D` records.
+- **`Paragraph2D` (`ObjectType::Paragraph2D = 38`, `CREATE_SPECIALTEXT`) & `Table2D` (`ObjectType::Table2D = 37`, `CREATE_TABLE`):**
+  - `Paragraph2D` is a dedicated multi-line word-wrapped text object (own Data Tree folder
+    `Paragraphs`) with 2-click anchor + width placement, inline typing (`Enter` = newline,
+    `Ctrl+Enter`/`Esc` = commit), and optional 4-line border.
+  - `Table2D` (`Commands::CREATE_TABLE = 3812459107`) uses Tool Settings + 1-click placement,
+    header double bottom rule, word-wrapped cell text, `.bha`-persisted cell `merges`, and
+    Properties-Pane cell editing (`TableActiveRow`, `TableActiveCol`, `TableCellText`).
+  - `CREATE_BLOCK` remains untouched on the ribbon.
 
 ### Strokes
 
@@ -735,17 +776,33 @@ Computer Units with zero GPU record growth, `Layer2D` + Page2D Data Tree virtual
 `Dimension2D` (linear horizontal/vertical, aligned, radius), `Leader2D`, `EDIT_FILLET`, and
 `EDIT_CHAMFER` with right-side tool-settings pane — shipped 2026-12-26; `.bha` schema catalog v10.)*
 
+*(Option A engineering drawing suite — `Polyline2D::isClosed`, `EDIT_STRETCH` (including NURBS CV
+editing), `Array2D` (1B parametric associative arrays), `Hatch2D` + `Cad2DPageKind::Fill` GPU pass
+(2A), `Nurbs2D` + 16-bit cumulative dash phase (3A), `Grid2D` + `SnapKind::GridObject` &
+`RevCloud2D` + `UpsertMultiCurves` (4A), and `Paragraph2D` & `Table2D` (5B, `CREATE_BLOCK` left
+untouched) — shipped 2026-12-26; `.bha` schema catalog v11; Data Tree widened to 5-bit shift / 21
+categories; verified 5/5 in `validations/bha_roundtrip`.)*
+
 ### Phase 2 — Real Engineering Drawings (Remaining)
-1. **`EDIT_STRETCH`:** remaining disabled Modify ribbon tool.
-2. **Part 2 Schema Merge (Remaining):** indexed color palettes, explicit draw order, `CLOSED` polyline flag, `TABLE`, `PARAGRAPH`.
+1. **Part 2 Schema Merge (Remaining):** indexed color palettes, explicit draw order, interactive table cell-merge UI.
+2. **`Polyline2D` enhancement (`LWPOLYLINE` parity — no new `ObjectType`):** add per-vertex arc bulges and segment widths directly to `Polyline2D` for filleted profiles, road alignments, and DXF `LWPOLYLINE` round-trips.
+3. **Additional `Dimension2D` subtypes (`Cad2DDimensionKind`):** Angular, Diameter (`Ø`), Arc Length, and Ordinate (X/Y datum) dimensions.
+4. **Construction Lines (`XLINE` / `RAY`):** infinite and half-infinite drafting/projection guide lines.
+5. **Wipeout / background mask (attribute on `Text2D` / `Paragraph2D` — no new `ObjectType`):** background-colored mask attribute on text objects to hide underlying geometry without trimming it.
 
 ### Phase 3 — Large-Drawing & Visual Polish
 6. **Page-local `double` origin rebasing:** eliminate `float32` stroke quantisation when zoomed into large-coordinate DXFs.
 7. **Polyline joins & caps:** vertex-shader miter/bevel/round joins.
 8. **Per-page frustum culling** (and later GPU compute tile binning).
 9. **Spatial index:** accelerate CPU hit-testing, marquee selection, snapping candidates, and zoom-to-extents beyond linear O(N) scans.
-10. **Hatches & solid fills** (`CREATE_HATCH`) and **NURBS / splines** (`CREATE_NURBS`).
-11. **Dedicated CAD render target:** allow composing 2D over 3D and multi-window views cleanly.
-12. **Asset2D insert live preview:** show ghost instance under the cursor before the placing click.
-13. **Inactive-container VRAM eviction & CPU arena defragmentation** (`DefragmentRAMChunks`).
-14. **Unexercised / open verification items:** printing against paged 2D buffers, curve-page compaction, and the unreproduced minimise-for-1-minute crash with large 2D drawings loaded.
+10. **Dedicated CAD render target:** allow composing 2D over 3D and multi-window views cleanly.
+11. **Asset2D insert live preview:** show ghost instance under the cursor before the placing click.
+12. **Inactive-container VRAM eviction & CPU arena defragmentation** (`DefragmentRAMChunks`).
+13. **Unexercised / open verification items:** printing against paged 2D buffers, curve-page compaction, and the unreproduced minimise-for-1-minute crash with large 2D drawings loaded.
+
+### Deferred (Very Late Stage)
+- **Block Attributes (`ATTDEF` / `ATTRIB`):** deferred until Python-scripting-based templates are enabled.
+
+### NOT-TO-DO (By Design)
+- **Paper-Space `VIEWPORT`s:** not supported by design (very-very late stage implementation, if ever).
+- **Niche / legacy DXF 2D entities:** `SOLID` / `TRACE` (no native type), `MLINE`, `TOLERANCE`, `REGION`, and `OLE2FRAME` will not be supported.

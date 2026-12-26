@@ -191,9 +191,9 @@ bool EnsureFileInfo(sqlite3* db, uint64_t objectCounterNext, std::string* errorM
         UpsertFileInfoText(db, "last_saved_by_application", "Vishwakarma", errorMessage) &&
         UpsertFileInfoText(db, "last_saved_time_utc", now, errorMessage) &&
         UpsertFileInfoText(db, "schema_catalog_hash",
-            "logical-hierarchy-geometry3d-page2d-layer2d-line2d-polyline2d-polygon2d-rectangle2d-point2d-circle2d-ellipse2d-arc2d-text2d-dimension2d-leader2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
+            "logical-hierarchy-geometry3d-page2d-layer2d-line2d-polyline2d-polygon2d-rectangle2d-point2d-circle2d-ellipse2d-arc2d-text2d-dimension2d-leader2d-hatch2d-nurbs2d-grid2d-revcloud2d-table2d-paragraph2d-array2d-asset2ddefinition-asset2dinsert-mvp-schema-v1",
             errorMessage) &&
-        UpsertFileInfoText(db, "schema_catalog_version", "10", errorMessage) &&
+        UpsertFileInfoText(db, "schema_catalog_version", "11", errorMessage) &&
         UpsertFileInfoText(db, "object_counter_next", std::to_string(objectCounterNext), errorMessage);
 }
 
@@ -225,6 +225,13 @@ std::string ObjectTypeName(ObjectType objectType) {
     case ObjectType::Layer2D: return "Layer2D";
     case ObjectType::Dimension2D: return "Dimension2D";
     case ObjectType::Leader2D: return "Leader2D";
+    case ObjectType::Hatch2D: return "Hatch2D";
+    case ObjectType::Nurbs2D: return "Nurbs2D";
+    case ObjectType::Grid2D: return "Grid2D";
+    case ObjectType::RevCloud2D: return "RevCloud2D";
+    case ObjectType::Table2D: return "Table2D";
+    case ObjectType::Paragraph2D: return "Paragraph2D";
+    case ObjectType::Array2D: return "Array2D";
     case ObjectType::Asset2DDefinition: return "Asset2DDefinition";
     case ObjectType::Asset2DInsert: return "Asset2DInsert";
     case ObjectType::Elbow: return "Elbow";
@@ -269,6 +276,13 @@ bool ObjectTypeFromNumber(uint32_t value, ObjectType& objectType) {
     case 30: objectType = ObjectType::Layer2D; return true;
     case 31: objectType = ObjectType::Dimension2D; return true;
     case 32: objectType = ObjectType::Leader2D; return true;
+    case 33: objectType = ObjectType::Hatch2D; return true;
+    case 34: objectType = ObjectType::Nurbs2D; return true;
+    case 35: objectType = ObjectType::Grid2D; return true;
+    case 36: objectType = ObjectType::RevCloud2D; return true;
+    case 37: objectType = ObjectType::Table2D; return true;
+    case 38: objectType = ObjectType::Paragraph2D; return true;
+    case 39: objectType = ObjectType::Array2D; return true;
     default: objectType = ObjectType::Unknown; return false;
     }
 }
@@ -1005,6 +1019,10 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         if (!assignPersistedId(entry.object, entry.objectType)) return false;
     }
     for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (shouldSkipUnsavedDeleted(entry.object) || entry.objectType != ObjectType::Array2D) continue;
+        if (!assignPersistedId(entry.object, entry.objectType)) return false;
+    }
+    for (StoredObject2D& entry : tab.storageObjects2D) {
         if (shouldSkipUnsavedDeleted(entry.object) || !VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
         if (entry.objectType == ObjectType::Polygon2D) {
             auto* polygon = static_cast<Cad2DPolygonRecordCPU*>(entry.object);
@@ -1163,6 +1181,29 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
     }
 
     for (StoredObject2D& entry : tab.storageObjects2D) {
+        if (shouldSkipUnsavedDeleted(entry.object) || entry.objectType != ObjectType::Array2D) continue;
+        std::vector<uint8_t> payload;
+        if (!EncodeObjectPayload(ObjectType::Array2D, entry.object, payload, errorMessage)) return false;
+
+        ObjectStoreRow row;
+        row.objectId = entry.object->persistedId;
+        if (entry.object->memoryIDContainer != 0) {
+            auto containerIt = memoryIdToPersistedId.find(entry.object->memoryIDContainer);
+            if (containerIt != memoryIdToPersistedId.end()) {
+                entry.object->persistedParentId = containerIt->second;
+            }
+        }
+        row.parentId = entry.object->persistedParentId;
+        row.objectType = ObjectType::Array2D;
+        row.schemaVersion = entry.object->schemaVersion != 0
+            ? entry.object->schemaVersion
+            : VishwakarmaStorage::kArray2DSchemaVersion;
+        row.lifecycleState = LifecycleForObject(*entry.object);
+        row.payload = std::move(payload);
+        rows.push_back(std::move(row));
+    }
+
+    for (StoredObject2D& entry : tab.storageObjects2D) {
         if (shouldSkipUnsavedDeleted(entry.object) || !VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) continue;
 
         switch (entry.objectType) {
@@ -1204,6 +1245,21 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
             break;
         case ObjectType::Leader2D:
             if (static_cast<const Cad2DLeaderRecordCPU*>(entry.object)->points.count() < 2) continue;
+            break;
+        case ObjectType::Hatch2D:
+            if (static_cast<const Cad2DHatchRecordCPU*>(entry.object)->loops.loopCount() == 0) continue;
+            break;
+        case ObjectType::Nurbs2D:
+            if (static_cast<const Cad2DNurbsRecordCPU*>(entry.object)->controlPoints.count() < 2) continue;
+            break;
+        case ObjectType::Grid2D:
+            break;
+        case ObjectType::RevCloud2D:
+            if (static_cast<const Cad2DRevCloudRecordCPU*>(entry.object)->points.count() < 2) continue;
+            break;
+        case ObjectType::Table2D:
+            break;
+        case ObjectType::Paragraph2D:
             break;
         default:
             continue;
@@ -1487,6 +1543,12 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             case ObjectType::Text2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();      break;
             case ObjectType::Dimension2D: obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU(); break;
             case ObjectType::Leader2D:    obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();    break;
+            case ObjectType::Hatch2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();     break;
+            case ObjectType::Nurbs2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DNurbsRecordCPU();     break;
+            case ObjectType::Grid2D:      obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DGridRecordCPU();      break;
+            case ObjectType::RevCloud2D:  obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DRevCloudRecordCPU();  break;
+            case ObjectType::Table2D:     obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DTableRecordCPU();     break;
+            case ObjectType::Paragraph2D: obj2D = new (tab.tabNo, ArenaPageType::World2D) Cad2DParagraphRecordCPU(); break;
             default:
                 SetError(errorMessage, "Unsupported 2D object_type in .bha file: " + std::to_string(objectTypeNumber));
                 return false;
@@ -1531,6 +1593,26 @@ bool DataStorage::LoadBhaIntoTab(DATASETTAB& tab, const std::wstring& filePath,
             }
             append2DObjectToTab(ObjectType::Layer2D, layer);
             persistedIdToMemoryId[objectId] = layer->memoryID;
+            continue;
+        }
+
+        if (VishwakarmaStorage::IsArray2DObjectType(objectType)) {
+            auto* arr = new (tab.tabNo, ArenaPageType::World2D) Cad2DArrayRecordCPU();
+            if (!DecodeObjectPayload(ObjectType::Array2D, payload, arr)) {
+                SetError(errorMessage, "Could not decode " + ObjectTypeName(objectType) + " protobuf payload.");
+                return false;
+            }
+            arr->persistedId = objectId;
+            arr->persistedParentId = parentId;
+            arr->schemaVersion = schemaVersion != 0 ? schemaVersion : DefaultSchemaVersionForObjectType(objectType);
+            arr->isDeleted = false;
+            if (parentId != 0) {
+                auto parentIt = persistedIdToMemoryId.find(parentId);
+                if (parentIt != persistedIdToMemoryId.end()) arr->memoryIDContainer = parentIt->second;
+            }
+            append2DObjectToTab(ObjectType::Array2D, arr);
+            persistedIdToMemoryId[objectId] = arr->memoryID;
+            insertPageByMemoryId[arr->memoryID] = arr->memoryIDContainer;
             continue;
         }
 

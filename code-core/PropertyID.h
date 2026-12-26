@@ -92,6 +92,59 @@ enum class PropertyID : uint32_t {
     ArrowSize             = 2031,
     DimensionTextOverride = 2032,
 
+    // Hatch2D (2040 - 2044)
+    HatchPattern = 2040,
+    HatchScale   = 2041,
+    HatchAngle   = 2042,
+    HatchOriginX = 2043,
+    HatchOriginY = 2044,
+
+    // Nurbs2D (2045)
+    NurbsDegree  = 2045,
+
+    // Grid2D (2050 - 2056)
+    GridXSpacings    = 2050,
+    GridYSpacings    = 2051,
+    GridXLabels      = 2052,
+    GridYLabels      = 2053,
+    GridBubbleRadius = 2054,
+    GridExtension    = 2055,
+    GridBubbleSides  = 2056,
+
+    // RevCloud2D (2060 - 2062)
+    RevCloudArcLength   = 2060,
+    RevCloudBulgeRatio  = 2061,
+    RevCloudInvertBulge = 2062,
+
+    // Paragraph2D (2065 - 2068)
+    ParagraphBoxWidth      = 2065,
+    ParagraphLineSpacing   = 2066,
+    ParagraphShowBorder    = 2067,
+    ParagraphBorderPadding = 2068,
+
+    // Table2D (2070 - 2077)
+    TableRows             = 2070,
+    TableCols             = 2071,
+    TableDefaultColWidth  = 2072,
+    TableDefaultRowHeight = 2073,
+    TableHeaderRows       = 2074,
+    TableActiveRow        = 2075,
+    TableActiveCol        = 2076,
+    TableCellText         = 2077,
+
+    // Array2D (2080 - 2090)
+    ArrayKind             = 2080,
+    ArrayRows             = 2081,
+    ArrayCols             = 2082,
+    ArraySpacingX         = 2083,
+    ArraySpacingY         = 2084,
+    ArrayAngle            = 2085,
+    ArrayPolarCount       = 2086,
+    ArrayPolarTotalAngle  = 2087,
+    ArrayPolarStepAngle   = 2088,
+    ArrayPolarUseStep     = 2089,
+    ArrayPolarRotateItems = 2090,
+
     // 3000 - 3999: 3D Surface / Face Colors.
     ColorBase    = 3001,
     ColorTop     = 3002,

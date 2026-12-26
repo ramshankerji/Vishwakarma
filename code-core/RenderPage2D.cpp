@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <iostream>
 #include <random>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -50,6 +52,9 @@ constexpr uint32_t PackGpuLineWeightAndType(Cad2DPrintThicknessMode mode, Cad2DL
     return (static_cast<uint32_t>(mode) & 0xFFu) |
            ((static_cast<uint32_t>(lineType) & 0xFFu) << 8);
 }
+
+double DistPointToSegment(double px, double py, double ax, double ay, double bx, double by);
+void CommitHatchLoops(DATASETTAB& tab, const std::vector<std::vector<Cad2DPoint2D>>& loops);
 
 struct ResolvedCad2DStyle {
     uint32_t colorABGR = 0xFF000000u;
@@ -97,6 +102,12 @@ uint16_t LayerIndexOfObject(VishwakarmaStorage::ObjectType type, const META_DATA
     case VishwakarmaStorage::ObjectType::Text2D:      return static_cast<const Cad2DTextRecordCPU*>(object)->layerIndex;
     case VishwakarmaStorage::ObjectType::Dimension2D: return static_cast<const Cad2DDimensionRecordCPU*>(object)->layerIndex;
     case VishwakarmaStorage::ObjectType::Leader2D:    return static_cast<const Cad2DLeaderRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Hatch2D:     return static_cast<const Cad2DHatchRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Nurbs2D:     return static_cast<const Cad2DNurbsRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Grid2D:      return static_cast<const Cad2DGridRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::RevCloud2D:  return static_cast<const Cad2DRevCloudRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Table2D:     return static_cast<const Cad2DTableRecordCPU*>(object)->layerIndex;
+    case VishwakarmaStorage::ObjectType::Paragraph2D: return static_cast<const Cad2DParagraphRecordCPU*>(object)->layerIndex;
     default:                                          return 0;
     }
 }
@@ -975,6 +986,1250 @@ void AppendTextRecordGeometry(const Cad2DTextRecordCPU& text,
         vertices, indices);
 }
 
+// ============================================================================
+// Option A Pure Geometry Builders (MultilineText, Hatch2D, Nurbs2D, Grid2D,
+// RevCloud2D, Paragraph2D, Table2D)
+// ============================================================================
+
+struct MultilineTextBounds {
+    double widthCU = 0.0;
+    double heightCU = 0.0;
+    std::vector<std::string> lines;
+};
+
+float MeasureSingleLineTextWidthCU(std::string_view sv, float textHeightCU) {
+    if (sv.empty() || textHeightCU <= 0.0f) return 0.0f;
+    const float scale = textHeightCU / NotoSansMSDF_Size;
+    float w = 0.0f;
+    for (unsigned char c : sv) {
+        if (c > 0x7F) continue;
+        auto it = glyphLookup.find(static_cast<char32_t>(c));
+        if (it != glyphLookup.end()) w += static_cast<float>(it->second.advanceX) * scale;
+    }
+    return w;
+}
+
+MultilineTextBounds WrapMultilineText2D(std::string_view text, float textHeightCU, float boxWidthCU) {
+    MultilineTextBounds res;
+    if (textHeightCU <= 0.0f) return res;
+    const bool wrap = boxWidthCU > textHeightCU * 0.5f;
+
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string_view::npos) nl = text.size();
+        std::string_view para = text.substr(pos, nl - pos);
+        if (!para.empty() && para.back() == '\r') para.remove_suffix(1);
+        pos = nl + 1;
+
+        if (!wrap || para.empty()) {
+            res.lines.emplace_back(para);
+        } else {
+            std::string cur;
+            size_t wp = 0;
+            while (wp < para.size()) {
+                size_t sp = para.find_first_of(" \t", wp);
+                if (sp == std::string_view::npos) sp = para.size();
+                std::string_view word = para.substr(wp, sp - wp);
+                std::string_view sep = (sp < para.size()) ? para.substr(sp, 1) : std::string_view{};
+                wp = (sp < para.size()) ? sp + 1 : para.size();
+
+                std::string cand = cur;
+                cand.append(word);
+                if (!cur.empty() && MeasureSingleLineTextWidthCU(cand, textHeightCU) > boxWidthCU) {
+                    res.lines.push_back(std::move(cur));
+                    cur.assign(word);
+                    while (!cur.empty() && MeasureSingleLineTextWidthCU(cur, textHeightCU) > boxWidthCU && cur.size() > 1) {
+                        size_t fit = cur.size() - 1;
+                        while (fit > 1 && MeasureSingleLineTextWidthCU(std::string_view(cur.data(), fit), textHeightCU) > boxWidthCU) --fit;
+                        res.lines.emplace_back(cur.data(), fit);
+                        cur.erase(0, fit);
+                    }
+                    cur.append(sep);
+                } else {
+                    cur = std::move(cand);
+                    cur.append(sep);
+                }
+            }
+            res.lines.push_back(std::move(cur));
+        }
+        if (nl == text.size()) break;
+    }
+    if (res.lines.empty()) res.lines.emplace_back();
+
+    for (auto& ln : res.lines) {
+        while (!ln.empty() && (ln.back() == ' ' || ln.back() == '\t')) ln.pop_back();
+        const double w = static_cast<double>(MeasureSingleLineTextWidthCU(ln, textHeightCU));
+        if (w > res.widthCU) res.widthCU = w;
+    }
+    if (wrap) res.widthCU = (std::max)(res.widthCU, static_cast<double>(boxWidthCU));
+    return res;
+}
+
+MultilineTextBounds EmitMultilineTextGeometry(double originX, double originY,
+    float textHeightCU, float rotationRadians, float boxWidthCU, float lineSpacingFactor,
+    uint32_t colorABGR, uint32_t font, Cad2DTextJustification just, std::string_view text,
+    std::vector<Cad2DTextVertex>* outVerts, std::vector<uint32_t>* outIndices) {
+    const float ls = (std::max)(0.8f, lineSpacingFactor);
+    MultilineTextBounds b = WrapMultilineText2D(text, textHeightCU, boxWidthCU);
+    const size_t nLines = b.lines.size();
+    const double lineStep = static_cast<double>(textHeightCU) * static_cast<double>(ls);
+    b.heightCU = (nLines > 0) ? (static_cast<double>(textHeightCU) + static_cast<double>(nLines - 1) * lineStep) : 0.0;
+
+    if (!outVerts || !outIndices) return b;
+
+    const double c = std::cos(static_cast<double>(rotationRadians));
+    const double s = std::sin(static_cast<double>(rotationRadians));
+
+    const bool isTop = (just == Cad2DTextJustification::TopLeft || just == Cad2DTextJustification::TopMiddle || just == Cad2DTextJustification::TopRight);
+    const bool isBot = (just == Cad2DTextJustification::BottomLeft || just == Cad2DTextJustification::BottomCenter || just == Cad2DTextJustification::BottomRight);
+    const bool isMidH = (just == Cad2DTextJustification::TopMiddle || just == Cad2DTextJustification::Center || just == Cad2DTextJustification::BottomCenter);
+    const bool isRight = (just == Cad2DTextJustification::TopRight || just == Cad2DTextJustification::MiddleRight || just == Cad2DTextJustification::BottomRight);
+
+    double topOffsetY = isTop ? 0.0 : (isBot ? b.heightCU : b.heightCU * 0.5);
+    double localX = isMidH ? 0.0 : (isRight ? -b.widthCU : 0.0);
+    // Align each individual line inside the block width using its horizontal justification mode.
+    double lineLocalX = isMidH ? (localX + b.widthCU * 0.5) : (isRight ? (localX + b.widthCU) : localX);
+
+    for (size_t i = 0; i < nLines; ++i) {
+        if (b.lines[i].empty()) continue;
+        const double ly = topOffsetY - static_cast<double>(textHeightCU) * 0.5 - static_cast<double>(i) * lineStep;
+        const double wx = originX + lineLocalX * c - ly * s;
+        const double wy = originY + lineLocalX * s + ly * c;
+        Cad2DTextJustification lineJust = isMidH ? Cad2DTextJustification::Center
+            : (isRight ? Cad2DTextJustification::MiddleRight : Cad2DTextJustification::MiddleLeft);
+        AppendTextGeometry(wx, wy, textHeightCU, rotationRadians, colorABGR, font,
+            lineJust, 0.0f, 0.0f, b.lines[i], *outVerts, *outIndices);
+    }
+    return b;
+}
+
+void BuildParagraph2DBorder(const Cad2DParagraphRecordCPU& r, double blockW, double blockH,
+    uint32_t colorABGR, float lw, Cad2DPrintThicknessMode lwm, Cad2DLineType lt,
+    std::vector<Cad2DLineGPURecord>& outLines) {
+    const double pad = static_cast<double>(r.borderPaddingCU);
+    const bool isTop = (r.justification == Cad2DTextJustification::TopLeft || r.justification == Cad2DTextJustification::TopMiddle || r.justification == Cad2DTextJustification::TopRight);
+    const bool isBot = (r.justification == Cad2DTextJustification::BottomLeft || r.justification == Cad2DTextJustification::BottomCenter || r.justification == Cad2DTextJustification::BottomRight);
+    const bool isMidH = (r.justification == Cad2DTextJustification::TopMiddle || r.justification == Cad2DTextJustification::Center || r.justification == Cad2DTextJustification::BottomCenter);
+    const bool isRight = (r.justification == Cad2DTextJustification::TopRight || r.justification == Cad2DTextJustification::MiddleRight || r.justification == Cad2DTextJustification::BottomRight);
+
+    const double lx0 = (isMidH ? -blockW * 0.5 : (isRight ? -blockW : 0.0)) - pad;
+    const double lx1 = lx0 + blockW + pad * 2.0;
+    const double ly1 = (isTop ? 0.0 : (isBot ? blockH : blockH * 0.5)) + pad;
+    const double ly0 = ly1 - blockH - pad * 2.0;
+
+    const double c = std::cos(static_cast<double>(r.rotationRadians));
+    const double s = std::sin(static_cast<double>(r.rotationRadians));
+    auto rot = [&](double lx, double ly) -> Cad2DPoint2D {
+        return { r.x + lx * c - ly * s, r.y + lx * s + ly * c };
+    };
+    const Cad2DPoint2D p0 = rot(lx0, ly0), p1 = rot(lx1, ly0), p2 = rot(lx1, ly1), p3 = rot(lx0, ly1);
+    outLines.push_back(ToGpuLineRecord(p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, lt));
+    outLines.push_back(ToGpuLineRecord(p1.x, p1.y, p2.x, p2.y, lw, lwm, colorABGR, lt));
+    outLines.push_back(ToGpuLineRecord(p2.x, p2.y, p3.x, p3.y, lw, lwm, colorABGR, lt));
+    outLines.push_back(ToGpuLineRecord(p3.x, p3.y, p0.x, p0.y, lw, lwm, colorABGR, lt));
+}
+
+// ---- Hatch2D: Signed Area, Nesting, Hole-Bridging, Ear-Clipping, PSLG Pick-Point ----
+
+double LoopSignedArea2D(const std::vector<Cad2DPoint2D>& loop) {
+    const size_t n = loop.size();
+    if (n < 3) return 0.0;
+    double a = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& p0 = loop[i];
+        const auto& p1 = loop[(i + 1) % n];
+        a += p0.x * p1.y - p1.x * p0.y;
+    }
+    return a * 0.5;
+}
+
+bool PointInPolygon2D(double px, double py, const std::vector<Cad2DPoint2D>& poly) {
+    const size_t n = poly.size();
+    if (n < 3) return false;
+    bool inside = false;
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const double yi = poly[i].y, yj = poly[j].y;
+        const bool straddles = (yi > py) != (yj > py);
+        if (straddles) {
+            const double xInt = (poly[j].x - poly[i].x) * (py - yi) / (yj - yi) + poly[i].x;
+            if (px < xInt) inside = !inside;
+        }
+    }
+    return inside;
+}
+
+double Cross2D(const Cad2DPoint2D& a, const Cad2DPoint2D& b, const Cad2DPoint2D& c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+bool PointInTriangle2D(const Cad2DPoint2D& p, const Cad2DPoint2D& a, const Cad2DPoint2D& b, const Cad2DPoint2D& c) {
+    const double c1 = Cross2D(a, b, p);
+    const double c2 = Cross2D(b, c, p);
+    const double c3 = Cross2D(c, a, p);
+    return c1 >= -1.0e-12 && c2 >= -1.0e-12 && c3 >= -1.0e-12;
+}
+
+std::vector<Cad2DPoint2D> BridgeHoleIntoOuter(std::vector<Cad2DPoint2D> outer, const std::vector<Cad2DPoint2D>& hole) {
+    if (outer.size() < 3 || hole.size() < 3) return outer;
+    // Rightmost hole vertex M.
+    size_t mIdx = 0;
+    for (size_t i = 1; i < hole.size(); ++i) {
+        if (hole[i].x > hole[mIdx].x || (hole[i].x == hole[mIdx].x && hole[i].y < hole[mIdx].y)) mIdx = i;
+    }
+    const Cad2DPoint2D M = hole[mIdx];
+
+    // Shoot +X ray from M to closest edge intersection on outer.
+    double bestX = DBL_MAX;
+    size_t bestEdge = 0;
+    bool found = false;
+    for (size_t i = 0; i < outer.size(); ++i) {
+        const Cad2DPoint2D a = outer[i];
+        const Cad2DPoint2D b = outer[(i + 1) % outer.size()];
+        if ((a.y <= M.y && b.y > M.y) || (b.y <= M.y && a.y > M.y)) {
+            const double ix = a.x + (M.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (ix >= M.x - 1.0e-10 && ix < bestX) {
+                bestX = ix; bestEdge = i; found = true;
+            }
+        }
+    }
+    size_t bridgeIdx = 0;
+    if (found) {
+        const Cad2DPoint2D a = outer[bestEdge];
+        const Cad2DPoint2D b = outer[(bestEdge + 1) % outer.size()];
+        const Cad2DPoint2D I = { bestX, M.y };
+        bridgeIdx = (a.x >= b.x) ? bestEdge : ((bestEdge + 1) % outer.size());
+        const Cad2DPoint2D P = outer[bridgeIdx];
+        // Pick reflex vertex strictly inside triangle (M, I, P) with smallest angle to +X.
+        double bestAngle = DBL_MAX;
+        double bestDist = DBL_MAX;
+        for (size_t i = 0; i < outer.size(); ++i) {
+            const Cad2DPoint2D v = outer[i];
+            if (v.x < M.x - 1.0e-10) continue;
+            const bool inTri = (P.y >= M.y)
+                ? PointInTriangle2D(v, M, I, P)
+                : PointInTriangle2D(v, M, P, I);
+            if (inTri && i != bridgeIdx) {
+                const double ang = std::abs(std::atan2(v.y - M.y, v.x - M.x));
+                const double d = std::hypot(v.x - M.x, v.y - M.y);
+                if (ang < bestAngle - 1.0e-9 || (std::abs(ang - bestAngle) <= 1.0e-9 && d < bestDist)) {
+                    bestAngle = ang; bestDist = d; bridgeIdx = i;
+                }
+            }
+        }
+    } else {
+        double bestD = DBL_MAX;
+        for (size_t i = 0; i < outer.size(); ++i) {
+            const double d = std::hypot(outer[i].x - M.x, outer[i].y - M.y);
+            if (d < bestD) { bestD = d; bridgeIdx = i; }
+        }
+    }
+
+    std::vector<Cad2DPoint2D> merged;
+    merged.reserve(outer.size() + hole.size() + 2);
+    for (size_t i = 0; i <= bridgeIdx; ++i) merged.push_back(outer[i]);
+    for (size_t k = 0; k <= hole.size(); ++k) merged.push_back(hole[(mIdx + k) % hole.size()]);
+    for (size_t i = bridgeIdx; i < outer.size(); ++i) merged.push_back(outer[i]);
+    return merged;
+}
+
+void TriangulateSimplePolygonCCW(std::vector<Cad2DPoint2D> poly,
+    std::vector<std::array<Cad2DPoint2D, 3>>& outTris) {
+    // Strip consecutive duplicates.
+    if (poly.size() < 3) return;
+    std::vector<Cad2DPoint2D> clean;
+    clean.reserve(poly.size());
+    for (const auto& p : poly) {
+        if (clean.empty() || std::hypot(p.x - clean.back().x, p.y - clean.back().y) > 1.0e-9) {
+            clean.push_back(p);
+        }
+    }
+    if (clean.size() >= 2 && std::hypot(clean.front().x - clean.back().x, clean.front().y - clean.back().y) <= 1.0e-9) {
+        clean.pop_back();
+    }
+    if (clean.size() < 3) return;
+
+    int maxIters = static_cast<int>(clean.size()) * 4 + 16;
+    while (clean.size() > 3 && maxIters-- > 0) {
+        const size_t n = clean.size();
+        bool clipped = false;
+        for (size_t i = 0; i < n; ++i) {
+            const Cad2DPoint2D& prev = clean[(i + n - 1) % n];
+            const Cad2DPoint2D& curr = clean[i];
+            const Cad2DPoint2D& next = clean[(i + 1) % n];
+            if (Cross2D(prev, curr, next) <= 1.0e-12) continue;
+            bool hasInside = false;
+            for (size_t j = 0; j < n; ++j) {
+                if (j == i || j == (i + n - 1) % n || j == (i + 1) % n) continue;
+                const Cad2DPoint2D& p = clean[j];
+                if (std::hypot(p.x - prev.x, p.y - prev.y) <= 1.0e-9 ||
+                    std::hypot(p.x - curr.x, p.y - curr.y) <= 1.0e-9 ||
+                    std::hypot(p.x - next.x, p.y - next.y) <= 1.0e-9) continue;
+                if (PointInTriangle2D(p, prev, curr, next)) { hasInside = true; break; }
+            }
+            if (!hasInside) {
+                outTris.push_back({ prev, curr, next });
+                clean.erase(clean.begin() + static_cast<ptrdiff_t>(i));
+                clipped = true;
+                break;
+            }
+        }
+        if (!clipped) {
+            // Remove nearly collinear vertex so degenerate bridges don't stall.
+            bool removed = false;
+            for (size_t i = 0; i < n; ++i) {
+                const Cad2DPoint2D& prev = clean[(i + n - 1) % n];
+                const Cad2DPoint2D& curr = clean[i];
+                const Cad2DPoint2D& next = clean[(i + 1) % n];
+                if (std::abs(Cross2D(prev, curr, next)) <= 1.0e-8) {
+                    clean.erase(clean.begin() + static_cast<ptrdiff_t>(i));
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed) break;
+        }
+    }
+    if (clean.size() == 3 && Cross2D(clean[0], clean[1], clean[2]) > 1.0e-12) {
+        outTris.push_back({ clean[0], clean[1], clean[2] });
+    }
+}
+
+void TriangulateHatchLoops(const std::vector<std::vector<Cad2DPoint2D>>& rawLoops,
+    std::vector<std::array<Cad2DPoint2D, 3>>& outTris) {
+    outTris.clear();
+    if (rawLoops.empty()) return;
+    // Normalize loop 0 CCW, holes CW; nest multiple outer loops cleanly.
+    const size_t n = rawLoops.size();
+    std::vector<std::vector<Cad2DPoint2D>> loops = rawLoops;
+    std::vector<double> absAreas(n, 0.0);
+    for (size_t i = 0; i < n; ++i) absAreas[i] = std::abs(LoopSignedArea2D(loops[i]));
+
+    std::vector<int> depth(n, 0);
+    std::vector<int> parent(n, -1);
+    for (size_t i = 0; i < n; ++i) {
+        if (loops[i].size() < 3) continue;
+        double bestParentArea = DBL_MAX;
+        for (size_t j = 0; j < n; ++j) {
+            if (i == j || loops[j].size() < 3 || absAreas[j] <= absAreas[i]) continue;
+            if (PointInPolygon2D(loops[i][0].x, loops[i][0].y, loops[j])) {
+                ++depth[i];
+                if (absAreas[j] < bestParentArea) { bestParentArea = absAreas[j]; parent[i] = static_cast<int>(j); }
+            }
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (loops[i].size() < 3) continue;
+        const bool wantCCW = (depth[i] % 2 == 0);
+        const double area = LoopSignedArea2D(loops[i]);
+        if ((wantCCW && area < 0.0) || (!wantCCW && area > 0.0)) {
+            std::reverse(loops[i].begin(), loops[i].end());
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (loops[i].size() < 3 || (depth[i] % 2 != 0)) continue;
+        std::vector<size_t> holes;
+        for (size_t j = 0; j < n; ++j) {
+            if (parent[j] == static_cast<int>(i) && (depth[j] % 2 == 1) && loops[j].size() >= 3) {
+                holes.push_back(j);
+            }
+        }
+        std::sort(holes.begin(), holes.end(), [&](size_t a, size_t b) {
+            double maxA = -DBL_MAX, maxB = -DBL_MAX;
+            for (const auto& p : loops[a]) if (p.x > maxA) maxA = p.x;
+            for (const auto& p : loops[b]) if (p.x > maxB) maxB = p.x;
+            return maxA > maxB;
+        });
+        std::vector<Cad2DPoint2D> merged = loops[i];
+        for (size_t hi : holes) merged = BridgeHoleIntoOuter(std::move(merged), loops[hi]);
+        TriangulateSimplePolygonCCW(std::move(merged), outTris);
+    }
+}
+
+void AppendHatchFillRecords(const std::vector<std::vector<Cad2DPoint2D>>& loops,
+    Cad2DHatchPattern pattern, float patternScale, float patternAngleDeg,
+    double originX, double originY, float lw, Cad2DPrintThicknessMode lwm, uint32_t colorABGR,
+    std::vector<Cad2DFillGPURecord>& outFills) {
+    std::vector<std::array<Cad2DPoint2D, 3>> tris;
+    TriangulateHatchLoops(loops, tris);
+    if (tris.empty()) return;
+    const uint32_t packed = (static_cast<uint32_t>(pattern) & 0xFFFFu) |
+                            ((static_cast<uint32_t>(lwm) & 0xFFu) << 16);
+    const float angleRad = static_cast<float>(static_cast<double>(patternAngleDeg) * kDegreesToRadians);
+    const float safeScale = (patternScale > 0.001f) ? patternScale : 1.0f;
+    outFills.reserve(outFills.size() + tris.size());
+    for (const auto& t : tris) {
+        Cad2DFillGPURecord rec{};
+        rec.x0 = static_cast<float>(t[0].x); rec.y0 = static_cast<float>(t[0].y);
+        rec.x1 = static_cast<float>(t[1].x); rec.y1 = static_cast<float>(t[1].y);
+        rec.x2 = static_cast<float>(t[2].x); rec.y2 = static_cast<float>(t[2].y);
+        rec.originX = static_cast<float>(originX); rec.originY = static_cast<float>(originY);
+        rec.patternScale = safeScale;
+        rec.patternAngleRad = angleRad;
+        rec.lineWeight = lw;
+        rec.patternAndMode = packed;
+        rec.colorABGR = colorABGR;
+        outFills.push_back(rec);
+    }
+}
+
+void ClipHatchPatternSegments(const std::vector<std::vector<Cad2DPoint2D>>& loops,
+    Cad2DHatchPattern pattern, float patternScale, float patternAngleDeg,
+    double originX, double originY,
+    std::vector<std::pair<Cad2DPoint2D, Cad2DPoint2D>>& outSegs,
+    std::vector<Cad2DPoint2D>& outDots, size_t maxCount = 50000) {
+    outSegs.clear(); outDots.clear();
+    if (loops.empty() || pattern == Cad2DHatchPattern::Solid) return;
+    const double scale = (std::max)(0.01, static_cast<double>(patternScale));
+    const double sp = 5.0 * scale;
+    const double baseAng = static_cast<double>(patternAngleDeg) * kDegreesToRadians;
+
+    auto emitFamily = [&](double angOffsetRad, double phaseOffset) {
+        const double ang = baseAng + angOffsetRad;
+        const double c = std::cos(-ang), s = std::sin(-ang);
+        const double ci = std::cos(ang), si = std::sin(ang);
+        double minY = DBL_MAX, maxY = -DBL_MAX;
+        std::vector<std::vector<Cad2DPoint2D>> rotLoops(loops.size());
+        for (size_t li = 0; li < loops.size(); ++li) {
+            rotLoops[li].reserve(loops[li].size());
+            for (const auto& p : loops[li]) {
+                const double dx = p.x - originX, dy = p.y - originY;
+                const double ry = dx * s + dy * c;
+                rotLoops[li].push_back({ dx * c - dy * s, ry });
+                if (ry < minY) minY = ry;
+                if (ry > maxY) maxY = ry;
+            }
+        }
+        const double kStart = std::floor((minY - phaseOffset) / sp) * sp + phaseOffset;
+        std::vector<double> xs;
+        for (double y = kStart; y <= maxY && outSegs.size() < maxCount; y += sp) {
+            xs.clear();
+            for (const auto& rl : rotLoops) {
+                for (size_t i = 0, j = rl.size() - 1; i < rl.size(); j = i++) {
+                    if ((rl[i].y <= y && rl[j].y > y) || (rl[j].y <= y && rl[i].y > y)) {
+                        const double ix = rl[i].x + (y - rl[i].y) * (rl[j].x - rl[i].x) / (rl[j].y - rl[i].y);
+                        xs.push_back(ix);
+                    }
+                }
+            }
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size() && outSegs.size() < maxCount; k += 2) {
+                if (xs[k + 1] - xs[k] <= 1.0e-6) continue;
+                Cad2DPoint2D a{ originX + xs[k] * ci - y * si, originY + xs[k] * si + y * ci };
+                Cad2DPoint2D b{ originX + xs[k + 1] * ci - y * si, originY + xs[k + 1] * si + y * ci };
+                outSegs.emplace_back(a, b);
+            }
+        }
+    };
+
+    constexpr double kPi4 = 3.14159265358979323846 * 0.25;
+    constexpr double kPi2 = 3.14159265358979323846 * 0.5;
+    switch (pattern) {
+    case Cad2DHatchPattern::Ansi31:     emitFamily(kPi4, 0.0); break;
+    case Cad2DHatchPattern::Ansi32:     emitFamily(kPi4, 0.0); emitFamily(kPi4, sp * 0.45); break;
+    case Cad2DHatchPattern::Cross:      emitFamily(0.0, 0.0); emitFamily(kPi2, 0.0); break;
+    case Cad2DHatchPattern::DiagCross:  emitFamily(kPi4, 0.0); emitFamily(-kPi4, 0.0); break;
+    case Cad2DHatchPattern::Horizontal: emitFamily(0.0, 0.0); break;
+    case Cad2DHatchPattern::Vertical:   emitFamily(kPi2, 0.0); break;
+    case Cad2DHatchPattern::Dots: {
+        double minX = DBL_MAX, minY = DBL_MAX, maxX = -DBL_MAX, maxY = -DBL_MAX;
+        for (const auto& l : loops) for (const auto& p : l) {
+            minX = (std::min)(minX, p.x); maxX = (std::max)(maxX, p.x);
+            minY = (std::min)(minY, p.y); maxY = (std::max)(maxY, p.y);
+        }
+        int rowIdx = 0;
+        for (double y = std::floor((minY - originY) / sp) * sp + originY; y <= maxY && outDots.size() < maxCount; y += sp, ++rowIdx) {
+            const double shift = (rowIdx & 1) ? (sp * 0.5) : 0.0;
+            for (double x = std::floor((minX - originX - shift) / sp) * sp + originX + shift; x <= maxX && outDots.size() < maxCount; x += sp) {
+                int insideCount = 0;
+                for (const auto& l : loops) if (PointInPolygon2D(x, y, l)) ++insideCount;
+                if (insideCount & 1) outDots.push_back({ x, y });
+            }
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+// ---- Nurbs2D (3A): Cox-de Boor, Centripetal Fit-Point Solver, Adaptive Subdivision ----
+
+double LineTypePeriodCU(Cad2DLineType lt) {
+    switch (lt) {
+    case Cad2DLineType::Dashed:  return 9.0;
+    case Cad2DLineType::Center:  return 18.0;
+    case Cad2DLineType::Hidden:  return 4.5;
+    case Cad2DLineType::DashDot: return 12.8;
+    case Cad2DLineType::Dotted:  return 3.0;
+    case Cad2DLineType::Phantom: return 22.0;
+    default:                     return 0.0;
+    }
+}
+
+void BuildCanonicalNurbsKnots(uint32_t numCps, uint32_t degree, bool isClosed, std::vector<double>& outKnots) {
+    outKnots.clear();
+    if (numCps < 2) return;
+    const uint32_t p = (std::min)(degree, numCps - 1);
+    if (isClosed && numCps >= 3) {
+        const uint32_t nWrap = numCps + p;
+        const uint32_t m = nWrap + p + 1;
+        outKnots.resize(m);
+        for (uint32_t i = 0; i < m; ++i) outKnots[i] = static_cast<double>(i);
+    } else {
+        const uint32_t m = numCps + p + 1;
+        outKnots.resize(m, 0.0);
+        const uint32_t inner = m - 2 * (p + 1);
+        for (uint32_t i = 0; i < inner; ++i) {
+            outKnots[p + 1 + i] = static_cast<double>(i + 1) / static_cast<double>(inner + 1);
+        }
+        for (uint32_t i = numCps; i < m; ++i) outKnots[i] = 1.0;
+    }
+}
+
+void EvaluateNurbsBasis(uint32_t span, double u, uint32_t p, const std::vector<double>& knots, std::vector<double>& N) {
+    N.assign(p + 1, 0.0);
+    std::vector<double> left(p + 1, 0.0), right(p + 1, 0.0);
+    N[0] = 1.0;
+    for (uint32_t j = 1; j <= p; ++j) {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        double saved = 0.0;
+        for (uint32_t r = 0; r < j; ++r) {
+            const double denom = right[r + 1] + left[j - r];
+            const double temp = (std::abs(denom) > 1.0e-15) ? (N[r] / denom) : 0.0;
+            N[r] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        N[j] = saved;
+    }
+}
+
+uint32_t FindKnotSpan(uint32_t n, uint32_t p, double u, const std::vector<double>& knots) {
+    if (u >= knots[n]) return n - 1;
+    if (u <= knots[p]) return p;
+    uint32_t low = p, high = n, mid = (low + high) / 2;
+    while (u < knots[mid] || u >= knots[mid + 1]) {
+        if (u < knots[mid]) high = mid;
+        else low = mid;
+        mid = (low + high) / 2;
+        if (high - low <= 1) break;
+    }
+    return mid;
+}
+
+Cad2DPoint2D EvaluateNurbsPoint(const Cad2DNurbsControlPoint* cps, uint32_t numCps,
+    const std::vector<double>& knots, uint32_t degree, bool isClosed, double u) {
+    if (!cps || numCps == 0) return { 0.0, 0.0 };
+    if (numCps == 1) return { cps[0].x, cps[0].y };
+    const uint32_t p = (std::min)(degree, numCps - 1);
+    const uint32_t nEff = (isClosed && numCps >= 3) ? (numCps + p) : numCps;
+    if (knots.size() < nEff + p + 1) return { cps[0].x, cps[0].y };
+    const double uClamped = std::clamp(u, knots[p], knots[nEff]);
+    const uint32_t span = FindKnotSpan(nEff, p, uClamped, knots);
+    std::vector<double> N;
+    EvaluateNurbsBasis(span, uClamped, p, knots, N);
+    double wx = 0.0, wy = 0.0, wSum = 0.0;
+    for (uint32_t j = 0; j <= p; ++j) {
+        const uint32_t idx = (span - p + j) % numCps;
+        const double w = (cps[idx].weight > 0.0) ? cps[idx].weight : 1.0;
+        const double bw = N[j] * w;
+        wx += bw * cps[idx].x;
+        wy += bw * cps[idx].y;
+        wSum += bw;
+    }
+    if (std::abs(wSum) <= 1.0e-15) return { cps[0].x, cps[0].y };
+    return { wx / wSum, wy / wSum };
+}
+
+bool SolveLinearSystem(std::vector<double>& A, std::vector<double>& bx, std::vector<double>& by, uint32_t n) {
+    for (uint32_t col = 0; col < n; ++col) {
+        uint32_t piv = col;
+        double maxAbs = std::abs(A[col * n + col]);
+        for (uint32_t r = col + 1; r < n; ++r) {
+            const double v = std::abs(A[r * n + col]);
+            if (v > maxAbs) { maxAbs = v; piv = r; }
+        }
+        if (maxAbs <= 1.0e-14) return false;
+        if (piv != col) {
+            for (uint32_t k = col; k < n; ++k) std::swap(A[col * n + k], A[piv * n + k]);
+            std::swap(bx[col], bx[piv]);
+            std::swap(by[col], by[piv]);
+        }
+        const double diag = A[col * n + col];
+        for (uint32_t r = col + 1; r < n; ++r) {
+            const double f = A[r * n + col] / diag;
+            if (std::abs(f) <= 1.0e-15) continue;
+            for (uint32_t k = col + 1; k < n; ++k) A[r * n + k] -= f * A[col * n + k];
+            bx[r] -= f * bx[col];
+            by[r] -= f * by[col];
+        }
+    }
+    for (int i = static_cast<int>(n) - 1; i >= 0; --i) {
+        double sx = bx[static_cast<size_t>(i)], sy = by[static_cast<size_t>(i)];
+        for (uint32_t k = static_cast<uint32_t>(i) + 1; k < n; ++k) {
+            sx -= A[static_cast<size_t>(i) * n + k] * bx[k];
+            sy -= A[static_cast<size_t>(i) * n + k] * by[k];
+        }
+        const double diag = A[static_cast<size_t>(i) * n + static_cast<size_t>(i)];
+        bx[static_cast<size_t>(i)] = sx / diag;
+        by[static_cast<size_t>(i)] = sy / diag;
+    }
+    return true;
+}
+
+bool FitNurbsFromPoints(const std::vector<Cad2DDouble2>& fitPts, uint32_t degree, bool isClosed,
+    std::vector<Cad2DNurbsControlPoint>& outCps, std::vector<double>& outKnots) {
+    outCps.clear(); outKnots.clear();
+    const uint32_t n = static_cast<uint32_t>(fitPts.size());
+    if (n < 2) return false;
+    const uint32_t p = (std::min)(degree, n - 1);
+    if (isClosed && n >= 3) {
+        // Periodic uniform knot collocation (smooth closed C^(p-1) spline through fit points).
+        BuildCanonicalNurbsKnots(n, p, true, outKnots);
+        const uint32_t nEff = n + p;
+        std::vector<double> A(static_cast<size_t>(n) * n, 0.0), bx(n, 0.0), by(n, 0.0), N;
+        for (uint32_t i = 0; i < n; ++i) {
+            const double u = outKnots[p] + (outKnots[nEff] - outKnots[p]) * (static_cast<double>(i) / static_cast<double>(n));
+            const uint32_t span = FindKnotSpan(nEff, p, u, outKnots);
+            EvaluateNurbsBasis(span, u, p, outKnots, N);
+            for (uint32_t j = 0; j <= p; ++j) A[static_cast<size_t>(i) * n + ((span - p + j) % n)] += N[j];
+            bx[i] = fitPts[i].x; by[i] = fitPts[i].y;
+        }
+        if (n <= 250 && SolveLinearSystem(A, bx, by, n)) {
+            outCps.resize(n);
+            for (uint32_t i = 0; i < n; ++i) outCps[i] = { bx[i], by[i], 1.0 };
+            return true;
+        }
+        // Fallback: use points directly.
+        outCps.resize(n);
+        for (uint32_t i = 0; i < n; ++i) outCps[i] = { fitPts[i].x, fitPts[i].y, 1.0 };
+        return true;
+    }
+
+    // Centripetal parameterization (Piegl & Tiller Eq. 9.6).
+    std::vector<double> t(n, 0.0);
+    double total = 0.0;
+    for (uint32_t i = 1; i < n; ++i) {
+        const double d = std::sqrt(std::hypot(fitPts[i].x - fitPts[i - 1].x, fitPts[i].y - fitPts[i - 1].y));
+        total += (d > 1.0e-9) ? d : 1.0e-3;
+        t[i] = total;
+    }
+    if (total > 1.0e-12) for (uint32_t i = 0; i < n; ++i) t[i] /= total;
+    t.back() = 1.0;
+
+    // Knot averaging (Piegl & Tiller Eq. 9.8).
+    outKnots.assign(n + p + 1, 0.0);
+    for (uint32_t j = 1; j < n - p; ++j) {
+        double sum = 0.0;
+        for (uint32_t i = j; i < j + p; ++i) sum += t[i];
+        outKnots[j + p] = sum / static_cast<double>(p);
+    }
+    for (uint32_t i = n; i < n + p + 1; ++i) outKnots[i] = 1.0;
+
+    if (n <= 250) {
+        std::vector<double> A(static_cast<size_t>(n) * n, 0.0), bx(n, 0.0), by(n, 0.0), N;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t span = FindKnotSpan(n, p, t[i], outKnots);
+            EvaluateNurbsBasis(span, t[i], p, outKnots, N);
+            for (uint32_t j = 0; j <= p; ++j) A[static_cast<size_t>(i) * n + (span - p + j)] = N[j];
+            bx[i] = fitPts[i].x; by[i] = fitPts[i].y;
+        }
+        if (SolveLinearSystem(A, bx, by, n)) {
+            outCps.resize(n);
+            for (uint32_t i = 0; i < n; ++i) outCps[i] = { bx[i], by[i], 1.0 };
+            return true;
+        }
+    }
+    outCps.resize(n);
+    for (uint32_t i = 0; i < n; ++i) outCps[i] = { fitPts[i].x, fitPts[i].y, 1.0 };
+    return true;
+}
+
+void FlattenNurbs2D(const Cad2DNurbsControlPoint* cps, uint32_t numCps,
+    const double* rawKnots, uint32_t numKnots, uint32_t degree, bool isClosed,
+    std::vector<Cad2DPoint2D>& outPts) {
+    outPts.clear();
+    if (!cps || numCps < 2) return;
+    const uint32_t p = (std::min)(degree, numCps - 1);
+    const bool closed = isClosed && numCps >= 3;
+    const uint32_t nEff = closed ? (numCps + p) : numCps;
+    std::vector<double> knots;
+    if (rawKnots && numKnots >= nEff + p + 1) knots.assign(rawKnots, rawKnots + numKnots);
+    else BuildCanonicalNurbsKnots(numCps, p, closed, knots);
+
+    double minX = cps[0].x, maxX = cps[0].x, minY = cps[0].y, maxY = cps[0].y;
+    for (uint32_t i = 1; i < numCps; ++i) {
+        minX = (std::min)(minX, cps[i].x); maxX = (std::max)(maxX, cps[i].x);
+        minY = (std::min)(minY, cps[i].y); maxY = (std::max)(maxY, cps[i].y);
+    }
+    const double diag = std::hypot(maxX - minX, maxY - minY);
+    const double tolCU = std::clamp(diag * 2.0e-4, 1.0e-3, 0.25);
+
+    auto eval = [&](double u) { return EvaluateNurbsPoint(cps, numCps, knots, p, closed, u); };
+    constexpr size_t kMaxSegs = 4096;
+
+    std::function<void(double, const Cad2DPoint2D&, double, const Cad2DPoint2D&, int)> subdiv =
+        [&](double u0, const Cad2DPoint2D& p0, double u1, const Cad2DPoint2D& p1, int depth) {
+            if (outPts.size() >= kMaxSegs) return;
+            const double um = 0.5 * (u0 + u1);
+            const Cad2DPoint2D pm = eval(um);
+            double maxErr = DistPointToSegment(pm.x, pm.y, p0.x, p0.y, p1.x, p1.y);
+            if (depth == 0) {
+                const Cad2DPoint2D pq1 = eval(0.25 * (3.0 * u0 + u1));
+                const Cad2DPoint2D pq3 = eval(0.25 * (u0 + 3.0 * u1));
+                maxErr = (std::max)(maxErr, DistPointToSegment(pq1.x, pq1.y, p0.x, p0.y, p1.x, p1.y));
+                maxErr = (std::max)(maxErr, DistPointToSegment(pq3.x, pq3.y, p0.x, p0.y, p1.x, p1.y));
+            }
+            if (depth < 6 && maxErr > tolCU && outPts.size() < kMaxSegs) {
+                subdiv(u0, p0, um, pm, depth + 1);
+                subdiv(um, pm, u1, p1, depth + 1);
+            } else {
+                outPts.push_back(p1);
+            }
+        };
+
+    bool started = false;
+    for (uint32_t span = p; span < nEff && outPts.size() < kMaxSegs; ++span) {
+        const double u0 = knots[span], u1 = knots[span + 1];
+        if (u1 - u0 <= 1.0e-12) continue;
+        const Cad2DPoint2D p0 = eval(u0), p1 = eval(u1);
+        if (!started) { outPts.push_back(p0); started = true; }
+        subdiv(u0, p0, u1, p1, 0);
+    }
+    if (closed && outPts.size() >= 3) {
+        outPts.back() = outPts.front();
+    }
+}
+
+void AppendNurbsLineRecords(const Cad2DNurbsControlPoint* cps, uint32_t numCps,
+    const double* rawKnots, uint32_t numKnots, uint32_t degree, bool isClosed,
+    float lw, Cad2DPrintThicknessMode lwm, Cad2DLineType lt, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>& outLines) {
+    std::vector<Cad2DPoint2D> pts;
+    FlattenNurbs2D(cps, numCps, rawKnots, numKnots, degree, isClosed, pts);
+    if (pts.size() < 2) return;
+    const double period = LineTypePeriodCU(lt);
+    double cumLen = 0.0;
+    const uint32_t baseMode = PackGpuLineWeightAndType(lwm, lt);
+    outLines.reserve(outLines.size() + pts.size() - 1);
+    for (size_t i = 1; i < pts.size(); ++i) {
+        const double segLen = std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        if (segLen <= 1.0e-9) continue;
+        Cad2DLineGPURecord rec{};
+        rec.x1 = static_cast<float>(pts[i - 1].x);
+        rec.y1 = static_cast<float>(pts[i - 1].y);
+        rec.x2 = static_cast<float>(pts[i].x);
+        rec.y2 = static_cast<float>(pts[i].y);
+        rec.lineWeight = lw;
+        uint32_t phase16 = 0u;
+        if (period > 0.0) {
+            const double wrapped = std::fmod(cumLen, period);
+            phase16 = static_cast<uint32_t>(std::clamp(std::lround(wrapped * 2048.0), 0L, 65535L));
+        }
+        rec.lineWeightMode = baseMode | (phase16 << 16);
+        rec.colorABGR = colorABGR;
+        outLines.push_back(rec);
+        cumLen += segLen;
+    }
+}
+
+// ---- Grid2D (4A): Centerlines + 24-seg Solid Bubble Rings + Centered MSDF Labels ----
+
+void ParseGridLabelsCSV(std::string_view sv, uint32_t count, bool alphaDefault, std::vector<std::string>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos < sv.size()) {
+        size_t comma = sv.find(',', pos);
+        if (comma == std::string_view::npos) comma = sv.size();
+        std::string_view tok = sv.substr(pos, comma - pos);
+        while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1);
+        while (!tok.empty() && tok.back() == ' ') tok.remove_suffix(1);
+        if (!tok.empty()) out.emplace_back(tok);
+        pos = (comma < sv.size()) ? comma + 1 : sv.size();
+    }
+    while (out.size() < count) {
+        const uint32_t idx = static_cast<uint32_t>(out.size());
+        if (alphaDefault) {
+            std::string lbl;
+            uint32_t v = idx;
+            do { lbl.insert(lbl.begin(), static_cast<char>('A' + (v % 26))); v = v / 26; } while (v > 0 && (v--, true));
+            out.push_back(std::move(lbl));
+        } else {
+            out.push_back(std::to_string(idx + 1));
+        }
+    }
+}
+
+void BuildGrid2DGeometry(double originX, double originY, double rotRad,
+    const double* xSp, uint32_t xSpCount, const double* ySp, uint32_t ySpCount,
+    std::string_view xLabelsStr, std::string_view yLabelsStr,
+    float bubbleRadiusCU, float extensionCU, float textHeightCU, uint8_t bubbleSides,
+    float lw, Cad2DPrintThicknessMode lwm, Cad2DLineType lt, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>* outLines,
+    std::vector<Dimension2DTextLayout>* outLabels) {
+    std::vector<double> xs{ 0.0 }, ys{ 0.0 };
+    double cx = 0.0, cy = 0.0;
+    for (uint32_t i = 0; i < xSpCount; ++i) { cx += xSp[i]; xs.push_back(cx); }
+    for (uint32_t i = 0; i < ySpCount; ++i) { cy += ySp[i]; ys.push_back(cy); }
+    const double maxX = xs.back(), maxY = ys.back();
+    const double ext = (std::max)(0.0, static_cast<double>(extensionCU));
+    const double br = (std::max)(1.0, static_cast<double>(bubbleRadiusCU));
+    const double c = std::cos(rotRad), s = std::sin(rotRad);
+    auto tf = [&](double lx, double ly) -> Cad2DPoint2D {
+        return { originX + lx * c - ly * s, originY + lx * s + ly * c };
+    };
+    auto addBubble = [&](double bx, double by, const std::string& lbl) {
+        if (outLines) {
+            constexpr int kSegs = 24;
+            for (int k = 0; k < kSegs; ++k) {
+                const double a0 = (static_cast<double>(k) / kSegs) * 2.0 * 3.14159265358979323846;
+                const double a1 = (static_cast<double>(k + 1) / kSegs) * 2.0 * 3.14159265358979323846;
+                const Cad2DPoint2D p0 = tf(bx + std::cos(a0) * br, by + std::sin(a0) * br);
+                const Cad2DPoint2D p1 = tf(bx + std::cos(a1) * br, by + std::sin(a1) * br);
+                outLines->push_back(ToGpuLineRecord(p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, Cad2DLineType::Solid));
+            }
+        }
+        if (outLabels && !lbl.empty()) {
+            const Cad2DPoint2D cp = tf(bx, by);
+            Dimension2DTextLayout lay{};
+            lay.x = cp.x; lay.y = cp.y;
+            lay.rotationRadians = 0.0f;
+            lay.justification = Cad2DTextJustification::Center;
+            lay.text = lbl;
+            outLabels->push_back(std::move(lay));
+        }
+    };
+
+    std::vector<std::string> xLabels, yLabels;
+    ParseGridLabelsCSV(xLabelsStr, static_cast<uint32_t>(xs.size()), true, xLabels);
+    ParseGridLabelsCSV(yLabelsStr, static_cast<uint32_t>(ys.size()), false, yLabels);
+
+    const double yLo = -ext, yHi = maxY + ext;
+    for (size_t i = 0; i < xs.size(); ++i) {
+        if (outLines) {
+            const Cad2DPoint2D p0 = tf(xs[i], yLo), p1 = tf(xs[i], yHi);
+            outLines->push_back(ToGpuLineRecord(p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, lt));
+        }
+        if (bubbleSides & 0x01u) addBubble(xs[i], yLo - br, xLabels[i]);
+        if (bubbleSides & 0x02u) addBubble(xs[i], yHi + br, xLabels[i]);
+    }
+    const double xLo = -ext, xHi = maxX + ext;
+    for (size_t j = 0; j < ys.size(); ++j) {
+        if (outLines) {
+            const Cad2DPoint2D p0 = tf(xLo, ys[j]), p1 = tf(xHi, ys[j]);
+            outLines->push_back(ToGpuLineRecord(p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, lt));
+        }
+        if (bubbleSides & 0x04u) addBubble(xLo - br, ys[j], yLabels[j]);
+        if (bubbleSides & 0x08u) addBubble(xHi + br, ys[j], yLabels[j]);
+    }
+    (void)textHeightCU;
+}
+
+// ---- RevCloud2D (4A): Analytic Circular Scallop Arcs (UpsertMultiCurves) ----
+
+void BuildRevCloud2DArcs(const Cad2DPoint2D* pts, uint32_t count,
+    float arcLengthCU, float bulgeRatio, bool isClosed, bool invertBulge,
+    float lw, Cad2DPrintThicknessMode lwm, Cad2DLineType lt, uint32_t colorABGR,
+    std::vector<Cad2DCurveGPURecord>& outArcs) {
+    outArcs.clear();
+    if (!pts || count < 2) return;
+    const double targetChord = (std::max)(0.5, static_cast<double>(arcLengthCU));
+    const double b = std::clamp(static_cast<double>(bulgeRatio), 0.1, 1.0);
+
+    bool flipSign = invertBulge;
+    if (isClosed && count >= 3) {
+        double area = 0.0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& p0 = pts[i];
+            const auto& p1 = pts[(i + 1) % count];
+            area += p0.x * p1.y - p1.x * p0.y;
+        }
+        // For CCW polygon, outward normal is RIGHT of edge (dy, -dx); invert flips to LEFT.
+        if (area < 0.0) flipSign = !flipSign;
+    }
+
+    const uint32_t edgeCount = (isClosed && count >= 3) ? count : (count - 1);
+    for (uint32_t e = 0; e < edgeCount; ++e) {
+        const Cad2DPoint2D A = pts[e];
+        const Cad2DPoint2D B = pts[(e + 1) % count];
+        const double ex = B.x - A.x, ey = B.y - A.y;
+        const double L = std::hypot(ex, ey);
+        if (L <= 1.0e-6) continue;
+        const uint32_t N = (std::max)(1u, static_cast<uint32_t>(std::lround(L / targetChord)));
+        const double chord = L / static_cast<double>(N);
+        const double halfC = chord * 0.5;
+        const double R = halfC * (1.0 + b * b) / (2.0 * b);
+        const double dCenter = halfC * (1.0 - b * b) / (2.0 * b);
+        const double ux = ex / L, uy = ey / L;
+        // Outward normal: right-hand (uy, -ux) for CCW; left-hand (-uy, ux) if flipped.
+        const double nx = flipSign ? -uy : uy;
+        const double ny = flipSign ? ux : -ux;
+
+        for (uint32_t i = 0; i < N; ++i) {
+            const Cad2DPoint2D p0 = { A.x + ux * (chord * i), A.y + uy * (chord * i) };
+            const Cad2DPoint2D p1 = { A.x + ux * (chord * (i + 1)), A.y + uy * (chord * (i + 1)) };
+            const double mx = 0.5 * (p0.x + p1.x), my = 0.5 * (p0.y + p1.y);
+            const double cx = mx - nx * dCenter, cy = my - ny * dCenter;
+            // Shader2D_Curve sweeps CCW from start -> end. Order endpoints so the arc bows along +n.
+            if (!flipSign) {
+                outArcs.push_back(ToGpuArcRecord(cx, cy, R, R, 0.0, p1.x, p1.y, p0.x, p0.y, lw, lwm, colorABGR, lt));
+            } else {
+                outArcs.push_back(ToGpuArcRecord(cx, cy, R, R, 0.0, p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, lt));
+            }
+        }
+    }
+}
+
+// ---- Table2D (5B): Grid Lines (Header Double Rule + Merged Cells) + Cell Text ----
+
+struct Table2DCellTextEmit {
+    double x = 0.0, y = 0.0;
+    float rotationRadians = 0.0f;
+    float boxWidthCU = 0.0f;
+    float textHeightCU = 3.5f;
+    Cad2DTextJustification justification = Cad2DTextJustification::MiddleLeft;
+    std::string text;
+};
+
+void BuildTable2DGeometry(const Cad2DTableRecordCPU& r,
+    float lw, Cad2DPrintThicknessMode lwm, Cad2DLineType lt, uint32_t colorABGR,
+    std::vector<Cad2DLineGPURecord>* outLines,
+    std::vector<Table2DCellTextEmit>* outCells) {
+    const uint16_t rows = (std::max<uint16_t>)(1, r.rowCount);
+    const uint16_t cols = (std::max<uint16_t>)(1, r.colCount);
+    std::vector<float> cw, rh;
+    std::vector<Cad2DTableMerge> merges;
+    r.layoutBlob.unpack(cw, rh, merges);
+    if (cw.size() != cols) cw.assign(cols, (std::max)(1.0f, r.defaultColWidthCU));
+    if (rh.size() != rows) rh.assign(rows, (std::max)(1.0f, r.defaultRowHeightCU));
+
+    std::vector<double> colX(cols + 1, 0.0), rowY(rows + 1, 0.0);
+    for (uint16_t c = 0; c < cols; ++c) colX[c + 1] = colX[c] + static_cast<double>((std::max)(1.0f, cw[c]));
+    for (uint16_t rw = 0; rw < rows; ++rw) rowY[rw + 1] = rowY[rw] - static_cast<double>((std::max)(1.0f, rh[rw]));
+
+    const double cs = std::cos(static_cast<double>(r.rotationRadians));
+    const double sn = std::sin(static_cast<double>(r.rotationRadians));
+    auto tf = [&](double lx, double ly) -> Cad2DPoint2D {
+        return { r.x + lx * cs - ly * sn, r.y + lx * sn + ly * cs };
+    };
+
+    auto isMergedCover = [&](uint16_t rr, uint16_t cc, uint16_t& rs, uint16_t& csp) -> bool {
+        for (const auto& m : merges) {
+            if (rr >= m.row && rr < m.row + m.rowSpan && cc >= m.col && cc < m.col + m.colSpan) {
+                rs = m.rowSpan; csp = m.colSpan;
+                return !(rr == m.row && cc == m.col);
+            }
+        }
+        rs = 1; csp = 1;
+        return false;
+    };
+
+    if (outLines) {
+        auto addSeg = [&](double lx0, double ly0, double lx1, double ly1) {
+            const Cad2DPoint2D p0 = tf(lx0, ly0), p1 = tf(lx1, ly1);
+            outLines->push_back(ToGpuLineRecord(p0.x, p0.y, p1.x, p1.y, lw, lwm, colorABGR, lt));
+        };
+        auto sameMerge = [&](int r0, int c0, int r1, int c1) -> bool {
+            if (r0 < 0 || c0 < 0 || r0 >= rows || c0 >= cols || r1 < 0 || c1 < 0 || r1 >= rows || c1 >= cols) return false;
+            for (const auto& m : merges) {
+                if (r0 >= m.row && r0 < m.row + m.rowSpan && c0 >= m.col && c0 < m.col + m.colSpan &&
+                    r1 >= m.row && r1 < m.row + m.rowSpan && c1 >= m.col && c1 < m.col + m.colSpan) return true;
+            }
+            return false;
+        };
+        for (uint16_t rw = 0; rw <= rows; ++rw) {
+            for (uint16_t c = 0; c < cols; ++c) {
+                if (!sameMerge(static_cast<int>(rw) - 1, c, rw, c)) {
+                    addSeg(colX[c], rowY[rw], colX[c + 1], rowY[rw]);
+                }
+            }
+        }
+        for (uint16_t c = 0; c <= cols; ++c) {
+            for (uint16_t rw = 0; rw < rows; ++rw) {
+                if (!sameMerge(rw, static_cast<int>(c) - 1, rw, c)) {
+                    addSeg(colX[c], rowY[rw], colX[c], rowY[rw + 1]);
+                }
+            }
+        }
+        if (r.headerRowCount > 0 && r.headerRowCount < rows) {
+            const double hy = rowY[r.headerRowCount] + 0.8;
+            addSeg(colX[0], hy, colX[cols], hy);
+        }
+    }
+
+    if (outCells) {
+        const double pad = static_cast<double>(r.cellPaddingCU);
+        for (uint16_t rw = 0; rw < rows; ++rw) {
+            for (uint16_t c = 0; c < cols; ++c) {
+                uint16_t rs = 1, csp = 1;
+                if (isMergedCover(rw, c, rs, csp)) continue;
+                const uint32_t idx = static_cast<uint32_t>(rw) * cols + c;
+                const std::string_view tv = r.cellsBlob.cellView(idx);
+                if (tv.empty()) continue;
+                const double x0 = colX[c], x1 = colX[(std::min<uint16_t>)(cols, c + csp)];
+                const double y0 = rowY[rw], y1 = rowY[(std::min<uint16_t>)(rows, rw + rs)];
+                const bool isHeader = (rw < r.headerRowCount);
+                const double lx = isHeader ? (0.5 * (x0 + x1)) : (x0 + pad);
+                const double ly = 0.5 * (y0 + y1);
+                const Cad2DPoint2D wp = tf(lx, ly);
+                Table2DCellTextEmit emit;
+                emit.x = wp.x; emit.y = wp.y;
+                emit.rotationRadians = r.rotationRadians;
+                emit.boxWidthCU = static_cast<float>((std::max)(1.0, (x1 - x0) - 2.0 * pad));
+                emit.textHeightCU = r.textHeightCU;
+                emit.justification = isHeader ? Cad2DTextJustification::Center : Cad2DTextJustification::MiddleLeft;
+                emit.text.assign(tv.data(), tv.size());
+                outCells->push_back(std::move(emit));
+            }
+        }
+    }
+}
+
+// ---- Hatch2D Closed Entity Loop Extraction & Pick Internal Point (2A) ----
+
+void FlattenCircleLoop(double cx, double cy, double rx, double ry, double rotRad, int segs, std::vector<Cad2DPoint2D>& out) {
+    out.clear();
+    out.reserve(static_cast<size_t>(segs));
+    const double c = std::cos(rotRad), s = std::sin(rotRad);
+    for (int i = 0; i < segs; ++i) {
+        const double a = (static_cast<double>(i) / segs) * 2.0 * 3.14159265358979323846;
+        const double lx = std::cos(a) * rx, ly = std::sin(a) * ry;
+        out.push_back({ cx + lx * c - ly * s, cy + lx * s + ly * c });
+    }
+}
+
+bool ExtractClosedLoopFromEntity(const ResolvedObject& res, std::vector<Cad2DPoint2D>& out) {
+    out.clear();
+    if (!res || !res.object || res.object->isDeleted) return false;
+    switch (res.objectType) {
+    case VishwakarmaStorage::ObjectType::Rectangle2D: {
+        const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
+        if (r.width <= 1.0e-6 || r.height <= 1.0e-6) return false;
+        Cad2DDouble2 corners[4]{};
+        ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+        for (int i = 0; i < 4; ++i) out.push_back({ corners[i].x, corners[i].y });
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Polygon2D: {
+        const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
+        if (r.radius <= 1.0e-6) return false;
+        const uint32_t n = ClampedPolygonLineSegmentCount(r.lineSegmentCount);
+        const double step = 360.0 / static_cast<double>(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const double a = (r.rotationDegrees + step * i) * kDegreesToRadians;
+            out.push_back({ r.centerX + std::sin(a) * r.radius, r.centerY + std::cos(a) * r.radius });
+        }
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Circle2D: {
+        const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
+        if (r.radius <= 1.0e-6) return false;
+        FlattenCircleLoop(r.centerX, r.centerY, r.radius, r.radius, 0.0, 64, out);
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Ellipse2D: {
+        const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
+        if (r.radiusX <= 1.0e-6 || r.radiusY <= 1.0e-6) return false;
+        FlattenCircleLoop(r.centerX, r.centerY, r.radiusX, r.radiusY, r.rotationRadians, 72, out);
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Polyline2D: {
+        const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
+        const uint32_t cnt = r.points.count();
+        if (cnt < 3) return false;
+        const Cad2DPoint2D* pts = r.points.data();
+        const bool closed = r.isClosed != 0 || std::hypot(pts[0].x - pts[cnt - 1].x, pts[0].y - pts[cnt - 1].y) <= 1.0e-4;
+        if (!closed) return false;
+        out.assign(pts, pts + cnt);
+        if (std::hypot(out.front().x - out.back().x, out.front().y - out.back().y) <= 1.0e-6) out.pop_back();
+        return out.size() >= 3;
+    }
+    default:
+        return false;
+    }
+}
+
+// PSLG Pick-Internal-Point minimal enclosing face extraction (supports loose lines/polylines/arcs).
+bool ExtractFaceLoopsAtPointLocked(const DATASETTAB& tab, uint64_t container,
+    double pickX, double pickY, std::vector<std::vector<Cad2DPoint2D>>& outLoops) {
+    outLoops.clear();
+    struct Seg { Cad2DPoint2D a, b; };
+    std::vector<Seg> rawSegs;
+    rawSegs.reserve(256);
+
+    auto addSeg = [&](double x0, double y0, double x1, double y1) {
+        if (std::hypot(x1 - x0, y1 - y0) > 1.0e-6 && rawSegs.size() < 2048) {
+            rawSegs.push_back({ { x0, y0 }, { x1, y1 } });
+        }
+    };
+
+    for (const StoredObject2D& e : tab.storageObjects2D) {
+        if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+        if (IsObjectLayerHiddenLocked(tab, e.object, LayerIndexOfObject(e.objectType, e.object))) continue;
+        switch (e.objectType) {
+        case VishwakarmaStorage::ObjectType::Line2D: {
+            const auto& r = *static_cast<const Cad2DLineRecordCPU*>(e.object);
+            addSeg(r.x1, r.y1, r.x2, r.y2);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Polyline2D: {
+            const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(e.object);
+            const uint32_t cnt = r.points.count();
+            const Cad2DPoint2D* pts = r.points.data();
+            for (uint32_t i = 1; i < cnt; ++i) addSeg(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+            if (r.isClosed && cnt >= 3) addSeg(pts[cnt - 1].x, pts[cnt - 1].y, pts[0].x, pts[0].y);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Polygon2D:
+        case VishwakarmaStorage::ObjectType::Rectangle2D:
+        case VishwakarmaStorage::ObjectType::Circle2D:
+        case VishwakarmaStorage::ObjectType::Ellipse2D: {
+            std::vector<Cad2DPoint2D> lp;
+            if (ExtractClosedLoopFromEntity({ e.objectType, e.object }, lp)) {
+                for (size_t i = 0; i < lp.size(); ++i) addSeg(lp[i].x, lp[i].y, lp[(i + 1) % lp.size()].x, lp[(i + 1) % lp.size()].y);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Arc2D: {
+            const auto& r = *static_cast<const Cad2DArcRecordCPU*>(e.object);
+            const double c = std::cos(-r.rotationRadians), s = std::sin(-r.rotationRadians);
+            auto toParam = [&](double px, double py) {
+                const double dx = px - r.centerX, dy = py - r.centerY;
+                return std::atan2((dx * s + dy * c) / r.radiusY, (dx * c - dy * s) / r.radiusX);
+            };
+            double a0 = toParam(r.startX, r.startY), a1 = toParam(r.endX, r.endY);
+            if (a1 <= a0) a1 += 2.0 * 3.14159265358979323846;
+            const int segs = 24;
+            const double cf = std::cos(r.rotationRadians), sf = std::sin(r.rotationRadians);
+            Cad2DPoint2D prev{};
+            for (int i = 0; i <= segs; ++i) {
+                const double a = a0 + (a1 - a0) * (static_cast<double>(i) / segs);
+                const double lx = std::cos(a) * r.radiusX, ly = std::sin(a) * r.radiusY;
+                Cad2DPoint2D cur{ r.centerX + lx * cf - ly * sf, r.centerY + lx * sf + ly * cf };
+                if (i > 0) addSeg(prev.x, prev.y, cur.x, cur.y);
+                prev = cur;
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Nurbs2D: {
+            const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(e.object);
+            std::vector<Cad2DPoint2D> lp;
+            FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                r.degree, r.isClosed != 0, lp);
+            for (size_t i = 1; i < lp.size(); ++i) addSeg(lp[i - 1].x, lp[i - 1].y, lp[i].x, lp[i].y);
+            break;
+        }
+        default: break;
+        }
+    }
+    if (rawSegs.size() < 3) return false;
+
+    // Split segments at pairwise intersections.
+    std::vector<std::vector<double>> splits(rawSegs.size());
+    for (size_t i = 0; i < rawSegs.size(); ++i) { splits[i].push_back(0.0); splits[i].push_back(1.0); }
+    for (size_t i = 0; i < rawSegs.size(); ++i) {
+        const auto& s1 = rawSegs[i];
+        const double d1x = s1.b.x - s1.a.x, d1y = s1.b.y - s1.a.y;
+        for (size_t j = i + 1; j < rawSegs.size(); ++j) {
+            const auto& s2 = rawSegs[j];
+            const double d2x = s2.b.x - s2.a.x, d2y = s2.b.y - s2.a.y;
+            const double denom = d1x * d2y - d1y * d2x;
+            if (std::abs(denom) <= 1.0e-12) continue;
+            const double rx = s2.a.x - s1.a.x, ry = s2.a.y - s1.a.y;
+            const double t = (rx * d2y - ry * d2x) / denom;
+            const double u = (rx * d1y - ry * d1x) / denom;
+            if (t >= -1.0e-6 && t <= 1.0 + 1.0e-6 && u >= -1.0e-6 && u <= 1.0 + 1.0e-6) {
+                splits[i].push_back(std::clamp(t, 0.0, 1.0));
+                splits[j].push_back(std::clamp(u, 0.0, 1.0));
+            }
+        }
+    }
+
+    // Build welded vertex graph + undirected edges.
+    std::vector<Cad2DPoint2D> verts;
+    auto weld = [&](const Cad2DPoint2D& p) -> int {
+        for (size_t i = 0; i < verts.size(); ++i) {
+            if (std::hypot(verts[i].x - p.x, verts[i].y - p.y) <= 1.0e-3) return static_cast<int>(i);
+        }
+        verts.push_back(p);
+        return static_cast<int>(verts.size() - 1);
+    };
+    struct HE { int from, to, twin; double ang; bool used = false; };
+    std::vector<HE> hes;
+    std::set<std::pair<int, int>> edgeSet;
+    for (size_t i = 0; i < rawSegs.size(); ++i) {
+        auto& ts = splits[i];
+        std::sort(ts.begin(), ts.end());
+        const auto& s = rawSegs[i];
+        for (size_t k = 1; k < ts.size(); ++k) {
+            if (ts[k] - ts[k - 1] <= 1.0e-6) continue;
+            const Cad2DPoint2D p0{ s.a.x + (s.b.x - s.a.x) * ts[k - 1], s.a.y + (s.b.y - s.a.y) * ts[k - 1] };
+            const Cad2DPoint2D p1{ s.a.x + (s.b.x - s.a.x) * ts[k],     s.a.y + (s.b.y - s.a.y) * ts[k] };
+            const int u = weld(p0), v = weld(p1);
+            if (u == v) continue;
+            const auto key = (u < v) ? std::make_pair(u, v) : std::make_pair(v, u);
+            if (!edgeSet.insert(key).second) continue;
+            const int h0 = static_cast<int>(hes.size());
+            hes.push_back({ u, v, h0 + 1, std::atan2(verts[v].y - verts[u].y, verts[v].x - verts[u].x), false });
+            hes.push_back({ v, u, h0,     std::atan2(verts[u].y - verts[v].y, verts[u].x - verts[v].x), false });
+        }
+    }
+    if (hes.size() < 6) return false;
+
+    std::vector<std::vector<int>> adj(verts.size());
+    for (int i = 0; i < static_cast<int>(hes.size()); ++i) adj[hes[i].from].push_back(i);
+    for (auto& list : adj) {
+        std::sort(list.begin(), list.end(), [&](int a, int b) { return hes[a].ang < hes[b].ang; });
+    }
+
+    // Walk all minimal CCW bounded faces (area > 0).
+    std::vector<std::vector<Cad2DPoint2D>> faces;
+    for (int i = 0; i < static_cast<int>(hes.size()); ++i) {
+        if (hes[i].used) continue;
+        std::vector<Cad2DPoint2D> poly;
+        int cur = i;
+        int guard = 0;
+        while (!hes[cur].used && guard++ < static_cast<int>(hes.size()) + 4) {
+            hes[cur].used = true;
+            poly.push_back(verts[hes[cur].from]);
+            const int tw = hes[cur].twin;
+            const auto& outList = adj[hes[cur].to];
+            auto it = std::find(outList.begin(), outList.end(), tw);
+            if (it == outList.end() || outList.empty()) break;
+            const size_t pos = static_cast<size_t>(it - outList.begin());
+            const size_t nextPos = (pos + outList.size() - 1) % outList.size(); // Most CCW turn = minimal left face
+            cur = outList[nextPos];
+        }
+        if (poly.size() >= 3 && LoopSignedArea2D(poly) > 1.0e-5) {
+            faces.push_back(std::move(poly));
+        }
+    }
+
+    // Find smallest enclosing face containing (pickX, pickY).
+    int bestFace = -1;
+    double bestArea = DBL_MAX;
+    for (int i = 0; i < static_cast<int>(faces.size()); ++i) {
+        if (PointInPolygon2D(pickX, pickY, faces[i])) {
+            const double a = std::abs(LoopSignedArea2D(faces[i]));
+            if (a < bestArea) { bestArea = a; bestFace = i; }
+        }
+    }
+    if (bestFace < 0) return false;
+    outLoops.push_back(std::move(faces[bestFace]));
+
+    // Also include closed single-entity islands strictly inside the outer face (not enclosing pick point).
+    for (const StoredObject2D& e : tab.storageObjects2D) {
+        if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+        std::vector<Cad2DPoint2D> lp;
+        if (!ExtractClosedLoopFromEntity({ e.objectType, e.object }, lp)) continue;
+        if (std::abs(LoopSignedArea2D(lp)) >= bestArea * 0.999) continue;
+        if (PointInPolygon2D(lp[0].x, lp[0].y, outLoops[0]) && !PointInPolygon2D(pickX, pickY, lp)) {
+            outLoops.push_back(std::move(lp));
+        }
+    }
+    return true;
+}
+
 // Builds a pure GPU command from an arena-resident 2D object. Caller holds storageObjectsMutex
 // when layer style lookup is active. Returns false when nothing should be emitted.
 bool BuildGpuCommandFor2DObject(const DATASETTAB& tab, VishwakarmaStorage::ObjectType type,
@@ -1163,6 +2418,132 @@ bool BuildGpuCommandFor2DObject(const DATASETTAB& tab, VishwakarmaStorage::Objec
         out.type = CommandToCopyThread2DType::AppendText;
         return true;
     }
+    case VishwakarmaStorage::ObjectType::Hatch2D: {
+        const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, Cad2DLineType::Solid, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        std::vector<std::vector<Cad2DPoint2D>> loops;
+        r.loops.unpack(loops);
+        AppendHatchFillRecords(loops, r.pattern, r.patternScale, r.patternAngleDeg,
+            r.originX, r.originY, st.printThickness, st.printThicknessMode, st.colorABGR, out.fills);
+        if (out.fills.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertFill;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Nurbs2D: {
+        const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        AppendNurbsLineRecords(r.controlPoints.data(), r.controlPoints.count(),
+            r.knots.data(), r.knots.count(), r.degree, r.isClosed != 0,
+            st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR, out.multiLines);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Grid2D: {
+        const auto& r = *static_cast<const Cad2DGridRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        BuildGrid2DGeometry(r.originX, r.originY, r.rotationRadians,
+            r.xSpacings.data(), r.xSpacings.count(), r.ySpacings.data(), r.ySpacings.count(),
+            r.xLabels.view(), r.yLabels.view(),
+            r.bubbleRadiusCU, r.extensionCU, r.textHeightCU, r.bubbleSides,
+            st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+            &out.multiLines, nullptr);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::RevCloud2D: {
+        const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        BuildRevCloud2DArcs(r.points.data(), r.points.count(),
+            r.arcLengthCU, r.bulgeRatio, r.isClosed != 0, r.invertBulge != 0,
+            st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR, out.multiCurves);
+        if (out.multiCurves.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiCurves;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Table2D: {
+        const auto& r = *static_cast<const Cad2DTableRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        BuildTable2DGeometry(r, st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+            &out.multiLines, nullptr);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
+        return true;
+    }
+    case VishwakarmaStorage::ObjectType::Paragraph2D: {
+        const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(object);
+        const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, r.memoryIDContainer, r.memoryIDGenerator,
+            r.colorRGBA12, r.lineType, r.printThickness, r.printThicknessMode, r.layerIndex, r.propertyMode);
+        if (st.layerHidden || r.showBorder == 0) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        MultilineTextBounds b = WrapMultilineText2D(r.text.view(), r.textHeightCU, r.boxWidthCU);
+        const float ls = (std::max)(0.8f, r.lineSpacingFactor);
+        const double lineStep = static_cast<double>(r.textHeightCU) * static_cast<double>(ls);
+        b.heightCU = (b.lines.empty() ? 0.0 : (static_cast<double>(r.textHeightCU) + static_cast<double>(b.lines.size() - 1) * lineStep));
+        BuildParagraph2DBorder(r, b.widthCU, b.heightCU, st.colorABGR, st.printThickness,
+            st.printThicknessMode, st.lineType, out.multiLines);
+        if (out.multiLines.empty()) {
+            if (!isModify) return false;
+            out.type = CommandToCopyThread2DType::HideObject;
+            return true;
+        }
+        out.type = CommandToCopyThread2DType::UpsertMultiLines;
+        return true;
+    }
     default:
         return false; // Layer2D / Asset definitions / inserts never reach the GPU.
     }
@@ -1282,6 +2663,7 @@ void CommitPendingPolylineDraft(DATASETTAB& tab) {
 void ResetNumericInput2D(DATASETTAB& tab);
 void PublishNumericOverlay2D(DATASETTAB& tab);
 void ClearLineCreationState(DATASETTAB& tab);
+void CommitPendingParagraphDraft(DATASETTAB& tab);
 
 bool CloseAndCommitPendingPolylineDraft(DATASETTAB& tab) {
     if (!tab.cad2d || !tab.storageObjectsMutex) return false;
@@ -1348,6 +2730,7 @@ void ClearLineCreationState(DATASETTAB& tab) {
     if (!tab.cad2d) return;
     CommitPendingPolylineDraft(tab);
     CommitPendingTextDraft(tab);
+    CommitPendingParagraphDraft(tab);
     TabCad2DStorage& storage = *tab.cad2d;
     ResetNumericInput2D(tab);
     PublishNumericOverlay2D(tab);
@@ -1413,6 +2796,28 @@ void ClearLineCreationState(DATASETTAB& tab) {
     storage.stretchP1YCU.store(0.0, std::memory_order_release);
     storage.stretchWindowDragging = false;
     storage.stretchTargets.clear();
+    storage.arrayMode.store(false, std::memory_order_release);
+    storage.arrayPolarHasCenter.store(false, std::memory_order_release);
+    storage.arrayPreviewDirty.store(false, std::memory_order_release);
+    storage.arraySourceIds.clear();
+    storage.hatchCreationMode.store(false, std::memory_order_release);
+    storage.hatchPreviewDirty.store(false, std::memory_order_release);
+    storage.nurbsCreationMode.store(false, std::memory_order_release);
+    storage.grid2DCreationMode.store(false, std::memory_order_release);
+    storage.revCloudCreationMode.store(false, std::memory_order_release);
+    storage.revCloudHasFirstCorner.store(false, std::memory_order_release);
+    storage.revCloudFreehandDragging = false;
+    storage.paragraphCreationMode.store(false, std::memory_order_release);
+    storage.paragraphCreationStep.store(0, std::memory_order_release);
+    storage.tableCreationMode.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> draftLock(storage.toolDraftMutex);
+        storage.hatchBoundaryIds.clear();
+        storage.nurbsCreationPoints.clear();
+        storage.revCloudPoints.clear();
+        storage.paragraphCreationObjectId = 0;
+        storage.paragraphCreationDraft.clear();
+    }
     storage.marqueeActive.store(false, std::memory_order_release);
     storage.marqueePending = false;
 }
@@ -2086,6 +3491,49 @@ void Cad2DRebuildContainerTextForGpu(DATASETTAB& tab, uint64_t containerMemoryId
                         col, 0, layout.justification, 0.0f, 0.0f, layout.text,
                         cmd.textVertices, cmd.textIndices);
                 }
+            } else if (entry.objectType == VishwakarmaStorage::ObjectType::Grid2D) {
+                const auto& g = *static_cast<const Cad2DGridRecordCPU*>(entry.object);
+                const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, g.memoryIDContainer, g.memoryIDGenerator,
+                    g.colorRGBA12, g.lineType, g.printThickness, g.printThicknessMode, g.layerIndex, g.propertyMode);
+                if (st.layerHidden) continue;
+                std::vector<Dimension2DTextLayout> labels;
+                BuildGrid2DGeometry(g.originX, g.originY, g.rotationRadians,
+                    g.xSpacings.data(), g.xSpacings.count(), g.ySpacings.data(), g.ySpacings.count(),
+                    g.xLabels.view(), g.yLabels.view(),
+                    g.bubbleRadiusCU, g.extensionCU, g.textHeightCU, g.bubbleSides,
+                    st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+                    nullptr, &labels);
+                const uint32_t col = selectedSnapshot.count(g.memoryID) ? kCad2DSelectedColorABGR : st.colorABGR;
+                for (const auto& lay : labels) {
+                    if (!lay.text.empty()) {
+                        AppendTextGeometry(lay.x, lay.y, g.textHeightCU, lay.rotationRadians,
+                            col, 0, lay.justification, 0.0f, 0.0f, lay.text,
+                            cmd.textVertices, cmd.textIndices);
+                    }
+                }
+            } else if (entry.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) {
+                const auto& p = *static_cast<const Cad2DParagraphRecordCPU*>(entry.object);
+                const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, p.memoryIDContainer, p.memoryIDGenerator,
+                    p.colorRGBA12, p.lineType, p.printThickness, p.printThicknessMode, p.layerIndex, p.propertyMode);
+                if (st.layerHidden) continue;
+                const uint32_t col = selectedSnapshot.count(p.memoryID) ? kCad2DSelectedColorABGR : st.colorABGR;
+                EmitMultilineTextGeometry(p.x, p.y, p.textHeightCU, p.rotationRadians,
+                    p.boxWidthCU, p.lineSpacingFactor, col, p.font, p.justification, p.text.view(),
+                    &cmd.textVertices, &cmd.textIndices);
+            } else if (entry.objectType == VishwakarmaStorage::ObjectType::Table2D) {
+                const auto& t = *static_cast<const Cad2DTableRecordCPU*>(entry.object);
+                const ResolvedCad2DStyle st = ResolveCad2DStyleLocked(tab, t.memoryIDContainer, t.memoryIDGenerator,
+                    t.colorRGBA12, t.lineType, t.printThickness, t.printThicknessMode, t.layerIndex, t.propertyMode);
+                if (st.layerHidden) continue;
+                std::vector<Table2DCellTextEmit> cells;
+                BuildTable2DGeometry(t, st.printThickness, st.printThicknessMode, st.lineType, st.colorABGR,
+                    nullptr, &cells);
+                const uint32_t col = selectedSnapshot.count(t.memoryID) ? kCad2DSelectedColorABGR : st.colorABGR;
+                for (const auto& cell : cells) {
+                    EmitMultilineTextGeometry(cell.x, cell.y, cell.textHeightCU, cell.rotationRadians,
+                        cell.boxWidthCU, 1.2f, col, 0, cell.justification, cell.text,
+                        &cmd.textVertices, &cmd.textIndices);
+                }
             }
         }
     }
@@ -2108,7 +3556,10 @@ void Cad2DCommitSelectionChange(DATASETTAB& tab, uint64_t container,
             if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
             if (e.objectType != VishwakarmaStorage::ObjectType::Text2D &&
                 e.objectType != VishwakarmaStorage::ObjectType::Dimension2D &&
-                e.objectType != VishwakarmaStorage::ObjectType::Leader2D) {
+                e.objectType != VishwakarmaStorage::ObjectType::Leader2D &&
+                e.objectType != VishwakarmaStorage::ObjectType::Grid2D &&
+                e.objectType != VishwakarmaStorage::ObjectType::Table2D &&
+                e.objectType != VishwakarmaStorage::ObjectType::Paragraph2D) {
                 continue;
             }
             const bool wasSel = prevSelected.count(e.memoryId) != 0;
@@ -2141,7 +3592,10 @@ void Cad2DEnqueueObjectForGpu(DATASETTAB& tab, VishwakarmaStorage::ObjectType ty
     }
     if (built) EnqueueCad2DGpuCommand(std::move(cmd));
     if (type == VishwakarmaStorage::ObjectType::Dimension2D ||
-        type == VishwakarmaStorage::ObjectType::Leader2D) {
+        type == VishwakarmaStorage::ObjectType::Leader2D ||
+        type == VishwakarmaStorage::ObjectType::Grid2D ||
+        type == VishwakarmaStorage::ObjectType::Table2D ||
+        type == VishwakarmaStorage::ObjectType::Paragraph2D) {
         Cad2DRebuildContainerTextForGpu(tab, object->memoryIDContainer);
     }
 }
@@ -2159,7 +3613,10 @@ void Cad2DEnqueueObjectsBatchForGpu(DATASETTAB& tab, const std::vector<StoredObj
                 cmds.push_back(std::move(cmd));
             }
             if ((entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
-                 entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) &&
+                 entry.objectType == VishwakarmaStorage::ObjectType::Leader2D ||
+                 entry.objectType == VishwakarmaStorage::ObjectType::Grid2D ||
+                 entry.objectType == VishwakarmaStorage::ObjectType::Table2D ||
+                 entry.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) &&
                 entry.object && entry.object->memoryIDContainer != 0) {
                 dimLeaderContainers.insert(entry.object->memoryIDContainer);
             }
@@ -2186,7 +3643,10 @@ void Cad2DRefreshPageForLayer(DATASETTAB& tab, uint64_t pageMemoryId, uint16_t l
                 continue;
             }
             if (entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
-                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Grid2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Table2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) {
                 needTextRebuild = true;
             }
             CommandToCopyThread2D cmd{};
@@ -2213,7 +3673,10 @@ void Cad2DRefreshPageAllObjects(DATASETTAB& tab, uint64_t pageMemoryId) {
                 continue;
             }
             if (entry.objectType == VishwakarmaStorage::ObjectType::Dimension2D ||
-                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D) {
+                entry.objectType == VishwakarmaStorage::ObjectType::Leader2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Grid2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Table2D ||
+                entry.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) {
                 needTextRebuild = true;
             }
             CommandToCopyThread2D cmd{};
@@ -2525,6 +3988,80 @@ void Cad2DBeginChamfer2D(DATASETTAB& tab) {
     tab.cad2d->chamferMode.store(true, std::memory_order_release);
 }
 
+void Cad2DBeginHatchCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    TabCad2DStorage& s = *tab.cad2d;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        s.hatchBoundaryIds.clear();
+    }
+    s.hatchCreationMode.store(true, std::memory_order_release);
+    s.hatchPreviewDirty.store(true, std::memory_order_release);
+}
+
+void Cad2DCommitHatchDraft(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    std::vector<uint64_t> boundaryIds;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        boundaryIds = std::move(s.hatchBoundaryIds);
+        s.hatchBoundaryIds.clear();
+    }
+    if (boundaryIds.empty()) return;
+    std::vector<std::vector<Cad2DPoint2D>> loops;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (uint64_t id : boundaryIds) {
+            ResolvedObject res = FindGeometryObject2D(tab, id);
+            if (!res || !res.object || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
+            std::vector<Cad2DPoint2D> lp;
+            if (ExtractClosedLoopFromEntity(res, lp) && lp.size() >= 3) {
+                loops.push_back(std::move(lp));
+            }
+        }
+    }
+    if (!loops.empty()) {
+        CommitHatchLoops(tab, loops);
+    }
+    s.hatchPreviewDirty.store(true, std::memory_order_release);
+    Cad2DClearPreview(s);
+}
+
+void Cad2DBeginNurbsCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->nurbsCreationMode.store(true, std::memory_order_release);
+}
+
+void Cad2DBeginGrid2DCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->grid2DCreationMode.store(true, std::memory_order_release);
+}
+
+void Cad2DBeginRevCloudCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->revCloudCreationMode.store(true, std::memory_order_release);
+}
+
+void Cad2DBeginSpecialTextCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->paragraphCreationStep.store(0, std::memory_order_release);
+    tab.cad2d->paragraphCreationMode.store(true, std::memory_order_release);
+}
+
+void Cad2DBeginTableCreation(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    ClearLineCreationState(tab);
+    tab.cad2d->tableCreationMode.store(true, std::memory_order_release);
+}
+
 void Cad2DSelectAll(DATASETTAB& tab) {
     if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
     const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
@@ -2591,14 +4128,16 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                 res.object->memoryIDContainer != container) {
                 continue;
             }
-            if (res.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+            if (res.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert ||
+                res.objectType == VishwakarmaStorage::ObjectType::Array2D) {
                 assetInsertIds.insert(res.object->memoryID);
                 continue;
             }
             if (res.object->memoryIDGenerator != 0) {
                 ResolvedObject gen = FindGeometryObject2D(tab, res.object->memoryIDGenerator);
                 if (gen && gen.object && !gen.object->isDeleted &&
-                    gen.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+                    (gen.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert ||
+                     gen.objectType == VishwakarmaStorage::ObjectType::Array2D)) {
                     assetInsertIds.insert(gen.object->memoryID);
                     continue;
                 }
@@ -2804,6 +4343,211 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
                     pushNewLine(sg.x1, sg.y1, sg.x2, sg.y2, lw, lwm, col, segLt == Cad2DLineType::Solid ? segLt : lt, li, pm);
                 }
                 pushNewText(lay.x, lay.y, th, lay.rotationRadians, col, lay.justification, lay.text, li, pm);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(res.object);
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r.loops.unpack(loops);
+                const auto pat = r.pattern;
+                const float sc = r.patternScale, ang = r.patternAngleDeg, lw = r.printThickness;
+                const double ox = r.originX, oy = r.originY;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                if (pat == Cad2DHatchPattern::Solid) {
+                    for (const auto& lp : loops) {
+                        if (lp.size() < 3) continue;
+                        auto* pl = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+                        pl->memoryIDContainer = container;
+                        pl->setPoints(lp); pl->isClosed = 1u;
+                        pl->printThickness = lw; pl->printThicknessMode = lwm;
+                        pl->colorRGBA12 = col; pl->layerIndex = li; pl->propertyMode = pm;
+                        pl->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
+                        tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Polyline2D, pl->memoryID, pl });
+                        tab.allIDsInThisTab.push_back(pl->memoryID);
+                        RecordObjectChange(tab, pl->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Polyline2D);
+                        CommandToCopyThread2D cmd{};
+                        if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Polyline2D, pl, false, cmd)) gpuCmds.push_back(std::move(cmd));
+                        resultingSelection.insert(pl->memoryID);
+                    }
+                } else {
+                    std::vector<std::pair<Cad2DPoint2D, Cad2DPoint2D>> segs;
+                    std::vector<Cad2DPoint2D> dots;
+                    ClipHatchPatternSegments(loops, pat, sc, ang, ox, oy, segs, dots, 50000);
+                    for (const auto& sg : segs) pushNewLine(sg.first.x, sg.first.y, sg.second.x, sg.second.y, lw, lwm, col, Cad2DLineType::Solid, li, pm);
+                    for (const auto& dt : dots) {
+                        auto* pt = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
+                        pt->memoryIDContainer = container; pt->x = dt.x; pt->y = dt.y; pt->sizePx = 4.0f;
+                        pt->colorRGBA12 = col; pt->layerIndex = li; pt->propertyMode = pm;
+                        pt->schemaVersion = VishwakarmaStorage::kGeometry2DPointSchemaVersion;
+                        tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Point2D, pt->memoryID, pt });
+                        tab.allIDsInThisTab.push_back(pt->memoryID);
+                        RecordObjectChange(tab, pt->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Point2D);
+                        CommandToCopyThread2D cmd{};
+                        if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Point2D, pt, false, cmd)) gpuCmds.push_back(std::move(cmd));
+                        resultingSelection.insert(pt->memoryID);
+                    }
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(res.object);
+                std::vector<Cad2DPoint2D> pts;
+                FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                    r.degree, r.isClosed != 0, pts);
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                const uint8_t cl = r.isClosed;
+                hideAndSoftDelete(res);
+                if (cl && pts.size() >= 3 && std::hypot(pts.front().x - pts.back().x, pts.front().y - pts.back().y) <= 1.0e-6) pts.pop_back();
+                if (pts.size() >= 2) {
+                    auto* pl = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+                    pl->memoryIDContainer = container; pl->setPoints(pts); pl->isClosed = (cl && pts.size() >= 3) ? 1u : 0u;
+                    pl->printThickness = lw; pl->printThicknessMode = lwm; pl->lineType = lt;
+                    pl->colorRGBA12 = col; pl->layerIndex = li; pl->propertyMode = pm;
+                    pl->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
+                    tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Polyline2D, pl->memoryID, pl });
+                    tab.allIDsInThisTab.push_back(pl->memoryID);
+                    RecordObjectChange(tab, pl->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Polyline2D);
+                    CommandToCopyThread2D cmd{};
+                    if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Polyline2D, pl, false, cmd)) gpuCmds.push_back(std::move(cmd));
+                    resultingSelection.insert(pl->memoryID);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                const auto& r = *static_cast<const Cad2DGridRecordCPU*>(res.object);
+                std::vector<double> xSp(r.xSpacings.data(), r.xSpacings.data() + r.xSpacings.count());
+                std::vector<double> ySp(r.ySpacings.data(), r.ySpacings.data() + r.ySpacings.count());
+                std::string xLbl(r.xLabels.view()), yLbl(r.yLabels.view());
+                const double ox = r.originX, oy = r.originY, rot = r.rotationRadians;
+                const float br = r.bubbleRadiusCU, ext = r.extensionCU, th = r.textHeightCU, lw = r.printThickness;
+                const uint8_t bs = r.bubbleSides;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                needTextRebuild = true;
+                std::vector<double> xs{ 0.0 }, ys{ 0.0 };
+                double cx = 0.0, cy = 0.0;
+                for (double d : xSp) { cx += d; xs.push_back(cx); }
+                for (double d : ySp) { cy += d; ys.push_back(cy); }
+                const double c = std::cos(rot), sn = std::sin(rot);
+                auto tf = [&](double lx, double ly) -> Cad2DPoint2D { return { ox + lx * c - ly * sn, oy + lx * sn + ly * c }; };
+                auto emitCirc = [&](double lx, double ly) {
+                    const Cad2DPoint2D p = tf(lx, ly);
+                    auto* cr = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
+                    cr->memoryIDContainer = container; cr->centerX = p.x; cr->centerY = p.y; cr->radius = br;
+                    cr->printThickness = lw; cr->printThicknessMode = lwm; cr->lineType = Cad2DLineType::Solid;
+                    cr->colorRGBA12 = col; cr->layerIndex = li; cr->propertyMode = pm;
+                    cr->schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
+                    tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Circle2D, cr->memoryID, cr });
+                    tab.allIDsInThisTab.push_back(cr->memoryID);
+                    RecordObjectChange(tab, cr->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Circle2D);
+                    CommandToCopyThread2D cmd{};
+                    if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Circle2D, cr, false, cmd)) gpuCmds.push_back(std::move(cmd));
+                    resultingSelection.insert(cr->memoryID);
+                };
+                std::vector<std::string> xl, yl;
+                ParseGridLabelsCSV(xLbl, static_cast<uint32_t>(xs.size()), true, xl);
+                ParseGridLabelsCSV(yLbl, static_cast<uint32_t>(ys.size()), false, yl);
+                const double yLo = -ext, yHi = ys.back() + ext, xLo = -ext, xHi = xs.back() + ext;
+                for (size_t i = 0; i < xs.size(); ++i) {
+                    const auto p0 = tf(xs[i], yLo), p1 = tf(xs[i], yHi);
+                    pushNewLine(p0.x, p0.y, p1.x, p1.y, lw, lwm, col, lt, li, pm);
+                    if (bs & 0x01u) { emitCirc(xs[i], yLo - br); const auto cp = tf(xs[i], yLo - br); pushNewText(cp.x, cp.y, th, 0.0f, col, Cad2DTextJustification::Center, xl[i], li, pm); }
+                    if (bs & 0x02u) { emitCirc(xs[i], yHi + br); const auto cp = tf(xs[i], yHi + br); pushNewText(cp.x, cp.y, th, 0.0f, col, Cad2DTextJustification::Center, xl[i], li, pm); }
+                }
+                for (size_t j = 0; j < ys.size(); ++j) {
+                    const auto p0 = tf(xLo, ys[j]), p1 = tf(xHi, ys[j]);
+                    pushNewLine(p0.x, p0.y, p1.x, p1.y, lw, lwm, col, lt, li, pm);
+                    if (bs & 0x04u) { emitCirc(xLo - br, ys[j]); const auto cp = tf(xLo - br, ys[j]); pushNewText(cp.x, cp.y, th, 0.0f, col, Cad2DTextJustification::Center, yl[j], li, pm); }
+                    if (bs & 0x08u) { emitCirc(xHi + br, ys[j]); const auto cp = tf(xHi + br, ys[j]); pushNewText(cp.x, cp.y, th, 0.0f, col, Cad2DTextJustification::Center, yl[j], li, pm); }
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(res.object);
+                std::vector<Cad2DCurveGPURecord> arcs;
+                BuildRevCloud2DArcs(r.points.data(), r.points.count(), r.arcLengthCU, r.bulgeRatio,
+                    r.isClosed != 0, r.invertBulge != 0, r.printThickness, r.printThicknessMode, r.lineType,
+                    Cad2DColorToABGR8(r.colorRGBA12), arcs);
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                for (const auto& ac : arcs) {
+                    auto* a = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
+                    a->memoryIDContainer = container;
+                    a->centerX = ac.centerX; a->centerY = ac.centerY;
+                    a->radiusX = ac.radiusX; a->radiusY = ac.radiusY; a->rotationRadians = 0.0f;
+                    a->startX = ac.startX; a->startY = ac.startY; a->endX = ac.endX; a->endY = ac.endY;
+                    a->printThickness = lw; a->printThicknessMode = lwm; a->lineType = lt;
+                    a->colorRGBA12 = col; a->layerIndex = li; a->propertyMode = pm;
+                    a->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
+                    tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Arc2D, a->memoryID, a });
+                    tab.allIDsInThisTab.push_back(a->memoryID);
+                    RecordObjectChange(tab, a->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Arc2D);
+                    CommandToCopyThread2D cmd{};
+                    if (BuildGpuCommandFor2DObject(tab, VishwakarmaStorage::ObjectType::Arc2D, a, false, cmd)) gpuCmds.push_back(std::move(cmd));
+                    resultingSelection.insert(a->memoryID);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                const auto& r = *static_cast<const Cad2DTableRecordCPU*>(res.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                std::vector<Table2DCellTextEmit> cells;
+                BuildTable2DGeometry(r, r.printThickness, r.printThicknessMode, r.lineType, Cad2DColorToABGR8(r.colorRGBA12), &segs, &cells);
+                const float lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                hideAndSoftDelete(res);
+                needTextRebuild = true;
+                for (const auto& sg : segs) pushNewLine(sg.x1, sg.y1, sg.x2, sg.y2, lw, lwm, col, lt, li, pm);
+                for (const auto& cell : cells) pushNewText(cell.x, cell.y, cell.textHeightCU, cell.rotationRadians, col, cell.justification, cell.text, li, pm);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(res.object);
+                MultilineTextBounds b = WrapMultilineText2D(r.text.view(), r.textHeightCU, r.boxWidthCU);
+                const float ls = (std::max)(0.8f, r.lineSpacingFactor);
+                const double lineStep = static_cast<double>(r.textHeightCU) * static_cast<double>(ls);
+                b.heightCU = b.lines.empty() ? 0.0 : (static_cast<double>(r.textHeightCU) + static_cast<double>(b.lines.size() - 1) * lineStep);
+                std::vector<Cad2DLineGPURecord> border;
+                if (r.showBorder) BuildParagraph2DBorder(r, b.widthCU, b.heightCU, Cad2DColorToABGR8(r.colorRGBA12), r.printThickness, r.printThicknessMode, r.lineType, border);
+                const double ox = r.x, oy = r.y, rot = r.rotationRadians;
+                const float th = r.textHeightCU, lw = r.printThickness;
+                const Cad2DLineWeightMode lwm = r.printThicknessMode;
+                const uint64_t col = r.colorRGBA12;
+                const Cad2DLineType lt = r.lineType;
+                const uint16_t li = r.layerIndex;
+                const uint32_t pm = r.propertyMode;
+                const Cad2DTextJustification just = r.justification;
+                hideAndSoftDelete(res);
+                needTextRebuild = true;
+                for (const auto& sg : border) pushNewLine(sg.x1, sg.y1, sg.x2, sg.y2, lw, lwm, col, lt, li, pm);
+                const double c = std::cos(rot), sn = std::sin(rot);
+                for (size_t i = 0; i < b.lines.size(); ++i) {
+                    if (b.lines[i].empty()) continue;
+                    const double ly = -static_cast<double>(th) * 0.5 - static_cast<double>(i) * lineStep;
+                    pushNewText(ox - ly * sn, oy + ly * c, th, static_cast<float>(rot), col, just, b.lines[i], li, pm);
+                }
                 break;
             }
             default:
@@ -3180,7 +4924,8 @@ void Cad2DDeleteSelectedObjects(DATASETTAB& tab) {
                 res.object->memoryIDContainer != container) {
                 continue;
             }
-            if (res.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+            if (res.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert ||
+                res.objectType == VishwakarmaStorage::ObjectType::Array2D) {
                 insertIds.insert(res.object->memoryID);
                 addTarget(res);
             } else {
@@ -3188,7 +4933,8 @@ void Cad2DDeleteSelectedObjects(DATASETTAB& tab) {
                 if (res.object->memoryIDGenerator != 0) {
                     ResolvedObject gen = FindGeometryObject2D(tab, res.object->memoryIDGenerator);
                     if (gen && gen.object && !gen.object->isDeleted &&
-                        gen.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert) {
+                        (gen.objectType == VishwakarmaStorage::ObjectType::Asset2DInsert ||
+                         gen.objectType == VishwakarmaStorage::ObjectType::Array2D)) {
                         insertIds.insert(gen.object->memoryID);
                         addTarget(gen);
                     }
@@ -3982,6 +5728,78 @@ void Cad2DGatherSnapPointsLocked(const DATASETTAB& tab, uint64_t container,
             if (g.NearBox(r.x, r.y, r.x, r.y)) g.Offer(r.x, r.y, SnapKind::Insertion, 13, r.memoryID);
             break;
         }
+        case VishwakarmaStorage::ObjectType::Grid2D: {
+            const auto& r = *static_cast<const Cad2DGridRecordCPU*>(entry.object);
+            std::vector<double> xs{ 0.0 }, ys{ 0.0 };
+            double cx = 0.0, cy = 0.0;
+            const double* xsp = r.xSpacings.data();
+            for (uint32_t i = 0; i < r.xSpacings.count(); ++i) { cx += xsp[i]; xs.push_back(cx); }
+            const double* ysp = r.ySpacings.data();
+            for (uint32_t i = 0; i < r.ySpacings.count(); ++i) { cy += ysp[i]; ys.push_back(cy); }
+            const double c = std::cos(r.rotationRadians), sn = std::sin(r.rotationRadians);
+            auto tf = [&](double lx, double ly) -> Cad2DPoint2D {
+                return { r.originX + lx * c - ly * sn, r.originY + lx * sn + ly * c };
+            };
+            const double ext = static_cast<double>(r.extensionCU);
+            for (double lx : xs) {
+                const auto p0 = tf(lx, -ext), p1 = tf(lx, ys.back() + ext);
+                if (g.NearBox((std::min)(p0.x, p1.x), (std::min)(p0.y, p1.y), (std::max)(p0.x, p1.x), (std::max)(p0.y, p1.y))) {
+                    scene.AddSegment(p0.x, p0.y, p1.x, p1.y, r.memoryID);
+                }
+            }
+            for (double ly : ys) {
+                const auto p0 = tf(-ext, ly), p1 = tf(xs.back() + ext, ly);
+                if (g.NearBox((std::min)(p0.x, p1.x), (std::min)(p0.y, p1.y), (std::max)(p0.x, p1.x), (std::max)(p0.y, p1.y))) {
+                    scene.AddSegment(p0.x, p0.y, p1.x, p1.y, r.memoryID);
+                }
+            }
+            for (double lx : xs) {
+                for (double ly : ys) {
+                    const auto p = tf(lx, ly);
+                    if (g.NearBox(p.x, p.y, p.x, p.y)) g.Offer(p.x, p.y, SnapKind::GridObject, 13, r.memoryID);
+                }
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Nurbs2D: {
+            const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+            std::vector<Cad2DPoint2D> pts;
+            FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                r.degree, r.isClosed != 0, pts);
+            if (pts.size() >= 2) {
+                if (!r.isClosed) {
+                    g.Offer(pts.front().x, pts.front().y, SnapKind::End, 14, r.memoryID);
+                    g.Offer(pts.back().x, pts.back().y, SnapKind::End, 14, r.memoryID);
+                }
+                const auto& mid = pts[pts.size() / 2];
+                g.Offer(mid.x, mid.y, SnapKind::Mid, 12, r.memoryID);
+                for (size_t i = 1; i < pts.size(); ++i) {
+                    if (g.NearBox((std::min)(pts[i - 1].x, pts[i].x), (std::min)(pts[i - 1].y, pts[i].y),
+                                  (std::max)(pts[i - 1].x, pts[i].x), (std::max)(pts[i - 1].y, pts[i].y))) {
+                        scene.AddSegment(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, r.memoryID);
+                    }
+                }
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::RevCloud2D: {
+            const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(entry.object);
+            const Cad2DPoint2D* pts = r.points.data();
+            for (uint32_t i = 0; i < r.points.count(); ++i) {
+                if (g.NearBox(pts[i].x, pts[i].y, pts[i].x, pts[i].y)) g.Offer(pts[i].x, pts[i].y, SnapKind::End, 14, r.memoryID);
+            }
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Paragraph2D: {
+            const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(entry.object);
+            if (g.NearBox(r.x, r.y, r.x, r.y)) g.Offer(r.x, r.y, SnapKind::Insertion, 13, r.memoryID);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Table2D: {
+            const auto& r = *static_cast<const Cad2DTableRecordCPU*>(entry.object);
+            if (g.NearBox(r.x, r.y, r.x, r.y)) g.Offer(r.x, r.y, SnapKind::Insertion, 13, r.memoryID);
+            break;
+        }
         case VishwakarmaStorage::ObjectType::Asset2DInsert: {
             const auto& r = *static_cast<const Cad2DAssetInsertRecordCPU*>(entry.object);
             if (g.NearBox(r.x, r.y, r.x, r.y)) g.Offer(r.x, r.y, SnapKind::Insertion, 13, r.memoryID);
@@ -4481,6 +6299,427 @@ void HandleFilletChamferClick(DATASETTAB& tab, double xCU, double yCU, bool isFi
     s.filletChamferFirstLineId = 0;
 }
 
+// ============================================================================
+// Option A Interactive Creation & Parametric Array2D Tool Handlers
+// ============================================================================
+
+void CommitPendingNurbsDraft(DATASETTAB& tab, bool forceClosed = false) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    std::vector<Cad2DDouble2> rawPts;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        rawPts = std::move(s.nurbsCreationPoints);
+        s.nurbsCreationPoints.clear();
+    }
+    const bool closed = forceClosed && rawPts.size() >= 3;
+    if (rawPts.size() < 2) return;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+
+    const uint32_t method = s.nurbsMethod.load(std::memory_order_acquire);
+    const uint32_t deg = std::clamp(s.nurbsDegree.load(std::memory_order_acquire), 1u, 5u);
+    std::vector<Cad2DNurbsControlPoint> cps;
+    std::vector<double> knots;
+    if (method == 1) {
+        FitNurbsFromPoints(rawPts, deg, closed, cps, knots);
+    } else {
+        cps.reserve(rawPts.size());
+        for (const auto& p : rawPts) cps.push_back({ p.x, p.y, 1.0 });
+        BuildCanonicalNurbsKnots(static_cast<uint32_t>(cps.size()), deg, closed, knots);
+    }
+    auto* n = new (tab.tabNo, ArenaPageType::World2D) Cad2DNurbsRecordCPU();
+    n->memoryIDContainer = container;
+    n->degree = static_cast<uint8_t>((std::min<uint32_t>)(deg, static_cast<uint32_t>(cps.size() - 1)));
+    n->isClosed = closed ? 1u : 0u;
+    n->setControlPoints(cps);
+    n->setKnots(knots);
+    n->printThickness = 0.25f;
+    n->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    n->lineType = Cad2DLineType::Solid;
+    n->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+    n->propertyMode = kCad2DPropertyModeAllByLayer;
+    n->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    n->schemaVersion = VishwakarmaStorage::kGeometry2DNurbsSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Nurbs2D, n);
+    TransactionBegin(tab, Commands::CREATE_NURBS, TransactionKind::UserEdit);
+    RecordObjectChange(tab, n->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Nurbs2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Nurbs2D, n, false);
+}
+
+void HandleNurbsCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+    s.nurbsCreationPoints.push_back({ xCU, yCU });
+}
+
+void CommitRevCloudPoints(DATASETTAB& tab, const std::vector<Cad2DDouble2>& pts, bool isClosed) {
+    if (!tab.cad2d || pts.size() < 2) return;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    std::vector<Cad2DPoint2D> cpts;
+    cpts.reserve(pts.size());
+    for (const auto& p : pts) cpts.push_back({ p.x, p.y });
+    auto* rc = new (tab.tabNo, ArenaPageType::World2D) Cad2DRevCloudRecordCPU();
+    rc->memoryIDContainer = container;
+    rc->setPoints(cpts);
+    rc->arcLengthCU = static_cast<float>((std::max)(0.5, s.revCloudArcLengthCU.load(std::memory_order_acquire)));
+    rc->bulgeRatio = 0.5f;
+    rc->isClosed = (isClosed && cpts.size() >= 3) ? 1u : 0u;
+    rc->invertBulge = s.revCloudInvertBulge.load(std::memory_order_acquire) ? 1u : 0u;
+    rc->printThickness = 0.25f;
+    rc->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    rc->lineType = Cad2DLineType::Solid;
+    rc->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+    rc->propertyMode = kCad2DPropertyModeAllByLayer;
+    rc->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    rc->schemaVersion = VishwakarmaStorage::kGeometry2DRevCloudSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::RevCloud2D, rc);
+    TransactionBegin(tab, Commands::CREATE_CLOUD, TransactionKind::UserEdit);
+    RecordObjectChange(tab, rc->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::RevCloud2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::RevCloud2D, rc, false);
+}
+
+void HandleRevCloudCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint32_t mode = s.revCloudInputMode.load(std::memory_order_acquire);
+    if (mode == 0) { // Rectangular (2 clicks)
+        if (!s.revCloudHasFirstCorner.load(std::memory_order_acquire)) {
+            s.revCloudFirstXCU.store(xCU, std::memory_order_release);
+            s.revCloudFirstYCU.store(yCU, std::memory_order_release);
+            s.revCloudHasFirstCorner.store(true, std::memory_order_release);
+            return;
+        }
+        const double x0 = s.revCloudFirstXCU.load(std::memory_order_acquire);
+        const double y0 = s.revCloudFirstYCU.load(std::memory_order_acquire);
+        s.revCloudHasFirstCorner.store(false, std::memory_order_release);
+        if (std::abs(xCU - x0) <= 1.0e-3 || std::abs(yCU - y0) <= 1.0e-3) return;
+        const double minX = (std::min)(x0, xCU), maxX = (std::max)(x0, xCU);
+        const double minY = (std::min)(y0, yCU), maxY = (std::max)(y0, yCU);
+        CommitRevCloudPoints(tab, { { minX, minY }, { maxX, minY }, { maxX, maxY }, { minX, maxY } }, true);
+    } else if (mode == 1) { // Polygonal (multi-click)
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        s.revCloudPoints.push_back({ xCU, yCU });
+    } else { // Freehand start
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        s.revCloudPoints.clear();
+        s.revCloudPoints.push_back({ xCU, yCU });
+        s.revCloudFreehandDragging = true;
+    }
+}
+
+void HandleGrid2DCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    std::string xsStr, ysStr, xlStr, ylStr;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        xsStr = s.grid2DXSpacingsDraft;
+        ysStr = s.grid2DYSpacingsDraft;
+        xlStr = s.grid2DXLabelsDraft;
+        ylStr = s.grid2DYLabelsDraft;
+    }
+    auto parseSp = [](const std::string& str, std::vector<double>& out, const std::vector<double>& fallback) {
+        out.clear();
+        size_t pos = 0;
+        while (pos < str.size()) {
+            while (pos < str.size() && (str[pos] == ' ' || str[pos] == ',' || str[pos] == ';')) ++pos;
+            if (pos >= str.size()) break;
+            size_t end = pos;
+            while (end < str.size() && str[end] != ',' && str[end] != ';') ++end;
+            std::string tok = str.substr(pos, end - pos);
+            pos = end;
+            const size_t star = tok.find('*');
+            if (star != std::string::npos) {
+                int rep = std::clamp(std::atoi(tok.substr(0, star).c_str()), 1, 200);
+                double val = std::strtod(tok.substr(star + 1).c_str(), nullptr);
+                if (std::isfinite(val) && val > 1.0e-3) for (int k = 0; k < rep && out.size() < 200; ++k) out.push_back(val);
+            } else {
+                double val = std::strtod(tok.c_str(), nullptr);
+                if (std::isfinite(val) && val > 1.0e-3 && out.size() < 200) out.push_back(val);
+            }
+        }
+        if (out.empty()) out = fallback;
+    };
+    std::vector<double> xSp, ySp;
+    parseSp(xsStr, xSp, { 5000.0, 5000.0, 6000.0 });
+    parseSp(ysStr, ySp, { 5000.0, 5000.0 });
+
+    auto* g = new (tab.tabNo, ArenaPageType::World2D) Cad2DGridRecordCPU();
+    g->memoryIDContainer = container;
+    g->originX = xCU; g->originY = yCU;
+    g->rotationRadians = 0.0;
+    g->setXSpacings(xSp); g->setYSpacings(ySp);
+    g->setXLabels(xlStr); g->setYLabels(ylStr);
+    g->bubbleRadiusCU = static_cast<float>((std::max)(1.0, s.grid2DBubbleRadiusCU.load(std::memory_order_acquire)));
+    g->extensionCU = static_cast<float>((std::max)(0.0, s.grid2DExtensionCU.load(std::memory_order_acquire)));
+    g->textHeightCU = static_cast<float>((std::max)(1.0, s.grid2DTextHeightCU.load(std::memory_order_acquire)));
+    g->bubbleSides = static_cast<uint8_t>(s.grid2DBubbleSides.load(std::memory_order_acquire) & 0x0Fu);
+    g->printThickness = 0.25f;
+    g->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    g->lineType = Cad2DLineType::Center;
+    g->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+    g->propertyMode = kCad2DPropertyModeAllByLayer;
+    g->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    g->schemaVersion = VishwakarmaStorage::kGeometry2DGridSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Grid2D, g);
+    TransactionBegin(tab, Commands::CREATE_GRID2D, TransactionKind::UserEdit);
+    RecordObjectChange(tab, g->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Grid2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Grid2D, g, false);
+}
+
+void HandleTableCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint16_t rows = static_cast<uint16_t>(std::clamp(s.tableRows.load(std::memory_order_acquire), 1u, 200u));
+    const uint16_t cols = static_cast<uint16_t>(std::clamp(s.tableCols.load(std::memory_order_acquire), 1u, 64u));
+    const float cw = static_cast<float>((std::max)(1.0, s.tableColWidthCU.load(std::memory_order_acquire)));
+    const float rh = static_cast<float>((std::max)(1.0, s.tableRowHeightCU.load(std::memory_order_acquire)));
+    const float th = static_cast<float>((std::max)(0.5, s.tableTextHeightCU.load(std::memory_order_acquire)));
+    const uint8_t hdr = static_cast<uint8_t>((std::min<uint32_t>)(s.tableHeaderRows.load(std::memory_order_acquire), rows));
+
+    auto* t = new (tab.tabNo, ArenaPageType::World2D) Cad2DTableRecordCPU();
+    t->memoryIDContainer = container;
+    t->x = xCU; t->y = yCU; t->rotationRadians = 0.0f;
+    t->rowCount = rows; t->colCount = cols;
+    t->defaultColWidthCU = cw; t->defaultRowHeightCU = rh;
+    t->textHeightCU = th; t->cellPaddingCU = (std::min)(1.5f, cw * 0.1f);
+    t->headerRowCount = hdr;
+    t->printThickness = 0.25f;
+    t->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    t->lineType = Cad2DLineType::Solid;
+    t->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+    t->propertyMode = kCad2DPropertyModeAllByLayer;
+    t->colorRGBA12 = kCad2DDefaultColorRGBA12;
+    t->schemaVersion = VishwakarmaStorage::kGeometry2DTableSchemaVersion;
+    t->setLayout(std::vector<float>(cols, cw), std::vector<float>(rows, rh), {});
+    std::vector<std::string> cells(static_cast<size_t>(rows) * cols);
+    if (hdr > 0) {
+        for (uint16_t c = 0; c < cols; ++c) cells[c] = "Col " + std::to_string(c + 1);
+    }
+    t->setCells(cells);
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Table2D, t);
+    TransactionBegin(tab, Commands::CREATE_TABLE, TransactionKind::UserEdit);
+    RecordObjectChange(tab, t->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Table2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Table2D, t, false);
+}
+
+void CommitPendingParagraphDraft(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    uint64_t pid = 0;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        pid = s.paragraphCreationObjectId;
+        s.paragraphCreationObjectId = 0;
+        s.paragraphCreationDraft.clear();
+    }
+    s.paragraphCreationStep.store(0, std::memory_order_release);
+    if (pid == 0) return;
+    ResolvedObject res = FindGeometryObject2D(tab, pid);
+    if (!res || !res.object || res.object->isDeleted ||
+        res.objectType != VishwakarmaStorage::ObjectType::Paragraph2D) return;
+    auto* p = static_cast<Cad2DParagraphRecordCPU*>(res.object);
+    if (p->text.empty()) {
+        uint64_t containerId = 0;
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            p->isDeleted = true;
+            containerId = p->memoryIDContainer;
+        }
+        CommandToCopyThread2D hideCmd{};
+        hideCmd.type = CommandToCopyThread2DType::HideObject;
+        hideCmd.tabID = tab.tabID;
+        hideCmd.id = pid;
+        hideCmd.containerMemoryId = containerId;
+        EnqueueCad2DGpuCommand(std::move(hideCmd));
+        if (containerId != 0) Cad2DRebuildContainerTextForGpu(tab, containerId);
+        return;
+    }
+    TransactionBegin(tab, Commands::CREATE_SPECIALTEXT, TransactionKind::UserEdit);
+    RecordObjectChange(tab, pid, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Paragraph2D);
+    TransactionCommit(tab);
+}
+
+void HandleParagraphCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint32_t step = s.paragraphCreationStep.load(std::memory_order_acquire);
+    if (step == 0) {
+        s.paragraphAnchorXCU.store(xCU, std::memory_order_release);
+        s.paragraphAnchorYCU.store(yCU, std::memory_order_release);
+        s.paragraphCreationStep.store(1, std::memory_order_release);
+    } else if (step == 1) {
+        const double ax = s.paragraphAnchorXCU.load(std::memory_order_acquire);
+        const double w = (std::max)(10.0, std::abs(xCU - ax));
+        s.paragraphAnchorXCU.store((std::min)(ax, xCU), std::memory_order_release);
+        s.paragraphBoxWidthCU.store(w, std::memory_order_release);
+        s.paragraphCreationStep.store(2, std::memory_order_release);
+    } else {
+        CommitPendingParagraphDraft(tab);
+    }
+}
+
+bool HandleParagraphCreationChar(DATASETTAB& tab, int ch, bool isCtrl) {
+    TabCad2DStorage& s = *tab.cad2d;
+    if (s.paragraphCreationStep.load(std::memory_order_acquire) != 2) return false;
+    if (ch == '\r' || ch == '\n') {
+        if (isCtrl || ch == '\n') {
+            CommitPendingParagraphDraft(tab);
+            return true;
+        }
+        ch = '\n'; // Plain Enter inserts a newline inside the paragraph.
+    }
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return true;
+    uint64_t existingId = 0;
+    std::string draft;
+    {
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        if (ch == '\b') {
+            if (s.paragraphCreationDraft.empty()) return true;
+            s.paragraphCreationDraft.pop_back();
+        } else if (ch == '\n' || (ch >= 32 && ch <= 126)) {
+            s.paragraphCreationDraft.push_back(static_cast<char>(ch));
+        } else {
+            return true;
+        }
+        existingId = s.paragraphCreationObjectId;
+        draft = s.paragraphCreationDraft;
+    }
+    if (existingId == 0) {
+        auto* p = new (tab.tabNo, ArenaPageType::World2D) Cad2DParagraphRecordCPU();
+        p->memoryIDContainer = container;
+        p->x = s.paragraphAnchorXCU.load(std::memory_order_acquire);
+        p->y = s.paragraphAnchorYCU.load(std::memory_order_acquire);
+        p->textHeightCU = static_cast<float>((std::max)(0.5, s.paragraphTextHeightCU.load(std::memory_order_acquire)));
+        p->boxWidthCU = static_cast<float>((std::max)(5.0, s.paragraphBoxWidthCU.load(std::memory_order_acquire)));
+        p->lineSpacingFactor = static_cast<float>((std::max)(0.8, s.paragraphLineSpacing.load(std::memory_order_acquire)));
+        p->showBorder = s.paragraphShowBorder.load(std::memory_order_acquire) ? 1u : 0u;
+        p->borderPaddingCU = 0.4f * p->textHeightCU;
+        p->justification = Cad2DTextJustification::TopLeft;
+        p->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        p->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+        p->propertyMode = kCad2DPropertyModeAllByLayer;
+        p->setText(draft);
+        p->schemaVersion = VishwakarmaStorage::kGeometry2DParagraphSchemaVersion;
+        { std::lock_guard<std::mutex> lock(s.toolDraftMutex); s.paragraphCreationObjectId = p->memoryID; }
+        Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Paragraph2D, p);
+        Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Paragraph2D, p, false);
+    } else {
+        Cad2DParagraphRecordCPU* p = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            ResolvedObject res = FindGeometryObject2D(tab, existingId);
+            if (res && res.objectType == VishwakarmaStorage::ObjectType::Paragraph2D) {
+                p = static_cast<Cad2DParagraphRecordCPU*>(res.object);
+                p->setText(draft);
+                ++p->dataVersion;
+            }
+        }
+        if (p) Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Paragraph2D, p, true);
+    }
+    return true;
+}
+
+uint64_t MakeHatchColorRGBA12(uint32_t pattern, double opacityPct) {
+    uint32_t base = Cad2DColorToABGR8(kCad2DDefaultColorRGBA12) & 0x00FFFFFFu;
+    const double pct = (pattern == 0u) ? std::clamp(opacityPct, 5.0, 100.0) : 100.0;
+    const uint32_t a8 = static_cast<uint32_t>(std::lround(pct * 2.55));
+    return Cad2DColorFromABGR8((a8 << 24) | base);
+}
+
+void CommitHatchLoops(DATASETTAB& tab, const std::vector<std::vector<Cad2DPoint2D>>& loops) {
+    if (!tab.cad2d || loops.empty()) return;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    double minX = DBL_MAX, minY = DBL_MAX;
+    for (const auto& lp : loops) for (const auto& p : lp) {
+        minX = (std::min)(minX, p.x); minY = (std::min)(minY, p.y);
+    }
+    const auto pat = static_cast<Cad2DHatchPattern>(std::clamp(s.hatchPattern.load(std::memory_order_acquire), 0u, 7u));
+    auto* h = new (tab.tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();
+    h->memoryIDContainer = container;
+    h->setLoops(loops);
+    h->originX = (minX < DBL_MAX * 0.5) ? minX : 0.0;
+    h->originY = (minY < DBL_MAX * 0.5) ? minY : 0.0;
+    h->pattern = pat;
+    h->patternScale = static_cast<float>((std::max)(0.05, s.hatchScale.load(std::memory_order_acquire)));
+    h->patternAngleDeg = static_cast<float>(s.hatchAngleDeg.load(std::memory_order_acquire));
+    h->printThickness = 0.25f;
+    h->printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
+    h->layerIndex = Cad2DGetActiveLayerIndex(tab, container);
+    h->propertyMode = (pat == Cad2DHatchPattern::Solid) ? 0u : kCad2DPropertyModeAllByLayer;
+    h->colorRGBA12 = MakeHatchColorRGBA12(static_cast<uint32_t>(pat), s.hatchOpacityPct.load(std::memory_order_acquire));
+    h->schemaVersion = VishwakarmaStorage::kGeometry2DHatchSchemaVersion;
+    Cad2DAppendObjectToTab(tab, VishwakarmaStorage::ObjectType::Hatch2D, h);
+    TransactionBegin(tab, Commands::CREATE_HATCH, TransactionKind::UserEdit);
+    RecordObjectChange(tab, h->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Hatch2D);
+    TransactionCommit(tab);
+    Cad2DEnqueueObjectForGpu(tab, VishwakarmaStorage::ObjectType::Hatch2D, h, false);
+}
+
+void HandleHatchCreationClick(DATASETTAB& tab, double xCU, double yCU) {
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0 || !tab.storageObjectsMutex) return;
+    if (s.hatchInputMode.load(std::memory_order_acquire) == 1u) {
+        // Pick Internal Point (PSLG face extraction).
+        std::vector<std::vector<Cad2DPoint2D>> loops;
+        {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            ExtractFaceLoopsAtPointLocked(tab, container, xCU, yCU, loops);
+        }
+        if (!loops.empty()) CommitHatchLoops(tab, loops);
+        return;
+    }
+
+    // Select Closed Entities mode: toggle nearest closed shape into hatchBoundaryIds.
+    const Cad2DViewState& view = Cad2DInputView(tab);
+    const double zoom = (std::max)(static_cast<double>(view.zoomPixelsPerCU.load(std::memory_order_acquire)),
+        static_cast<double>(kCad2DZoomMinPixelsPerCU));
+    const double tolCU = 8.0 / zoom;
+    uint64_t hitId = 0;
+    double bestDist = tolCU;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        std::vector<Cad2DPoint2D> lp;
+        for (const StoredObject2D& e : tab.storageObjects2D) {
+            if (!e.object || e.object->isDeleted || e.object->memoryIDContainer != container) continue;
+            if (!ExtractClosedLoopFromEntity({ e.objectType, e.object }, lp)) continue;
+            for (size_t i = 0; i < lp.size(); ++i) {
+                const double d = DistPointToSegment(xCU, yCU, lp[i].x, lp[i].y, lp[(i + 1) % lp.size()].x, lp[(i + 1) % lp.size()].y);
+                if (d < bestDist) { bestDist = d; hitId = e.memoryId; }
+            }
+        }
+    }
+    if (hitId == 0) return;
+    std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+    auto it = std::find(s.hatchBoundaryIds.begin(), s.hatchBoundaryIds.end(), hitId);
+    if (it != s.hatchBoundaryIds.end()) s.hatchBoundaryIds.erase(it);
+    else s.hatchBoundaryIds.push_back(hitId);
+    s.hatchPreviewDirty.store(true, std::memory_order_release);
+}
+
+// Forward declarations for Array2D helpers (defined below ApplyTransform2DToSelection).
+struct Cad2DTransformParams;
+void BuildArray2DTransforms(Cad2DArrayKind kind, uint32_t rows, uint32_t cols,
+    double spacingX, double spacingY, double angleDeg,
+    uint32_t polarCount, double polarCX, double polarCY,
+    double polarTotalAngleDeg, double polarStepAngleDeg, bool useStepAngle, bool rotateItems,
+    double centroidX, double centroidY,
+    std::vector<Cad2DTransformParams>& outTransforms);
+void AppendTransformedObjectPreview(const DATASETTAB& tab, uint64_t container,
+    const ResolvedObject& res, const Cad2DTransformParams& tp, Cad2DPreviewGpu& out);
+
+
 /* Publishes baked parametric GPU preview via lock-free RCU pointer exchange (zero mutexes on
 render threads, zero MemoryID burns on mouse moves). Engineering thread only. */
 void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
@@ -4689,6 +6928,231 @@ void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
     }
     else if (s.stretchMode.load(std::memory_order_acquire)) {
         AppendStretchPreview(tab, s, xCU, yCU, *out);
+    }
+    else if (s.nurbsCreationMode.load(std::memory_order_acquire)) {
+        std::vector<Cad2DDouble2> pts;
+        {
+            std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+            pts = s.nurbsCreationPoints;
+        }
+        pts.push_back({ xCU, yCU });
+        for (size_t i = 1; i < pts.size(); ++i) {
+            out->lines.push_back(ToGpuLineRecord(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y,
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, Cad2DLineType::Dashed));
+        }
+        if (pts.size() >= 2) {
+            const uint32_t deg = std::clamp(s.nurbsDegree.load(std::memory_order_acquire), 1u,
+                (std::min<uint32_t>)(5u, static_cast<uint32_t>(pts.size() - 1)));
+            std::vector<Cad2DNurbsControlPoint> cps;
+            std::vector<double> knots;
+            bool ok = false;
+            if (s.nurbsMethod.load(std::memory_order_acquire) == 1u && pts.size() >= deg + 1) {
+                ok = FitNurbsFromPoints(pts, deg, false, cps, knots);
+            }
+            if (!ok) {
+                cps.reserve(pts.size());
+                for (const auto& p : pts) cps.push_back({ p.x, p.y, 1.0 });
+                BuildCanonicalNurbsKnots(static_cast<uint32_t>(cps.size()), deg, false, knots);
+            }
+            AppendNurbsLineRecords(cps.data(), static_cast<uint32_t>(cps.size()),
+                knots.data(), static_cast<uint32_t>(knots.size()), deg, false,
+                1.5f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid,
+                kCad2DPreviewColorABGR, out->lines);
+        }
+    }
+    else if (s.hatchCreationMode.load(std::memory_order_acquire)) {
+        if (s.hatchInputMode.load(std::memory_order_acquire) == 0u && tab.storageObjectsMutex) {
+            std::vector<uint64_t> boundaryIds;
+            {
+                std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+                boundaryIds = s.hatchBoundaryIds;
+            }
+            if (!boundaryIds.empty()) {
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                {
+                    std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+                    for (uint64_t id : boundaryIds) {
+                        ResolvedObject res = FindGeometryObject2D(tab, id);
+                        if (!res || !res.object || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
+                        std::vector<Cad2DPoint2D> lp;
+                        if (ExtractClosedLoopFromEntity(res, lp) && lp.size() >= 3) {
+                            loops.push_back(std::move(lp));
+                        }
+                    }
+                }
+                if (!loops.empty()) {
+                    const uint32_t patRaw = std::clamp(s.hatchPattern.load(std::memory_order_acquire), 0u, 7u);
+                    const auto pat = static_cast<Cad2DHatchPattern>(patRaw);
+                    const uint32_t col = Cad2DColorToABGR8(MakeHatchColorRGBA12(patRaw,
+                        s.hatchOpacityPct.load(std::memory_order_acquire)));
+                    double minX = DBL_MAX, minY = DBL_MAX;
+                    for (const auto& lp : loops) for (const auto& p : lp) {
+                        minX = (std::min)(minX, p.x); minY = (std::min)(minY, p.y);
+                    }
+                    AppendHatchFillRecords(loops, pat,
+                        static_cast<float>((std::max)(0.05, s.hatchScale.load(std::memory_order_acquire))),
+                        static_cast<float>(s.hatchAngleDeg.load(std::memory_order_acquire)),
+                        (minX < DBL_MAX * 0.5) ? minX : 0.0,
+                        (minY < DBL_MAX * 0.5) ? minY : 0.0,
+                        1.0f, Cad2DPrintThicknessMode::ScreenPixel, col, out->fills);
+                }
+            }
+        }
+    }
+    else if (s.grid2DCreationMode.load(std::memory_order_acquire)) {
+        std::string xsStr, ysStr, xlStr, ylStr;
+        {
+            std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+            xsStr = s.grid2DXSpacingsDraft;
+            ysStr = s.grid2DYSpacingsDraft;
+            xlStr = s.grid2DXLabelsDraft;
+            ylStr = s.grid2DYLabelsDraft;
+        }
+        auto parseSp = [](const std::string& str, std::vector<double>& outSp, const std::vector<double>& fallback) {
+            outSp.clear();
+            size_t pos = 0;
+            while (pos < str.size()) {
+                while (pos < str.size() && (str[pos] == ' ' || str[pos] == ',' || str[pos] == ';')) ++pos;
+                if (pos >= str.size()) break;
+                size_t end = pos;
+                while (end < str.size() && str[end] != ',' && str[end] != ';') ++end;
+                std::string tok = str.substr(pos, end - pos);
+                pos = end;
+                const size_t star = tok.find('*');
+                if (star != std::string::npos) {
+                    int rep = std::clamp(std::atoi(tok.substr(0, star).c_str()), 1, 200);
+                    double val = std::strtod(tok.substr(star + 1).c_str(), nullptr);
+                    if (std::isfinite(val) && val > 1.0e-3) for (int k = 0; k < rep && outSp.size() < 200; ++k) outSp.push_back(val);
+                } else {
+                    double val = std::strtod(tok.c_str(), nullptr);
+                    if (std::isfinite(val) && val > 1.0e-3 && outSp.size() < 200) outSp.push_back(val);
+                }
+            }
+            if (outSp.empty()) outSp = fallback;
+        };
+        std::vector<double> xSp, ySp;
+        parseSp(xsStr, xSp, { 5000.0, 5000.0, 6000.0 });
+        parseSp(ysStr, ySp, { 5000.0, 5000.0 });
+        const float th = static_cast<float>((std::max)(1.0, s.grid2DTextHeightCU.load(std::memory_order_acquire)));
+        std::vector<Dimension2DTextLayout> labels;
+        BuildGrid2DGeometry(xCU, yCU, 0.0,
+            xSp.data(), static_cast<uint32_t>(xSp.size()),
+            ySp.data(), static_cast<uint32_t>(ySp.size()),
+            xlStr, ylStr,
+            static_cast<float>((std::max)(1.0, s.grid2DBubbleRadiusCU.load(std::memory_order_acquire))),
+            static_cast<float>((std::max)(0.0, s.grid2DExtensionCU.load(std::memory_order_acquire))),
+            th,
+            static_cast<uint8_t>(s.grid2DBubbleSides.load(std::memory_order_acquire) & 0x0Fu),
+            1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Center,
+            kCad2DPreviewColorABGR, &out->lines, &labels);
+        for (const auto& lay : labels) {
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, th, lay.rotationRadians, kCad2DPreviewColorABGR,
+                    0, lay.justification, 0.0f, 0.0f, lay.text, out->textVertices, out->textIndices);
+            }
+        }
+    }
+    else if (s.revCloudCreationMode.load(std::memory_order_acquire)) {
+        const uint32_t mode = s.revCloudInputMode.load(std::memory_order_acquire);
+        std::vector<Cad2DPoint2D> pts;
+        bool isClosed = s.revCloudClosed.load(std::memory_order_acquire);
+        if (mode == 0u) {
+            if (s.revCloudHasFirstCorner.load(std::memory_order_acquire)) {
+                const double x0 = s.revCloudFirstXCU.load(std::memory_order_acquire);
+                const double y0 = s.revCloudFirstYCU.load(std::memory_order_acquire);
+                if (std::abs(xCU - x0) > 1.0e-3 && std::abs(yCU - y0) > 1.0e-3) {
+                    const double minX = (std::min)(x0, xCU), maxX = (std::max)(x0, xCU);
+                    const double minY = (std::min)(y0, yCU), maxY = (std::max)(y0, yCU);
+                    pts = { { minX, minY }, { maxX, minY }, { maxX, maxY }, { minX, maxY } };
+                    isClosed = true;
+                }
+            }
+        } else {
+            std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+            pts.reserve(s.revCloudPoints.size() + 1);
+            for (const auto& p : s.revCloudPoints) pts.push_back({ p.x, p.y });
+            if (mode == 1u) pts.push_back({ xCU, yCU });
+        }
+        if (pts.size() >= 2) {
+            BuildRevCloud2DArcs(pts.data(), static_cast<uint32_t>(pts.size()),
+                static_cast<float>((std::max)(0.5, s.revCloudArcLengthCU.load(std::memory_order_acquire))),
+                0.5f, isClosed && pts.size() >= 3,
+                s.revCloudInvertBulge.load(std::memory_order_acquire),
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid,
+                kCad2DPreviewColorABGR, out->curves);
+        }
+    }
+    else if (s.paragraphCreationMode.load(std::memory_order_acquire)) {
+        if (s.paragraphCreationStep.load(std::memory_order_acquire) == 1u) {
+            const double ax = s.paragraphAnchorXCU.load(std::memory_order_acquire);
+            const double ay = s.paragraphAnchorYCU.load(std::memory_order_acquire);
+            const double x0 = (std::min)(ax, xCU);
+            const double w = (std::max)(10.0, std::abs(xCU - ax));
+            const double h = (std::max)(4.0, s.paragraphTextHeightCU.load(std::memory_order_acquire) * 2.5);
+            out->lines.push_back(ToGpuLineRecord(x0, ay, x0 + w, ay, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, Cad2DLineType::Dashed));
+            out->lines.push_back(ToGpuLineRecord(x0, ay - h, x0 + w, ay - h, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, Cad2DLineType::Dashed));
+            out->lines.push_back(ToGpuLineRecord(x0, ay, x0, ay - h, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, Cad2DLineType::Dashed));
+            out->lines.push_back(ToGpuLineRecord(x0 + w, ay, x0 + w, ay - h, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, Cad2DLineType::Dashed));
+        }
+    }
+    else if (s.tableCreationMode.load(std::memory_order_acquire)) {
+        const uint16_t rows = static_cast<uint16_t>(std::clamp(s.tableRows.load(std::memory_order_acquire), 1u, 200u));
+        const uint16_t cols = static_cast<uint16_t>(std::clamp(s.tableCols.load(std::memory_order_acquire), 1u, 64u));
+        const double cw = (std::max)(1.0, s.tableColWidthCU.load(std::memory_order_acquire));
+        const double rh = (std::max)(1.0, s.tableRowHeightCU.load(std::memory_order_acquire));
+        const uint32_t hdr = (std::min<uint32_t>)(s.tableHeaderRows.load(std::memory_order_acquire), rows);
+        const double totalW = cw * cols;
+        const double totalH = rh * rows;
+        for (uint16_t c = 0; c <= cols; ++c) {
+            const double gx = xCU + cw * c;
+            out->lines.push_back(MakePreviewLineGpu(gx, yCU, gx, yCU - totalH));
+        }
+        for (uint16_t r = 0; r <= rows; ++r) {
+            const double gy = yCU - rh * r;
+            out->lines.push_back(MakePreviewLineGpu(xCU, gy, xCU + totalW, gy));
+        }
+        if (hdr > 0 && hdr < rows) {
+            const double gy = yCU - rh * hdr + (std::min)(0.6, rh * 0.1);
+            out->lines.push_back(MakePreviewLineGpu(xCU, gy, xCU + totalW, gy));
+        }
+    }
+    else if (s.arrayMode.load(std::memory_order_acquire) && tab.storageObjectsMutex && !s.arraySourceIds.empty()) {
+        const auto kind = static_cast<Cad2DArrayKind>(s.arrayKind.load(std::memory_order_acquire) == 1u ? 1 : 0);
+        const double polarCX = s.arrayPolarHasCenter.load(std::memory_order_acquire)
+            ? s.arrayPolarCenterXCU.load(std::memory_order_acquire) : xCU;
+        const double polarCY = s.arrayPolarHasCenter.load(std::memory_order_acquire)
+            ? s.arrayPolarCenterYCU.load(std::memory_order_acquire) : yCU;
+        std::vector<Cad2DTransformParams> transforms;
+        BuildArray2DTransforms(kind,
+            s.arrayRows.load(std::memory_order_acquire),
+            s.arrayCols.load(std::memory_order_acquire),
+            s.arraySpacingXCU.load(std::memory_order_acquire),
+            s.arraySpacingYCU.load(std::memory_order_acquire),
+            s.arrayAngleDeg.load(std::memory_order_acquire),
+            s.arrayPolarCount.load(std::memory_order_acquire),
+            polarCX, polarCY,
+            s.arrayPolarTotalAngleDeg.load(std::memory_order_acquire),
+            s.arrayPolarStepAngleDeg.load(std::memory_order_acquire),
+            s.arrayPolarUseStepAngle.load(std::memory_order_acquire),
+            s.arrayPolarRotateItems.load(std::memory_order_acquire),
+            s.arraySourceCentroidXCU, s.arraySourceCentroidYCU,
+            transforms);
+        if (transforms.size() > 1) {
+            std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+            std::vector<ResolvedObject> sources;
+            sources.reserve(s.arraySourceIds.size());
+            for (uint64_t id : s.arraySourceIds) {
+                ResolvedObject res = FindGeometryObject2D(tab, id);
+                if (res && res.object && !res.object->isDeleted && res.object->memoryIDContainer == container) {
+                    sources.push_back(res);
+                }
+            }
+            for (size_t ti = 1; ti < transforms.size(); ++ti) {
+                for (const ResolvedObject& res : sources) {
+                    AppendTransformedObjectPreview(tab, container, res, transforms[ti], *out);
+                }
+            }
+        }
     }
 
     if (out->Empty()) {
@@ -4928,6 +7392,81 @@ void Cad2DHandleSelectionClick(DATASETTAB& tab, double xCU, double yCU) {
                 }
                 break;
             }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(entry.object);
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r.loops.unpack(loops);
+                int inside = 0;
+                for (const auto& lp : loops) {
+                    if (PointInPolygon2D(xCU, yCU, lp)) ++inside;
+                    for (size_t i = 0; i < lp.size(); ++i) {
+                        consider(DistPointToSegment(xCU, yCU, lp[i].x, lp[i].y, lp[(i + 1) % lp.size()].x, lp[(i + 1) % lp.size()].y), r.memoryID, r.memoryIDGenerator);
+                    }
+                }
+                // Interior hits lose to strokes/points/text right on top of the fill.
+                if (inside & 1) consider(tolCU * 0.99, r.memoryID, r.memoryIDGenerator);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+                std::vector<Cad2DPoint2D> pts;
+                FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                    r.degree, r.isClosed != 0, pts);
+                for (size_t i = 1; i < pts.size(); ++i) {
+                    consider(DistPointToSegment(xCU, yCU, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y), r.memoryID, r.memoryIDGenerator);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                const auto& r = *static_cast<const Cad2DGridRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                BuildGrid2DGeometry(r.originX, r.originY, r.rotationRadians,
+                    r.xSpacings.data(), r.xSpacings.count(), r.ySpacings.data(), r.ySpacings.count(),
+                    r.xLabels.view(), r.yLabels.view(),
+                    r.bubbleRadiusCU, r.extensionCU, r.textHeightCU, r.bubbleSides,
+                    r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, nullptr);
+                for (const auto& sg : segs) consider(DistPointToSegment(xCU, yCU, sg.x1, sg.y1, sg.x2, sg.y2), r.memoryID, r.memoryIDGenerator);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(entry.object);
+                std::vector<Cad2DCurveGPURecord> arcs;
+                BuildRevCloud2DArcs(r.points.data(), r.points.count(), r.arcLengthCU, r.bulgeRatio,
+                    r.isClosed != 0, r.invertBulge != 0, r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, arcs);
+                for (const auto& ac : arcs) {
+                    const double d = std::abs(std::hypot(xCU - ac.centerX, yCU - ac.centerY) - ac.radiusX);
+                    if (d < tolCU) {
+                        const double a0 = std::atan2(ac.startY - ac.centerY, ac.startX - ac.centerX);
+                        const double a1 = std::atan2(ac.endY - ac.centerY, ac.endX - ac.centerX);
+                        const double ap = std::atan2(yCU - ac.centerY, xCU - ac.centerX);
+                        double sweep = a1 - a0; if (sweep <= 0.0) sweep += 2.0 * 3.14159265358979323846;
+                        double rel = ap - a0; if (rel < 0.0) rel += 2.0 * 3.14159265358979323846;
+                        if (rel <= sweep + 0.05) consider(d, r.memoryID, r.memoryIDGenerator);
+                    }
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                const auto& r = *static_cast<const Cad2DTableRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                BuildTable2DGeometry(r, r.printThickness, r.printThicknessMode, r.lineType, 0xFF000000u, &segs, nullptr);
+                for (const auto& sg : segs) consider(DistPointToSegment(xCU, yCU, sg.x1, sg.y1, sg.x2, sg.y2), r.memoryID, r.memoryIDGenerator);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(entry.object);
+                MultilineTextBounds b = WrapMultilineText2D(r.text.view(), r.textHeightCU, r.boxWidthCU);
+                const float ls = (std::max)(0.8f, r.lineSpacingFactor);
+                const double lineStep = static_cast<double>(r.textHeightCU) * static_cast<double>(ls);
+                const double bh = b.lines.empty() ? r.textHeightCU : (static_cast<double>(r.textHeightCU) + static_cast<double>(b.lines.size() - 1) * lineStep);
+                const double c = std::cos(-r.rotationRadians), sn = std::sin(-r.rotationRadians);
+                const double dx = xCU - r.x, dy = yCU - r.y;
+                const double lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+                if (lx >= -tolCU && lx <= b.widthCU + tolCU && ly >= -bh - tolCU && ly <= tolCU) {
+                    consider(0.0, r.memoryID, r.memoryIDGenerator);
+                }
+                break;
+            }
             default:
                 break;
             }
@@ -5116,6 +7655,60 @@ void Cad2DHandleMarqueeSelection(DATASETTAB& tab, double axCU, double ayCU, doub
                 }
                 return isCrossing ? anyHit : allIn;
             }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(entry.object);
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r.loops.unpack(loops);
+                if (loops.empty()) return false;
+                bool allIn = true, anyHit = false;
+                for (const auto& p : loops[0]) {
+                    const bool in = p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY;
+                    if (!in) allIn = false;
+                    if (in) anyHit = true;
+                }
+                return isCrossing ? anyHit : allIn;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+                std::vector<Cad2DPoint2D> pts;
+                FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                    r.degree, r.isClosed != 0, pts);
+                if (pts.empty()) return false;
+                bool allIn = true, anyHit = false;
+                for (const auto& p : pts) {
+                    const bool in = p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY;
+                    if (!in) allIn = false;
+                    if (in) anyHit = true;
+                }
+                return isCrossing ? anyHit : allIn;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                if (!pts || r.points.count() < 2) return false;
+                bool allIn = true, anyHit = false;
+                for (uint32_t i = 0; i < r.points.count(); ++i) {
+                    const bool in = pts[i].x >= box.minX && pts[i].x <= box.maxX && pts[i].y >= box.minY && pts[i].y <= box.maxY;
+                    if (!in) allIn = false;
+                    if (in) anyHit = true;
+                }
+                return isCrossing ? anyHit : allIn;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                const auto& r = *static_cast<const Cad2DGridRecordCPU*>(entry.object);
+                const bool in = r.originX >= box.minX && r.originX <= box.maxX && r.originY >= box.minY && r.originY <= box.maxY;
+                return isCrossing ? in : in;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                const auto& r = *static_cast<const Cad2DTableRecordCPU*>(entry.object);
+                const bool in = r.x >= box.minX && r.x <= box.maxX && r.y >= box.minY && r.y <= box.maxY;
+                return in;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(entry.object);
+                const bool in = r.x >= box.minX && r.x <= box.maxX && r.y >= box.minY && r.y <= box.maxY;
+                return in;
+            }
             default:
                 return false;
             }
@@ -5241,6 +7834,16 @@ void CollectTrimExtendBoundariesLocked(const DATASETTAB& tab, const TabCad2DStor
             k.cx = r.centerX; k.cy = r.centerY; k.rx = r.radius; k.ry = r.radius;
             k.objectId = r.memoryID;
             out.conics.push_back(k);
+            break;
+        }
+        case VishwakarmaStorage::ObjectType::Nurbs2D: {
+            const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+            std::vector<Cad2DPoint2D> pts;
+            FlattenNurbs2D(r.controlPoints.data(), r.controlPoints.count(), r.knots.data(), r.knots.count(),
+                r.degree, r.isClosed != 0, pts);
+            for (size_t i = 1; i < pts.size(); ++i) {
+                out.segments.push_back({ pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, r.memoryID });
+            }
             break;
         }
         case VishwakarmaStorage::ObjectType::Ellipse2D: {
@@ -6504,6 +9107,251 @@ bool TransformTextGeometry(const Cad2DTextRecordCPU& r, const Cad2DTransformPara
 /* Preview path for EDIT_* transforms: resolves only the selected IDs in O(|selected| log N)
 through storageObjects2D and appends parametric GPU records directly into `out` — zero arena
 allocations, zero MemoryID burns on mouse moves. */
+void AppendTransformedObjectPreview(const DATASETTAB& /*tab*/, uint64_t /*container*/,
+    const ResolvedObject& res, const Cad2DTransformParams& tp, Cad2DPreviewGpu& out) {
+    std::vector<Cad2DPoint2D> polyPts;
+    switch (res.objectType) {
+    case VishwakarmaStorage::ObjectType::Line2D: {
+        const auto& r = *static_cast<const Cad2DLineRecordCPU*>(res.object);
+        double x1, y1, x2, y2;
+        if (TransformLineGeometry(r, tp, x1, y1, x2, y2)) {
+            out.lines.push_back(ToGpuLineRecord(x1, y1, x2, y2,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Polyline2D: {
+        const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
+        if (TransformPolylineGeometry(r, tp, polyPts)) {
+            AppendPolylineLineRecords(polyPts.data(), (uint32_t)polyPts.size(),
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines,
+                Cad2DLineType::Solid, r.isClosed != 0);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Polygon2D: {
+        const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
+        double cx, cy, rad, rotDeg;
+        if (TransformPolygonGeometry(r, tp, cx, cy, rad, rotDeg)) {
+            AppendPolygonLineRecords(cx, cy, rad, r.lineSegmentCount, rotDeg,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Rectangle2D: {
+        const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
+        double cx, cy, w, h, rot;
+        if (TransformRectangleGeometry(r, tp, cx, cy, w, h, rot)) {
+            AppendRectangleLineRecords(cx, cy, w, h, rot,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Point2D: {
+        const auto& r = *static_cast<const Cad2DPointRecordCPU*>(res.object);
+        double px, py;
+        if (TransformPointGeometry(r, tp, px, py)) {
+            AppendPointLineRecords(px, py, r.sizePx, kCad2DPreviewColorABGR, out.lines);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Circle2D: {
+        const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
+        double cx, cy, rad;
+        if (TransformCircleGeometry(r, tp, cx, cy, rad)) {
+            out.curves.push_back(ToGpuCircleRecord(cx, cy, rad,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Ellipse2D: {
+        const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
+        double cx, cy, rx, ry, rot;
+        if (TransformEllipseGeometry(r, tp, cx, cy, rx, ry, rot)) {
+            out.curves.push_back(ToGpuEllipseRecord(cx, cy, rx, ry, rot,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Arc2D: {
+        const auto& r = *static_cast<const Cad2DArcRecordCPU*>(res.object);
+        double cx, cy, rx, ry, rot, sx, sy, ex, ey;
+        if (TransformArcGeometry(r, tp, cx, cy, rx, ry, rot, sx, sy, ex, ey)) {
+            out.curves.push_back(ToGpuArcRecord(cx, cy, rx, ry, rot, sx, sy, ex, ey,
+                r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Text2D: {
+        const auto& r = *static_cast<const Cad2DTextRecordCPU*>(res.object);
+        double tx, ty;
+        float trot;
+        if (TransformTextGeometry(r, tp, tx, ty, trot)) {
+            const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+            AppendTextGeometry(tx, ty, r.textHeightCU * hScale, trot, kCad2DPreviewColorABGR, r.font,
+                r.justification, r.xOffsetCU * hScale, r.yOffsetCU * hScale, r.text.view(),
+                out.textVertices, out.textIndices);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Dimension2D: {
+        const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+        const Cad2DPoint2D p1 = tp.map.Map(r.p1X, r.p1Y);
+        const Cad2DPoint2D p2 = tp.map.Map(r.p2X, r.p2Y);
+        const Cad2DPoint2D dl = tp.map.Map(r.dimLineX, r.dimLineY);
+        const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+        Cad2DDimensionKind dk = r.kind;
+        if (tp.kind == Cad2DTransformKind::Rotate &&
+            (dk == Cad2DDimensionKind::LinearHorizontal || dk == Cad2DDimensionKind::LinearVertical)) {
+            dk = Cad2DDimensionKind::Aligned;
+        }
+        Dimension2DTextLayout lay{};
+        BuildDimension2DGeometry(dk, p1.x, p1.y, p2.x, p2.y, dl.x, dl.y,
+            r.textHeightCU * hScale, r.arrowSizeCU * hScale, r.textOverride.view(),
+            1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+            &out.lines, &lay);
+        if (!lay.text.empty()) {
+            AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, lay.rotationRadians, kCad2DPreviewColorABGR,
+                0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Leader2D: {
+        const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+        const uint32_t cnt = r.points.count();
+        if (cnt >= 2) {
+            const Cad2DPoint2D* pts = r.points.data();
+            polyPts.resize(cnt);
+            for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+            const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+            Dimension2DTextLayout lay{};
+            BuildLeader2DGeometry(polyPts.data(), cnt, r.text.view(),
+                r.textHeightCU * hScale, r.arrowSizeCU * hScale,
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
+                &out.lines, &lay);
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, 0.0f, kCad2DPreviewColorABGR,
+                    0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
+            }
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Hatch2D: {
+        const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        std::vector<std::vector<Cad2DPoint2D>> loops;
+        r.loops.unpack(loops);
+        for (auto& lp : loops) for (auto& p : lp) p = tp.map.Map(p.x, p.y);
+        const Cad2DPoint2D o = tp.map.Map(r.originX, r.originY);
+        const float sc = tp.kind == Cad2DTransformKind::Scale ? r.patternScale * static_cast<float>(tp.scaleFactor) : r.patternScale;
+        const float ang = tp.kind == Cad2DTransformKind::Rotate
+            ? r.patternAngleDeg + static_cast<float>(tp.rotationDeltaRadians * 180.0 / kPi2D) : r.patternAngleDeg;
+        if (!loops.empty()) {
+            AppendHatchFillRecords(loops, r.pattern, sc, ang, o.x, o.y,
+                1.0f, Cad2DPrintThicknessMode::ScreenPixel, kCad2DPreviewColorABGR, out.fills);
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Nurbs2D: {
+        const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        const uint32_t cnt = r.controlPoints.count();
+        if (cnt < 2) break;
+        std::vector<Cad2DNurbsControlPoint> cps(cnt);
+        const Cad2DNurbsControlPoint* src = r.controlPoints.data();
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const Cad2DPoint2D mp = tp.map.Map(src[i].x, src[i].y);
+            cps[i] = { mp.x, mp.y, src[i].weight };
+        }
+        AppendNurbsLineRecords(cps.data(), cnt, r.knots.data(), r.knots.count(),
+            r.degree, r.isClosed != 0, 1.0f, Cad2DPrintThicknessMode::ScreenPixel,
+            Cad2DLineType::Solid, kCad2DPreviewColorABGR, out.lines);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Grid2D: {
+        const auto& r = *static_cast<const Cad2DGridRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        const Cad2DPoint2D o = tp.map.Map(r.originX, r.originY);
+        const double sc = tp.kind == Cad2DTransformKind::Scale ? tp.scaleFactor : 1.0;
+        const double rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? tp.rotationDeltaRadians : 0.0);
+        std::vector<double> xSp, ySp;
+        if (r.xSpacings.data()) xSp.assign(r.xSpacings.data(), r.xSpacings.data() + r.xSpacings.count());
+        if (r.ySpacings.data()) ySp.assign(r.ySpacings.data(), r.ySpacings.data() + r.ySpacings.count());
+        for (double& v : xSp) v *= sc;
+        for (double& v : ySp) v *= sc;
+        std::vector<Dimension2DTextLayout> labels;
+        BuildGrid2DGeometry(o.x, o.y, rot, xSp.data(), static_cast<uint32_t>(xSp.size()),
+            ySp.data(), static_cast<uint32_t>(ySp.size()), r.xLabels.view(), r.yLabels.view(),
+            r.bubbleRadiusCU * static_cast<float>(sc), r.extensionCU * static_cast<float>(sc),
+            r.textHeightCU * static_cast<float>(sc), r.bubbleSides,
+            1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Center,
+            kCad2DPreviewColorABGR, &out.lines, &labels);
+        for (const auto& lay : labels) {
+            if (!lay.text.empty()) {
+                AppendTextGeometry(lay.x, lay.y, r.textHeightCU * static_cast<float>(sc), lay.rotationRadians,
+                    kCad2DPreviewColorABGR, 0, lay.justification, 0.0f, 0.0f, lay.text,
+                    out.textVertices, out.textIndices);
+            }
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::RevCloud2D: {
+        const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        const uint32_t cnt = r.points.count();
+        if (cnt < 2) break;
+        polyPts.resize(cnt);
+        const Cad2DPoint2D* pts = r.points.data();
+        for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+        const float arcLen = tp.kind == Cad2DTransformKind::Scale ? r.arcLengthCU * static_cast<float>(tp.scaleFactor) : r.arcLengthCU;
+        BuildRevCloud2DArcs(polyPts.data(), cnt, arcLen, r.bulgeRatio,
+            r.isClosed != 0, r.invertBulge != 0, 1.0f, Cad2DPrintThicknessMode::ScreenPixel,
+            Cad2DLineType::Solid, kCad2DPreviewColorABGR, out.curves);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Table2D: {
+        const auto& r = *static_cast<const Cad2DTableRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        const Cad2DPoint2D o = tp.map.Map(r.x, r.y);
+        const double sc = tp.kind == Cad2DTransformKind::Scale ? tp.scaleFactor : 1.0;
+        const float rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+        const uint16_t rows = (std::max<uint16_t>)(1, r.rowCount);
+        const uint16_t cols = (std::max<uint16_t>)(1, r.colCount);
+        std::vector<float> cw, rh;
+        std::vector<Cad2DTableMerge> merges;
+        r.layoutBlob.unpack(cw, rh, merges);
+        if (cw.size() != cols) cw.assign(cols, (std::max)(1.0f, r.defaultColWidthCU));
+        if (rh.size() != rows) rh.assign(rows, (std::max)(1.0f, r.defaultRowHeightCU));
+        std::vector<double> colX(cols + 1, 0.0), rowY(rows + 1, 0.0);
+        for (uint16_t c = 0; c < cols; ++c) colX[c + 1] = colX[c] + static_cast<double>(cw[c]) * sc;
+        for (uint16_t rw = 0; rw < rows; ++rw) rowY[rw + 1] = rowY[rw] - static_cast<double>(rh[rw]) * sc;
+        const double cs = std::cos(static_cast<double>(rot)), sn = std::sin(static_cast<double>(rot));
+        auto tf = [&](double lx, double ly) -> Cad2DPoint2D { return { o.x + lx * cs - ly * sn, o.y + lx * sn + ly * cs }; };
+        for (uint16_t c = 0; c <= cols; ++c) {
+            const Cad2DPoint2D a = tf(colX[c], 0.0), b = tf(colX[c], rowY[rows]);
+            out.lines.push_back(MakePreviewLineGpu(a.x, a.y, b.x, b.y));
+        }
+        for (uint16_t rw = 0; rw <= rows; ++rw) {
+            const Cad2DPoint2D a = tf(0.0, rowY[rw]), b = tf(colX[cols], rowY[rw]);
+            out.lines.push_back(MakePreviewLineGpu(a.x, a.y, b.x, b.y));
+        }
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Paragraph2D: {
+        const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(res.object);
+        if (tp.kind == Cad2DTransformKind::Offset) break;
+        const Cad2DPoint2D o = tp.map.Map(r.x, r.y);
+        const float sc = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+        const float rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+        EmitMultilineTextGeometry(o.x, o.y, r.textHeightCU * sc, rot,
+            r.boxWidthCU * sc, r.lineSpacingFactor, kCad2DPreviewColorABGR,
+            r.font, r.justification, r.text.view(), &out.textVertices, &out.textIndices);
+        break;
+    }
+    default: break;
+    }
+}
+
 bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
     double p1x, double p1y, double p2x, double p2y, double p3x, double p3y,
     Cad2DPreviewGpu& out) {
@@ -6523,138 +9371,10 @@ bool BuildTransform2DPreviewGpu(DATASETTAB& tab, Cad2DTransformKind kind,
     if (!ComputeTransformParams(kind, p1x, p1y, p2x, p2y, p3x, p3y, tp)) return false;
 
     std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-    std::vector<Cad2DPoint2D> polyPts;
     for (uint64_t id : selectedIds) {
         ResolvedObject res = FindGeometryObject2D(tab, id);
         if (!res || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
-        switch (res.objectType) {
-        case VishwakarmaStorage::ObjectType::Line2D: {
-            const auto& r = *static_cast<const Cad2DLineRecordCPU*>(res.object);
-            double x1, y1, x2, y2;
-            if (TransformLineGeometry(r, tp, x1, y1, x2, y2)) {
-                out.lines.push_back(ToGpuLineRecord(x1, y1, x2, y2,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Polyline2D: {
-            const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
-            if (TransformPolylineGeometry(r, tp, polyPts)) {
-                AppendPolylineLineRecords(polyPts.data(), (uint32_t)polyPts.size(),
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines,
-                    Cad2DLineType::Solid, r.isClosed != 0);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Polygon2D: {
-            const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
-            double cx, cy, rad, rotDeg;
-            if (TransformPolygonGeometry(r, tp, cx, cy, rad, rotDeg)) {
-                AppendPolygonLineRecords(cx, cy, rad, r.lineSegmentCount, rotDeg,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Rectangle2D: {
-            const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
-            double cx, cy, w, h, rot;
-            if (TransformRectangleGeometry(r, tp, cx, cy, w, h, rot)) {
-                AppendRectangleLineRecords(cx, cy, w, h, rot,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR, out.lines);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Point2D: {
-            const auto& r = *static_cast<const Cad2DPointRecordCPU*>(res.object);
-            double px, py;
-            if (TransformPointGeometry(r, tp, px, py)) {
-                AppendPointLineRecords(px, py, r.sizePx, kCad2DPreviewColorABGR, out.lines);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Circle2D: {
-            const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
-            double cx, cy, rad;
-            if (TransformCircleGeometry(r, tp, cx, cy, rad)) {
-                out.curves.push_back(ToGpuCircleRecord(cx, cy, rad,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Ellipse2D: {
-            const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
-            double cx, cy, rx, ry, rot;
-            if (TransformEllipseGeometry(r, tp, cx, cy, rx, ry, rot)) {
-                out.curves.push_back(ToGpuEllipseRecord(cx, cy, rx, ry, rot,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Arc2D: {
-            const auto& r = *static_cast<const Cad2DArcRecordCPU*>(res.object);
-            double cx, cy, rx, ry, rot, sx, sy, ex, ey;
-            if (TransformArcGeometry(r, tp, cx, cy, rx, ry, rot, sx, sy, ex, ey)) {
-                out.curves.push_back(ToGpuArcRecord(cx, cy, rx, ry, rot, sx, sy, ex, ey,
-                    r.printThickness, r.printThicknessMode, kCad2DPreviewColorABGR));
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Text2D: {
-            const auto& r = *static_cast<const Cad2DTextRecordCPU*>(res.object);
-            double tx, ty;
-            float trot;
-            if (TransformTextGeometry(r, tp, tx, ty, trot)) {
-                const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
-                AppendTextGeometry(tx, ty, r.textHeightCU * hScale, trot, kCad2DPreviewColorABGR, r.font,
-                    r.justification, r.xOffsetCU * hScale, r.yOffsetCU * hScale, r.text.view(),
-                    out.textVertices, out.textIndices);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Dimension2D: {
-            const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
-            const Cad2DPoint2D p1 = tp.map.Map(r.p1X, r.p1Y);
-            const Cad2DPoint2D p2 = tp.map.Map(r.p2X, r.p2Y);
-            const Cad2DPoint2D dl = tp.map.Map(r.dimLineX, r.dimLineY);
-            const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
-            Cad2DDimensionKind dk = r.kind;
-            if ((tp.kind == Cad2DTransformKind::Rotate) &&
-                (dk == Cad2DDimensionKind::LinearHorizontal || dk == Cad2DDimensionKind::LinearVertical)) {
-                dk = Cad2DDimensionKind::Aligned;
-            }
-            Dimension2DTextLayout lay{};
-            BuildDimension2DGeometry(dk, p1.x, p1.y, p2.x, p2.y, dl.x, dl.y,
-                r.textHeightCU * hScale, r.arrowSizeCU * hScale, r.textOverride.view(),
-                1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
-                &out.lines, &lay);
-            if (!lay.text.empty()) {
-                AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, lay.rotationRadians, kCad2DPreviewColorABGR,
-                    0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
-            }
-            break;
-        }
-        case VishwakarmaStorage::ObjectType::Leader2D: {
-            const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
-            const uint32_t cnt = r.points.count();
-            if (cnt >= 2) {
-                const Cad2DPoint2D* pts = r.points.data();
-                std::vector<Cad2DPoint2D> mapped(cnt);
-                for (uint32_t i = 0; i < cnt; ++i) mapped[i] = tp.map.Map(pts[i].x, pts[i].y);
-                const float hScale = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
-                Dimension2DTextLayout lay{};
-                BuildLeader2DGeometry(mapped.data(), cnt, r.text.view(),
-                    r.textHeightCU * hScale, r.arrowSizeCU * hScale,
-                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, kCad2DPreviewColorABGR,
-                    &out.lines, &lay);
-                if (!lay.text.empty()) {
-                    AppendTextGeometry(lay.x, lay.y, r.textHeightCU * hScale, 0.0f, kCad2DPreviewColorABGR,
-                        0, lay.justification, 0.0f, 0.0f, lay.text, out.textVertices, out.textIndices);
-                }
-            }
-            break;
-        }
-        default: break;
-        }
+        AppendTransformedObjectPreview(tab, container, res, tp, out);
     }
     return true;
 }
@@ -6974,6 +9694,190 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 }
                 break;
             }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                auto* r = static_cast<Cad2DHatchRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r->loops.unpack(loops);
+                for (auto& lp : loops) for (auto& p : lp) p = tp.map.Map(p.x, p.y);
+                const Cad2DPoint2D o = tp.map.Map(r->originX, r->originY);
+                const float sc = tp.kind == Cad2DTransformKind::Scale ? r->patternScale * static_cast<float>(tp.scaleFactor) : r->patternScale;
+                const float ang = tp.kind == Cad2DTransformKind::Rotate
+                    ? r->patternAngleDeg + static_cast<float>(tp.rotationDeltaRadians * 180.0 / kPi2D) : r->patternAngleDeg;
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();
+                    c->setLoops(loops); c->originX = o.x; c->originY = o.y;
+                    c->pattern = r->pattern; c->patternScale = sc; c->patternAngleDeg = ang; c->flags = r->flags;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    appendCopy(VishwakarmaStorage::ObjectType::Hatch2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Hatch2D);
+                    r->setLoops(loops); r->originX = o.x; r->originY = o.y;
+                    r->patternScale = sc; r->patternAngleDeg = ang;
+                    emitModify(VishwakarmaStorage::ObjectType::Hatch2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                auto* r = static_cast<Cad2DNurbsRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                const uint32_t cnt = r->controlPoints.count();
+                if (cnt < 2) break;
+                std::vector<Cad2DNurbsControlPoint> cps(cnt);
+                const Cad2DNurbsControlPoint* src = r->controlPoints.data();
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    const Cad2DPoint2D mp = tp.map.Map(src[i].x, src[i].y);
+                    cps[i] = { mp.x, mp.y, src[i].weight };
+                }
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DNurbsRecordCPU();
+                    c->degree = r->degree; c->isClosed = r->isClosed;
+                    c->setControlPoints(cps);
+                    if (r->knots.data() && r->knots.count() > 0) {
+                        c->setKnots(std::vector<double>(r->knots.data(), r->knots.data() + r->knots.count()));
+                    }
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    appendCopy(VishwakarmaStorage::ObjectType::Nurbs2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Nurbs2D);
+                    r->setControlPoints(cps);
+                    emitModify(VishwakarmaStorage::ObjectType::Nurbs2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                auto* r = static_cast<Cad2DGridRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                const Cad2DPoint2D o = tp.map.Map(r->originX, r->originY);
+                const double sc = tp.kind == Cad2DTransformKind::Scale ? tp.scaleFactor : 1.0;
+                const double rot = r->rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? tp.rotationDeltaRadians : 0.0);
+                std::vector<double> xSp, ySp;
+                if (r->xSpacings.data()) xSp.assign(r->xSpacings.data(), r->xSpacings.data() + r->xSpacings.count());
+                if (r->ySpacings.data()) ySp.assign(r->ySpacings.data(), r->ySpacings.data() + r->ySpacings.count());
+                for (double& v : xSp) v *= sc;
+                for (double& v : ySp) v *= sc;
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DGridRecordCPU();
+                    c->originX = o.x; c->originY = o.y; c->rotationRadians = rot;
+                    c->setXSpacings(xSp); c->setYSpacings(ySp);
+                    c->setXLabels(r->xLabels.view()); c->setYLabels(r->yLabels.view());
+                    c->bubbleRadiusCU = r->bubbleRadiusCU * static_cast<float>(sc);
+                    c->extensionCU = r->extensionCU * static_cast<float>(sc);
+                    c->textHeightCU = r->textHeightCU * static_cast<float>(sc);
+                    c->bubbleSides = r->bubbleSides;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    needTextRebuild = true;
+                    appendCopy(VishwakarmaStorage::ObjectType::Grid2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Grid2D);
+                    r->originX = o.x; r->originY = o.y; r->rotationRadians = rot;
+                    r->setXSpacings(xSp); r->setYSpacings(ySp);
+                    r->bubbleRadiusCU *= static_cast<float>(sc);
+                    r->extensionCU *= static_cast<float>(sc);
+                    r->textHeightCU *= static_cast<float>(sc);
+                    needTextRebuild = true;
+                    emitModify(VishwakarmaStorage::ObjectType::Grid2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                auto* r = static_cast<Cad2DRevCloudRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                const uint32_t cnt = r->points.count();
+                if (cnt < 2) break;
+                polyPts.resize(cnt);
+                const Cad2DPoint2D* pts = r->points.data();
+                for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+                const float arcLen = tp.kind == Cad2DTransformKind::Scale ? r->arcLengthCU * static_cast<float>(tp.scaleFactor) : r->arcLengthCU;
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRevCloudRecordCPU();
+                    c->setPoints(polyPts); c->arcLengthCU = arcLen; c->bulgeRatio = r->bulgeRatio;
+                    c->isClosed = r->isClosed; c->invertBulge = r->invertBulge;
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    appendCopy(VishwakarmaStorage::ObjectType::RevCloud2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::RevCloud2D);
+                    r->setPoints(polyPts); r->arcLengthCU = arcLen;
+                    emitModify(VishwakarmaStorage::ObjectType::RevCloud2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                auto* r = static_cast<Cad2DTableRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                const Cad2DPoint2D o = tp.map.Map(r->x, r->y);
+                const float sc = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+                const float rot = r->rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+                std::vector<float> cw, rh;
+                std::vector<Cad2DTableMerge> merges;
+                r->layoutBlob.unpack(cw, rh, merges);
+                for (float& v : cw) v *= sc;
+                for (float& v : rh) v *= sc;
+                std::vector<std::string> cells;
+                r->cellsBlob.unpack(cells);
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DTableRecordCPU();
+                    c->x = o.x; c->y = o.y; c->rotationRadians = rot;
+                    c->rowCount = r->rowCount; c->colCount = r->colCount;
+                    c->defaultColWidthCU = r->defaultColWidthCU * sc;
+                    c->defaultRowHeightCU = r->defaultRowHeightCU * sc;
+                    c->textHeightCU = r->textHeightCU * sc;
+                    c->cellPaddingCU = r->cellPaddingCU * sc;
+                    c->headerRowCount = r->headerRowCount; c->tableFlags = r->tableFlags;
+                    c->setLayout(cw, rh, merges); c->setCells(cells);
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    needTextRebuild = true;
+                    appendCopy(VishwakarmaStorage::ObjectType::Table2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Table2D);
+                    r->x = o.x; r->y = o.y; r->rotationRadians = rot;
+                    r->defaultColWidthCU *= sc; r->defaultRowHeightCU *= sc;
+                    r->textHeightCU *= sc; r->cellPaddingCU *= sc;
+                    r->setLayout(cw, rh, merges);
+                    needTextRebuild = true;
+                    emitModify(VishwakarmaStorage::ObjectType::Table2D, r);
+                }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                auto* r = static_cast<Cad2DParagraphRecordCPU*>(res.object);
+                if (tp.kind == Cad2DTransformKind::Offset) break;
+                const Cad2DPoint2D o = tp.map.Map(r->x, r->y);
+                const float sc = tp.kind == Cad2DTransformKind::Scale ? static_cast<float>(tp.scaleFactor) : 1.0f;
+                const float rot = r->rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+                if (tp.makesCopy) {
+                    auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DParagraphRecordCPU();
+                    c->x = o.x; c->y = o.y; c->rotationRadians = rot;
+                    c->textHeightCU = r->textHeightCU * sc;
+                    c->boxWidthCU = r->boxWidthCU * sc;
+                    c->lineSpacingFactor = r->lineSpacingFactor;
+                    c->borderPaddingCU = r->borderPaddingCU * sc;
+                    c->font = r->font; c->justification = r->justification; c->showBorder = r->showBorder;
+                    c->setText(r->text.view());
+                    c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
+                    c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
+                    c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
+                    needTextRebuild = true;
+                    appendCopy(VishwakarmaStorage::ObjectType::Paragraph2D, c);
+                } else {
+                    RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Paragraph2D);
+                    r->x = o.x; r->y = o.y; r->rotationRadians = rot;
+                    r->textHeightCU *= sc; r->boxWidthCU *= sc; r->borderPaddingCU *= sc;
+                    needTextRebuild = true;
+                    emitModify(VishwakarmaStorage::ObjectType::Paragraph2D, r);
+                }
+                break;
+            }
             default: break;
             }
         }
@@ -7021,6 +9925,670 @@ void HandleTransform2DClick(DATASETTAB& tab, double xCU, double yCU) {
     s.transform2DStep.store(0, std::memory_order_release);
 }
 
+// ---- Page2D Parametric Associative Array (Option 1B, Commands::CREATE_ARRAY) ----
+
+void BuildArray2DTransforms(Cad2DArrayKind kind, uint32_t rows, uint32_t cols,
+    double spacingX, double spacingY, double angleDeg,
+    uint32_t polarCount, double polarCX, double polarCY,
+    double polarTotalAngleDeg, double polarStepAngleDeg, bool useStepAngle, bool rotateItems,
+    double centroidX, double centroidY,
+    std::vector<Cad2DTransformParams>& outTransforms) {
+    outTransforms.clear();
+    constexpr size_t kMaxInstances = 2500;
+    if (kind == Cad2DArrayKind::Rectangular) {
+        const uint32_t rCnt = std::clamp(rows, 1u, 200u);
+        const uint32_t cCnt = std::clamp(cols, 1u, 200u);
+        const double angRad = angleDeg * kDegreesToRadians;
+        const double ux = std::cos(angRad), uy = std::sin(angRad);
+        const double vx = -uy, vy = ux;
+        outTransforms.reserve((std::min)(kMaxInstances, static_cast<size_t>(rCnt) * cCnt));
+        for (uint32_t r = 0; r < rCnt; ++r) {
+            for (uint32_t c = 0; c < cCnt; ++c) {
+                if (outTransforms.size() >= kMaxInstances) return;
+                Cad2DTransformParams tp{};
+                tp.kind = Cad2DTransformKind::Copy;
+                tp.makesCopy = true;
+                tp.map.baseX = ux * (c * spacingX) + vx * (r * spacingY);
+                tp.map.baseY = uy * (c * spacingX) + vy * (r * spacingY);
+                outTransforms.push_back(tp);
+            }
+        }
+        return;
+    }
+
+    const uint32_t cnt = std::clamp(polarCount, 1u, static_cast<uint32_t>(kMaxInstances));
+    double stepDeg = polarStepAngleDeg;
+    if (!useStepAngle) {
+        if (std::abs(std::abs(polarTotalAngleDeg) - 360.0) < 1.0e-6) {
+            stepDeg = polarTotalAngleDeg / static_cast<double>(cnt);
+        } else {
+            stepDeg = (cnt > 1) ? (polarTotalAngleDeg / static_cast<double>(cnt - 1)) : 0.0;
+        }
+    }
+    const double relX = centroidX - polarCX;
+    const double relY = centroidY - polarCY;
+    outTransforms.reserve(cnt);
+    for (uint32_t k = 0; k < cnt; ++k) {
+        const double aRad = static_cast<double>(k) * stepDeg * kDegreesToRadians;
+        const double cs = std::cos(aRad), sn = std::sin(aRad);
+        Cad2DTransformParams tp{};
+        tp.makesCopy = true;
+        if (rotateItems) {
+            tp.kind = Cad2DTransformKind::Rotate;
+            tp.rotationDeltaRadians = aRad;
+            tp.map.pivotX = polarCX; tp.map.pivotY = polarCY;
+            tp.map.baseX = polarCX;  tp.map.baseY = polarCY;
+            tp.map.m00 = cs; tp.map.m01 = -sn;
+            tp.map.m10 = sn; tp.map.m11 = cs;
+        } else {
+            tp.kind = Cad2DTransformKind::Copy;
+            const double rx = cs * relX - sn * relY;
+            const double ry = sn * relX + cs * relY;
+            tp.map.baseX = rx - relX;
+            tp.map.baseY = ry - relY;
+        }
+        outTransforms.push_back(tp);
+    }
+}
+
+void CloneAndTransform2DObjectLocked(DATASETTAB& tab, uint64_t container, uint64_t generatorId,
+    const ResolvedObject& res, const Cad2DTransformParams& tp,
+    std::vector<CommandToCopyThread2D>& gpuCmds, bool& needTextRebuild) {
+    auto finishClone = [&](VishwakarmaStorage::ObjectType type, META_DATA* c) {
+        c->memoryIDContainer = container;
+        c->memoryIDGenerator = generatorId;
+        tab.storageObjects2D.push_back({ type, c->memoryID, c });
+        if (type == VishwakarmaStorage::ObjectType::Text2D) {
+            tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(c));
+            needTextRebuild = true;
+        } else if (type == VishwakarmaStorage::ObjectType::Dimension2D ||
+                   type == VishwakarmaStorage::ObjectType::Leader2D ||
+                   type == VishwakarmaStorage::ObjectType::Grid2D ||
+                   type == VishwakarmaStorage::ObjectType::Table2D ||
+                   type == VishwakarmaStorage::ObjectType::Paragraph2D) {
+            needTextRebuild = true;
+        }
+        tab.allIDsInThisTab.push_back(c->memoryID);
+        RecordObjectChange(tab, c->memoryID, TransactionOpType::Insert, type);
+        if (type != VishwakarmaStorage::ObjectType::Text2D) {
+            CommandToCopyThread2D cmd{};
+            if (BuildGpuCommandFor2DObject(tab, type, c, false, cmd)) {
+                gpuCmds.push_back(std::move(cmd));
+            }
+        }
+    };
+
+    std::vector<Cad2DPoint2D> polyPts;
+    switch (res.objectType) {
+    case VishwakarmaStorage::ObjectType::Line2D: {
+        const auto& r = *static_cast<const Cad2DLineRecordCPU*>(res.object);
+        double x1, y1, x2, y2;
+        if (!TransformLineGeometry(r, tp, x1, y1, x2, y2)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
+        c->x1 = x1; c->y1 = y1; c->x2 = x2; c->y2 = y2;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Polyline2D: {
+        const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
+        if (!TransformPolylineGeometry(r, tp, polyPts)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
+        c->setPoints(polyPts); c->isClosed = (r.isClosed != 0 && polyPts.size() >= 3) ? 1u : 0u;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Polygon2D: {
+        const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
+        double cx, cy, rad, rotDeg;
+        if (!TransformPolygonGeometry(r, tp, cx, cy, rad, rotDeg)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
+        c->lineSegmentCount = r.lineSegmentCount;
+        c->centerX = cx; c->centerY = cy; c->radius = rad; c->rotationDegrees = rotDeg;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Rectangle2D: {
+        const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
+        double cx, cy, w, h, rot;
+        if (!TransformRectangleGeometry(r, tp, cx, cy, w, h, rot)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
+        c->centerX = cx; c->centerY = cy; c->width = w; c->height = h; c->rotationRadians = rot;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Point2D: {
+        const auto& r = *static_cast<const Cad2DPointRecordCPU*>(res.object);
+        double px, py;
+        if (!TransformPointGeometry(r, tp, px, py)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
+        c->x = px; c->y = py; c->sizePx = r.sizePx;
+        c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Circle2D: {
+        const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
+        double cx, cy, rad;
+        if (!TransformCircleGeometry(r, tp, cx, cy, rad)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
+        c->centerX = cx; c->centerY = cy; c->radius = rad;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Ellipse2D: {
+        const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
+        double cx, cy, rx, ry, rot;
+        if (!TransformEllipseGeometry(r, tp, cx, cy, rx, ry, rot)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();
+        c->centerX = cx; c->centerY = cy; c->radiusX = rx; c->radiusY = ry; c->rotationRadians = rot;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Arc2D: {
+        const auto& r = *static_cast<const Cad2DArcRecordCPU*>(res.object);
+        double cx, cy, rx, ry, rot, sx, sy, ex, ey;
+        if (!TransformArcGeometry(r, tp, cx, cy, rx, ry, rot, sx, sy, ex, ey)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
+        c->centerX = cx; c->centerY = cy; c->radiusX = rx; c->radiusY = ry; c->rotationRadians = rot;
+        c->startX = sx; c->startY = sy; c->endX = ex; c->endY = ey;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Text2D: {
+        const auto& r = *static_cast<const Cad2DTextRecordCPU*>(res.object);
+        double tx, ty;
+        float trot;
+        if (!TransformTextGeometry(r, tp, tx, ty, trot)) break;
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
+        c->x = tx; c->y = ty; c->textHeightCU = r.textHeightCU; c->rotationRadians = trot;
+        c->colorRGBA12 = r.colorRGBA12; c->font = r.font; c->justification = r.justification;
+        c->xOffsetCU = r.xOffsetCU; c->yOffsetCU = r.yOffsetCU;
+        c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->setText(r.text.view()); c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Dimension2D: {
+        const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+        const Cad2DPoint2D p1 = tp.map.Map(r.p1X, r.p1Y);
+        const Cad2DPoint2D p2 = tp.map.Map(r.p2X, r.p2Y);
+        const Cad2DPoint2D dl = tp.map.Map(r.dimLineX, r.dimLineY);
+        Cad2DDimensionKind dk = r.kind;
+        if (tp.kind == Cad2DTransformKind::Rotate &&
+            (dk == Cad2DDimensionKind::LinearHorizontal || dk == Cad2DDimensionKind::LinearVertical)) {
+            dk = Cad2DDimensionKind::Aligned;
+        }
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+        c->kind = dk; c->p1X = p1.x; c->p1Y = p1.y; c->p2X = p2.x; c->p2Y = p2.y;
+        c->dimLineX = dl.x; c->dimLineY = dl.y;
+        c->textHeightCU = r.textHeightCU; c->arrowSizeCU = r.arrowSizeCU;
+        c->setTextOverride(r.textOverride.view());
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Leader2D: {
+        const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+        const uint32_t cnt = r.points.count();
+        if (cnt < 2) break;
+        polyPts.resize(cnt);
+        const Cad2DPoint2D* pts = r.points.data();
+        for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();
+        c->setPoints(polyPts); c->setText(r.text.view());
+        c->textHeightCU = r.textHeightCU; c->arrowSizeCU = r.arrowSizeCU;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Hatch2D: {
+        const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(res.object);
+        std::vector<std::vector<Cad2DPoint2D>> loops;
+        r.loops.unpack(loops);
+        for (auto& lp : loops) for (auto& p : lp) p = tp.map.Map(p.x, p.y);
+        const Cad2DPoint2D o = tp.map.Map(r.originX, r.originY);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();
+        c->setLoops(loops); c->originX = o.x; c->originY = o.y;
+        c->pattern = r.pattern; c->patternScale = r.patternScale;
+        c->patternAngleDeg = r.patternAngleDeg + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians * 180.0 / kPi2D) : 0.0f);
+        c->flags = r.flags; c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Nurbs2D: {
+        const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(res.object);
+        const uint32_t cnt = r.controlPoints.count();
+        if (cnt < 2) break;
+        std::vector<Cad2DNurbsControlPoint> cps(cnt);
+        const Cad2DNurbsControlPoint* src = r.controlPoints.data();
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const Cad2DPoint2D mp = tp.map.Map(src[i].x, src[i].y);
+            cps[i] = { mp.x, mp.y, src[i].weight };
+        }
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DNurbsRecordCPU();
+        c->degree = r.degree; c->isClosed = r.isClosed; c->setControlPoints(cps);
+        if (r.knots.data() && r.knots.count() > 0) {
+            c->setKnots(std::vector<double>(r.knots.data(), r.knots.data() + r.knots.count()));
+        }
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Grid2D: {
+        const auto& r = *static_cast<const Cad2DGridRecordCPU*>(res.object);
+        const Cad2DPoint2D o = tp.map.Map(r.originX, r.originY);
+        const double rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? tp.rotationDeltaRadians : 0.0);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DGridRecordCPU();
+        c->originX = o.x; c->originY = o.y; c->rotationRadians = rot;
+        if (r.xSpacings.data()) c->setXSpacings(std::vector<double>(r.xSpacings.data(), r.xSpacings.data() + r.xSpacings.count()));
+        if (r.ySpacings.data()) c->setYSpacings(std::vector<double>(r.ySpacings.data(), r.ySpacings.data() + r.ySpacings.count()));
+        c->setXLabels(r.xLabels.view()); c->setYLabels(r.yLabels.view());
+        c->bubbleRadiusCU = r.bubbleRadiusCU; c->extensionCU = r.extensionCU; c->textHeightCU = r.textHeightCU;
+        c->bubbleSides = r.bubbleSides; c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::RevCloud2D: {
+        const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(res.object);
+        const uint32_t cnt = r.points.count();
+        if (cnt < 2) break;
+        polyPts.resize(cnt);
+        const Cad2DPoint2D* pts = r.points.data();
+        for (uint32_t i = 0; i < cnt; ++i) polyPts[i] = tp.map.Map(pts[i].x, pts[i].y);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRevCloudRecordCPU();
+        c->setPoints(polyPts); c->arcLengthCU = r.arcLengthCU; c->bulgeRatio = r.bulgeRatio;
+        c->isClosed = r.isClosed; c->invertBulge = r.invertBulge;
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Table2D: {
+        const auto& r = *static_cast<const Cad2DTableRecordCPU*>(res.object);
+        const Cad2DPoint2D o = tp.map.Map(r.x, r.y);
+        const float rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+        std::vector<float> cw, rh;
+        std::vector<Cad2DTableMerge> merges;
+        r.layoutBlob.unpack(cw, rh, merges);
+        std::vector<std::string> cells;
+        r.cellsBlob.unpack(cells);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DTableRecordCPU();
+        c->x = o.x; c->y = o.y; c->rotationRadians = rot;
+        c->rowCount = r.rowCount; c->colCount = r.colCount;
+        c->defaultColWidthCU = r.defaultColWidthCU; c->defaultRowHeightCU = r.defaultRowHeightCU;
+        c->textHeightCU = r.textHeightCU; c->cellPaddingCU = r.cellPaddingCU;
+        c->headerRowCount = r.headerRowCount; c->tableFlags = r.tableFlags;
+        c->setLayout(cw, rh, merges); c->setCells(cells);
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    case VishwakarmaStorage::ObjectType::Paragraph2D: {
+        const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(res.object);
+        const Cad2DPoint2D o = tp.map.Map(r.x, r.y);
+        const float rot = r.rotationRadians + (tp.kind == Cad2DTransformKind::Rotate ? static_cast<float>(tp.rotationDeltaRadians) : 0.0f);
+        auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DParagraphRecordCPU();
+        c->x = o.x; c->y = o.y; c->rotationRadians = rot;
+        c->textHeightCU = r.textHeightCU; c->boxWidthCU = r.boxWidthCU;
+        c->lineSpacingFactor = r.lineSpacingFactor; c->borderPaddingCU = r.borderPaddingCU;
+        c->font = r.font; c->justification = r.justification; c->showBorder = r.showBorder;
+        c->setText(r.text.view());
+        c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
+        c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
+        c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
+        finishClone(res.objectType, c);
+        break;
+    }
+    default: break;
+    }
+}
+} // namespace
+
+void Cad2DBeginArray2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+
+    std::vector<uint64_t> selectedIds;
+    {
+        std::lock_guard<std::mutex> lock(s.selection2DMutex);
+        if (s.selectedObjectIds.empty()) return;
+        selectedIds.assign(s.selectedObjectIds.begin(), s.selectedObjectIds.end());
+    }
+
+    std::vector<uint64_t> validIds;
+    double minX = DBL_MAX, minY = DBL_MAX, maxX = -DBL_MAX, maxY = -DBL_MAX;
+    auto include = [&](double x, double y) {
+        minX = (std::min)(minX, x); minY = (std::min)(minY, y);
+        maxX = (std::max)(maxX, x); maxY = (std::max)(maxY, y);
+    };
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        for (uint64_t id : selectedIds) {
+            ResolvedObject res = FindGeometryObject2D(tab, id);
+            if (!res || !res.object || res.object->isDeleted || res.object->memoryIDContainer != container) continue;
+            if (!VishwakarmaStorage::IsGeometry2DObjectType(res.objectType)) continue;
+            validIds.push_back(id);
+            switch (res.objectType) {
+            case VishwakarmaStorage::ObjectType::Line2D: {
+                const auto& r = *static_cast<const Cad2DLineRecordCPU*>(res.object);
+                include(r.x1, r.y1); include(r.x2, r.y2); break;
+            }
+            case VishwakarmaStorage::ObjectType::Polyline2D: {
+                const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(res.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Polygon2D: {
+                const auto& r = *static_cast<const Cad2DPolygonRecordCPU*>(res.object);
+                include(r.centerX - r.radius, r.centerY - r.radius);
+                include(r.centerX + r.radius, r.centerY + r.radius);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Rectangle2D: {
+                const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
+                Cad2DDouble2 c[4]{};
+                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, c);
+                for (int i = 0; i < 4; ++i) include(c[i].x, c[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Point2D: {
+                const auto& r = *static_cast<const Cad2DPointRecordCPU*>(res.object);
+                include(r.x, r.y); break;
+            }
+            case VishwakarmaStorage::ObjectType::Circle2D: {
+                const auto& r = *static_cast<const Cad2DCircleRecordCPU*>(res.object);
+                include(r.centerX - r.radius, r.centerY - r.radius);
+                include(r.centerX + r.radius, r.centerY + r.radius);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Ellipse2D: {
+                const auto& r = *static_cast<const Cad2DEllipseRecordCPU*>(res.object);
+                include(r.centerX - r.radiusX, r.centerY - r.radiusY);
+                include(r.centerX + r.radiusX, r.centerY + r.radiusY);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Arc2D: {
+                const auto& r = *static_cast<const Cad2DArcRecordCPU*>(res.object);
+                const double rad = (std::max)(std::abs(r.radiusX), std::abs(r.radiusY));
+                include(r.centerX - rad, r.centerY - rad);
+                include(r.centerX + rad, r.centerY + rad);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Text2D: {
+                const auto& r = *static_cast<const Cad2DTextRecordCPU*>(res.object);
+                include(r.x, r.y); break;
+            }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(res.object);
+                include(r.p1X, r.p1Y); include(r.p2X, r.p2Y); include(r.dimLineX, r.dimLineY);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Leader2D: {
+                const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(res.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(res.object);
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r.loops.unpack(loops);
+                for (const auto& lp : loops) for (const auto& p : lp) include(p.x, p.y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(res.object);
+                const auto* cp = r.controlPoints.data();
+                for (uint32_t i = 0; i < r.controlPoints.count(); ++i) include(cp[i].x, cp[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                const auto& r = *static_cast<const Cad2DGridRecordCPU*>(res.object);
+                include(r.originX, r.originY); break;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(res.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                const auto& r = *static_cast<const Cad2DTableRecordCPU*>(res.object);
+                include(r.x, r.y); break;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(res.object);
+                include(r.x, r.y); break;
+            }
+            default: break;
+            }
+        }
+    }
+    if (validIds.empty()) return;
+    std::sort(validIds.begin(), validIds.end());
+
+    ClearLineCreationState(tab);
+    s.arraySourceIds = std::move(validIds);
+    s.arraySourceCentroidXCU = (minX < maxX) ? 0.5 * (minX + maxX) : 0.0;
+    s.arraySourceCentroidYCU = (minY < maxY) ? 0.5 * (minY + maxY) : 0.0;
+    s.arrayPolarHasCenter.store(false, std::memory_order_release);
+    s.arrayMode.store(true, std::memory_order_release);
+    s.arrayPreviewDirty.store(true, std::memory_order_release);
+}
+
+void Cad2DCancelArray2D(DATASETTAB& tab) {
+    if (!tab.cad2d) return;
+    ClearLineCreationState(tab);
+}
+
+void Cad2DRefreshArrayPreviewIfDirty(DATASETTAB& tab) {
+    if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    const bool arrayDirty = s.arrayMode.load(std::memory_order_acquire) &&
+                            s.arrayPreviewDirty.exchange(false, std::memory_order_acq_rel);
+    const bool hatchDirty = s.hatchCreationMode.load(std::memory_order_acquire) &&
+                            s.hatchPreviewDirty.exchange(false, std::memory_order_acq_rel);
+    if (arrayDirty || hatchDirty) {
+        const double px = s.lastHoverValid ? s.lastHoverXCU : s.arraySourceCentroidXCU;
+        const double py = s.lastHoverValid ? s.lastHoverYCU : s.arraySourceCentroidYCU;
+        PublishToolPreview(tab, px, py);
+    }
+}
+
+void Cad2DCommitArray2D(DATASETTAB& tab) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || !Cad2DIsActivePage2D(tab)) return;
+    TabCad2DStorage& s = *tab.cad2d;
+    if (!s.arrayMode.load(std::memory_order_acquire) || s.arraySourceIds.empty()) return;
+    const uint64_t container = Cad2DFindTargetPage2DMemoryId(tab);
+    if (container == 0) return;
+
+    const auto kind = static_cast<Cad2DArrayKind>(s.arrayKind.load(std::memory_order_acquire) == 1u ? 1 : 0);
+    const uint32_t rows = std::clamp(s.arrayRows.load(std::memory_order_acquire), 1u, 200u);
+    const uint32_t cols = std::clamp(s.arrayCols.load(std::memory_order_acquire), 1u, 200u);
+    const double spX = s.arraySpacingXCU.load(std::memory_order_acquire);
+    const double spY = s.arraySpacingYCU.load(std::memory_order_acquire);
+    const double angDeg = s.arrayAngleDeg.load(std::memory_order_acquire);
+    const uint32_t pCount = std::clamp(s.arrayPolarCount.load(std::memory_order_acquire), 1u, 2500u);
+    const double pCX = s.arrayPolarHasCenter.load(std::memory_order_acquire)
+        ? s.arrayPolarCenterXCU.load(std::memory_order_acquire) : s.arraySourceCentroidXCU;
+    const double pCY = s.arrayPolarHasCenter.load(std::memory_order_acquire)
+        ? s.arrayPolarCenterYCU.load(std::memory_order_acquire) : s.arraySourceCentroidYCU;
+    const double pTotal = s.arrayPolarTotalAngleDeg.load(std::memory_order_acquire);
+    const double pStep = s.arrayPolarStepAngleDeg.load(std::memory_order_acquire);
+    const bool pUseStep = s.arrayPolarUseStepAngle.load(std::memory_order_acquire);
+    const bool pRotate = s.arrayPolarRotateItems.load(std::memory_order_acquire);
+
+    std::vector<Cad2DTransformParams> transforms;
+    BuildArray2DTransforms(kind, rows, cols, spX, spY, angDeg,
+        pCount, pCX, pCY, pTotal, pStep, pUseStep, pRotate,
+        s.arraySourceCentroidXCU, s.arraySourceCentroidYCU, transforms);
+    if (transforms.empty()) { ClearLineCreationState(tab); return; }
+
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    bool needTextRebuild = false;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        std::vector<ResolvedObject> prototypes;
+        prototypes.reserve(s.arraySourceIds.size());
+        for (uint64_t id : s.arraySourceIds) {
+            ResolvedObject res = FindGeometryObject2D(tab, id);
+            if (res && res.object && !res.object->isDeleted && res.object->memoryIDContainer == container) {
+                prototypes.push_back(res);
+            }
+        }
+        if (prototypes.empty()) { ClearLineCreationState(tab); return; }
+
+        TransactionBegin(tab, Commands::CREATE_ARRAY, TransactionKind::UserEdit);
+
+        auto* arr = new (tab.tabNo, ArenaPageType::World2D) Cad2DArrayRecordCPU();
+        arr->memoryIDContainer = container;
+        arr->arrayKind = kind;
+        arr->rows = rows; arr->cols = cols;
+        arr->spacingXCU = spX; arr->spacingYCU = spY; arr->angleDeg = angDeg;
+        arr->polarCount = pCount;
+        arr->polarCenterXCU = pCX; arr->polarCenterYCU = pCY;
+        arr->polarTotalAngleDeg = pTotal; arr->polarStepAngleDeg = pStep;
+        arr->polarUseStepAngle = pUseStep ? 1u : 0u;
+        arr->polarRotateItems = pRotate ? 1u : 0u;
+        arr->prototypeCount = static_cast<uint32_t>(prototypes.size());
+        arr->prototypeCentroidXCU = s.arraySourceCentroidXCU;
+        arr->prototypeCentroidYCU = s.arraySourceCentroidYCU;
+        arr->schemaVersion = VishwakarmaStorage::kArray2DSchemaVersion;
+        tab.storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Array2D, arr->memoryID, arr });
+        tab.allIDsInThisTab.push_back(arr->memoryID);
+        RecordObjectChange(tab, arr->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Array2D);
+
+        for (const ResolvedObject& proto : prototypes) {
+            RecordObjectChange(tab, proto.object->memoryID, TransactionOpType::Update, proto.objectType);
+            proto.object->memoryIDGenerator = arr->memoryID;
+            proto.object->dataVersion++;
+        }
+        for (size_t ti = 1; ti < transforms.size(); ++ti) {
+            for (const ResolvedObject& proto : prototypes) {
+                CloneAndTransform2DObjectLocked(tab, container, arr->memoryID, proto, transforms[ti],
+                    gpuCmds, needTextRebuild);
+            }
+        }
+        TransactionCommit(tab);
+    }
+
+    if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
+    if (needTextRebuild) Cad2DRebuildContainerTextForGpu(tab, container);
+    ClearLineCreationState(tab);
+}
+
+void Cad2DRegenerateArray2D(DATASETTAB& tab, uint64_t arrayMemoryId) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || arrayMemoryId == 0) return;
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    bool needTextRebuild = false;
+    uint64_t container = 0;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        ResolvedObject arrRes = FindGeometryObject2D(tab, arrayMemoryId);
+        if (!arrRes || !arrRes.object || arrRes.object->isDeleted ||
+            arrRes.objectType != VishwakarmaStorage::ObjectType::Array2D) {
+            return;
+        }
+        auto* arr = static_cast<Cad2DArrayRecordCPU*>(arrRes.object);
+        container = arr->memoryIDContainer;
+        if (container == 0) return;
+
+        std::vector<ResolvedObject> members;
+        for (const StoredObject2D& e : tab.storageObjects2D) {
+            if (!e.object || e.object->isDeleted || e.object->memoryIDGenerator != arrayMemoryId) continue;
+            if (e.object->memoryIDContainer != container) continue;
+            members.push_back({ e.objectType, e.object });
+        }
+        if (members.empty()) return;
+        std::sort(members.begin(), members.end(), [](const ResolvedObject& a, const ResolvedObject& b) {
+            return a.object->memoryID < b.object->memoryID;
+        });
+        const size_t protoCount = (std::min)(static_cast<size_t>((std::max)(1u, arr->prototypeCount)), members.size());
+        std::vector<ResolvedObject> prototypes(members.begin(), members.begin() + protoCount);
+
+        std::vector<Cad2DTransformParams> transforms;
+        BuildArray2DTransforms(arr->arrayKind, arr->rows, arr->cols,
+            arr->spacingXCU, arr->spacingYCU, arr->angleDeg,
+            arr->polarCount, arr->polarCenterXCU, arr->polarCenterYCU,
+            arr->polarTotalAngleDeg, arr->polarStepAngleDeg,
+            arr->polarUseStepAngle != 0, arr->polarRotateItems != 0,
+            arr->prototypeCentroidXCU, arr->prototypeCentroidYCU, transforms);
+
+        TransactionBegin(tab, Commands::CREATE_ARRAY, TransactionKind::UserEdit);
+        for (size_t i = protoCount; i < members.size(); ++i) {
+            META_DATA* obj = members[i].object;
+            const VishwakarmaStorage::ObjectType otype = members[i].objectType;
+            RecordObjectChange(tab, obj->memoryID, TransactionOpType::SoftDelete, otype);
+            obj->isDeleted = true;
+            obj->dataVersion++;
+            if (otype == VishwakarmaStorage::ObjectType::Text2D ||
+                otype == VishwakarmaStorage::ObjectType::Dimension2D ||
+                otype == VishwakarmaStorage::ObjectType::Leader2D ||
+                otype == VishwakarmaStorage::ObjectType::Grid2D ||
+                otype == VishwakarmaStorage::ObjectType::Table2D ||
+                otype == VishwakarmaStorage::ObjectType::Paragraph2D) {
+                needTextRebuild = true;
+            }
+            if (otype != VishwakarmaStorage::ObjectType::Text2D) {
+                CommandToCopyThread2D hide{};
+                hide.type = CommandToCopyThread2DType::HideObject;
+                hide.tabID = tab.tabID;
+                hide.id = obj->memoryID;
+                hide.containerMemoryId = container;
+                gpuCmds.push_back(std::move(hide));
+            }
+        }
+        for (size_t ti = 1; ti < transforms.size(); ++ti) {
+            for (const ResolvedObject& proto : prototypes) {
+                CloneAndTransform2DObjectLocked(tab, container, arrayMemoryId, proto, transforms[ti],
+                    gpuCmds, needTextRebuild);
+            }
+        }
+        TransactionCommit(tab);
+    }
+    if (!gpuCmds.empty()) EnqueueCad2DGpuCommandBatch(gpuCmds);
+    if (needTextRebuild && container != 0) Cad2DRebuildContainerTextForGpu(tab, container);
+}
+
+namespace {
 // ---- Page2D Stretch (Commands::EDIT_STRETCH) ---------------------------------------------------
 // Pure geometry helpers shared verbatim between live preview and commit so preview == commit.
 
@@ -7516,6 +11084,20 @@ bool FinalizeStretch2DWindow(DATASETTAB& tab, double axCU, double ayCU, double b
                 }
                 break;
             }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+                const Cad2DNurbsControlPoint* cps = r.controlPoints.data();
+                const uint32_t cnt = r.controlPoints.count();
+                if (cnt >= 2 && cps) {
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        if (PointInBox2D(cps[i].x, cps[i].y, box)) {
+                            targets.push_back({ entry.memoryId, entry.objectType, false });
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
             default:
                 break;
             }
@@ -7696,6 +11278,23 @@ void AppendStretchPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, doubl
             }
             break;
         }
+        case VishwakarmaStorage::ObjectType::Nurbs2D: {
+            const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(res.object);
+            const uint32_t cnt = r.controlPoints.count();
+            const Cad2DNurbsControlPoint* src = r.controlPoints.data();
+            if (cnt >= 2 && src) {
+                std::vector<Cad2DNurbsControlPoint> cps(src, src + cnt);
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    if (t.translateOnly || PointInBox2D(cps[i].x, cps[i].y, box)) {
+                        cps[i].x += dx; cps[i].y += dy;
+                    }
+                }
+                AppendNurbsLineRecords(cps.data(), cnt, r.knots.data(), r.knots.count(),
+                    r.degree, r.isClosed != 0, r.printThickness, r.printThicknessMode,
+                    Cad2DLineType::Solid, kCad2DPreviewColorABGR, out.lines);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -7840,6 +11439,22 @@ void ApplyStretch2D(DATASETTAB& tab, double dx, double dy) {
                 emitModify(VishwakarmaStorage::ObjectType::Leader2D, r);
                 break;
             }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                auto* r = static_cast<Cad2DNurbsRecordCPU*>(res.object);
+                const uint32_t cnt = r->controlPoints.count();
+                const Cad2DNurbsControlPoint* src = r->controlPoints.data();
+                if (cnt < 2 || !src) break;
+                std::vector<Cad2DNurbsControlPoint> cps(src, src + cnt);
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    if (t.translateOnly || PointInBox2D(cps[i].x, cps[i].y, box)) {
+                        cps[i].x += dx; cps[i].y += dy;
+                    }
+                }
+                RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Nurbs2D);
+                r->setControlPoints(cps);
+                emitModify(VishwakarmaStorage::ObjectType::Nurbs2D, r);
+                break;
+            }
             default:
                 break;
             }
@@ -7907,7 +11522,8 @@ enum class Cad2DNumericTool : uint8_t {
     Line, Polyline, Polygon, Rectangle, Point,
     Circle, Ellipse, Arc, Text,
     Dimension, RadiusDim, Leader, AssetInsert,
-    Move, Copy, Offset, Mirror, Rotate, Scale, Stretch
+    Move, Copy, Offset, Mirror, Rotate, Scale, Stretch,
+    ArrayPolarCenter, Nurbs, Grid2D, RevCloud, Paragraph, Table
 };
 
 struct Cad2DNumericContext {
@@ -8074,7 +11690,64 @@ Cad2DNumericContext Cad2DActiveToolNumericContext(TabCad2DStorage& s) {
         }
         return ctx;
     }
-    // Trim, Extend, Fillet, Chamfer, and idle Select are intentionally excluded.
+    if (s.arrayMode.load(std::memory_order_acquire)) {
+        if (s.arrayKind.load(std::memory_order_acquire) == 1u &&
+            !s.arrayPolarHasCenter.load(std::memory_order_acquire)) {
+            ctx.tool = Cad2DNumericTool::ArrayPolarCenter;
+        }
+        return ctx;
+    }
+    if (s.nurbsCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Nurbs;
+        std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+        if (!s.nurbsCreationPoints.empty()) {
+            ctx.step = 1; ctx.hasAnchor = true;
+            ctx.anchorX = s.nurbsCreationPoints.back().x;
+            ctx.anchorY = s.nurbsCreationPoints.back().y;
+        }
+        return ctx;
+    }
+    if (s.grid2DCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Grid2D;
+        return ctx;
+    }
+    if (s.revCloudCreationMode.load(std::memory_order_acquire)) {
+        const uint32_t mode = s.revCloudInputMode.load(std::memory_order_acquire);
+        if (mode != 2u) {
+            ctx.tool = Cad2DNumericTool::RevCloud;
+            if (mode == 0u && s.revCloudHasFirstCorner.load(std::memory_order_acquire)) {
+                ctx.step = 1; ctx.hasAnchor = true;
+                ctx.anchorX = s.revCloudFirstXCU.load(std::memory_order_acquire);
+                ctx.anchorY = s.revCloudFirstYCU.load(std::memory_order_acquire);
+            } else if (mode == 1u) {
+                std::lock_guard<std::mutex> lock(s.toolDraftMutex);
+                if (!s.revCloudPoints.empty()) {
+                    ctx.step = 1; ctx.hasAnchor = true;
+                    ctx.anchorX = s.revCloudPoints.back().x;
+                    ctx.anchorY = s.revCloudPoints.back().y;
+                }
+            }
+        }
+        return ctx;
+    }
+    if (s.paragraphCreationMode.load(std::memory_order_acquire)) {
+        const uint32_t step = s.paragraphCreationStep.load(std::memory_order_acquire);
+        if (step < 2u) {
+            ctx.tool = Cad2DNumericTool::Paragraph;
+            ctx.step = step;
+            if (step == 1u) {
+                ctx.hasAnchor = true;
+                ctx.anchorX = s.paragraphAnchorXCU.load(std::memory_order_acquire);
+                ctx.anchorY = s.paragraphAnchorYCU.load(std::memory_order_acquire);
+            }
+        }
+        return ctx;
+    }
+    if (s.tableCreationMode.load(std::memory_order_acquire)) {
+        ctx.tool = Cad2DNumericTool::Table;
+        return ctx;
+    }
+    // Trim, Extend, Fillet, Chamfer, Hatch, and idle Select are intentionally excluded.
     return ctx;
 }
 
@@ -8401,6 +12074,17 @@ bool CommitNumericInput2D(DATASETTAB& tab) {
         case Cad2DNumericTool::Rotate:
         case Cad2DNumericTool::Scale:       HandleTransform2DClick(tab, r.xCU, r.yCU); break;
         case Cad2DNumericTool::Stretch:     HandleStretch2DDisplacementClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::ArrayPolarCenter:
+            s.arrayPolarCenterXCU.store(r.xCU, std::memory_order_release);
+            s.arrayPolarCenterYCU.store(r.yCU, std::memory_order_release);
+            s.arrayPolarHasCenter.store(true, std::memory_order_release);
+            s.arrayPreviewDirty.store(true, std::memory_order_release);
+            break;
+        case Cad2DNumericTool::Nurbs:       HandleNurbsCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Grid2D:      HandleGrid2DCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::RevCloud:    HandleRevCloudCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Paragraph:   HandleParagraphCreationClick(tab, r.xCU, r.yCU); break;
+        case Cad2DNumericTool::Table:       HandleTableCreationClick(tab, r.xCU, r.yCU); break;
         default: break;
         }
     }
@@ -8969,7 +12653,14 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.cad2d->textCreationMode.load(std::memory_order_acquire) ||
             tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
             tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0 ||
-            tab.cad2d->stretchMode.load(std::memory_order_acquire);
+            tab.cad2d->stretchMode.load(std::memory_order_acquire) ||
+            tab.cad2d->arrayMode.load(std::memory_order_acquire) ||
+            tab.cad2d->hatchCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->grid2DCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire) ||
+            tab.cad2d->tableCreationMode.load(std::memory_order_acquire);
         if (input.actionType == ACTION_TYPE::KEYDOWN && input.x == VK_ESCAPE && anyCreationMode) {
             ClearLineCreationState(tab);
             return true;
@@ -9023,6 +12714,13 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 tab.cad2d->assetInsertMode.load(std::memory_order_acquire) ||
                 tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0 ||
                 tab.cad2d->stretchMode.load(std::memory_order_acquire) ||
+                tab.cad2d->arrayMode.load(std::memory_order_acquire) ||
+                tab.cad2d->hatchCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->grid2DCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire) ||
+                tab.cad2d->tableCreationMode.load(std::memory_order_acquire) ||
                 tab.cad2d->marqueeActive.load(std::memory_order_acquire) ||
                 tab.cad2d->marqueePending) {
                 ClearLineCreationState(tab);
@@ -9039,6 +12737,37 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         }
         if (input.x == VK_RETURN && tab.cad2d->polylineCreationMode.load(std::memory_order_acquire)) {
             FinishOpenPendingPolylineDraft(tab);
+            return true;
+        }
+        if (input.x == VK_RETURN && tab.cad2d->arrayMode.load(std::memory_order_acquire)) {
+            Cad2DCommitArray2D(tab);
+            return true;
+        }
+        if (input.x == VK_RETURN && tab.cad2d->hatchCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->hatchInputMode.load(std::memory_order_acquire) == 0u) {
+            Cad2DCommitHatchDraft(tab);
+            return true;
+        }
+        if (input.x == VK_RETURN && tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire)) {
+            CommitPendingNurbsDraft(tab, false);
+            return true;
+        }
+        if (input.x == VK_RETURN && tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->revCloudInputMode.load(std::memory_order_acquire) == 1u) {
+            std::vector<Cad2DDouble2> pts;
+            {
+                std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                pts = std::move(tab.cad2d->revCloudPoints);
+                tab.cad2d->revCloudPoints.clear();
+            }
+            if (pts.size() >= 2) CommitRevCloudPoints(tab, pts, tab.cad2d->revCloudClosed.load(std::memory_order_acquire));
+            return true;
+        }
+        if (tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->paragraphCreationStep.load(std::memory_order_acquire) == 2u) {
+            if (input.x == VK_RETURN && tab.isCtrlDown) {
+                CommitPendingParagraphDraft(tab);
+            }
             return true;
         }
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
@@ -9067,15 +12796,36 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
             return true;
         }
+        if (tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->paragraphCreationStep.load(std::memory_order_acquire) == 2u) {
+            return true;
+        }
         break;
     case ACTION_TYPE::CHAR:
         if (tab.cad2d->textCreationMode.load(std::memory_order_acquire) &&
             tab.cad2d->textCreationHasAnchor.load(std::memory_order_acquire)) {
             return HandleTextCreationChar(tab, input.x);
         }
+        if (tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->paragraphCreationStep.load(std::memory_order_acquire) == 2u) {
+            return HandleParagraphCreationChar(tab, input.x, tab.isCtrlDown);
+        }
         if (tab.cad2d->leaderCreationMode.load(std::memory_order_acquire) &&
             tab.cad2d->leaderTextEntryMode.load(std::memory_order_acquire)) {
             return HandleLeaderCreationChar(tab, input.x);
+        }
+        if (tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire) &&
+            !tab.cad2d->numericActive && !tab.isCtrlDown &&
+            (input.x == 'c' || input.x == 'C')) {
+            size_t cnt = 0;
+            {
+                std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                cnt = tab.cad2d->nurbsCreationPoints.size();
+            }
+            if (cnt >= 3) {
+                CommitPendingNurbsDraft(tab, true);
+                return true;
+            }
         }
         if (tab.cad2d->polylineCreationMode.load(std::memory_order_acquire) &&
             !tab.cad2d->numericActive && !tab.isCtrlDown &&
@@ -9117,6 +12867,19 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             const int32_t sdy = std::abs(input.y - tab.cad2d->stretchDownYPx);
             if (sdx > 4 || sdy > 4) {
                 tab.cad2d->marqueeActive.store(true, std::memory_order_release);
+            }
+        }
+        if (tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire) &&
+            tab.cad2d->revCloudFreehandDragging && tab.mouseLeftDown) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                const double minStep = (std::max)(1.0, tab.cad2d->revCloudArcLengthCU.load(std::memory_order_acquire) * 0.5);
+                std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                if (tab.cad2d->revCloudPoints.empty() ||
+                    std::hypot(xCU - tab.cad2d->revCloudPoints.back().x,
+                               yCU - tab.cad2d->revCloudPoints.back().y) >= minStep) {
+                    tab.cad2d->revCloudPoints.push_back({ xCU, yCU });
+                }
             }
         }
         tab.lastMouseX = input.x;
@@ -9269,6 +13032,54 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
                 HandleAssetInsertClick(tab, xCU, yCU);
             }
         }
+        else if (tab.cad2d->arrayMode.load(std::memory_order_acquire)) {
+            if (tab.cad2d->arrayKind.load(std::memory_order_acquire) == 1u) {
+                double xCU = 0.0, yCU = 0.0;
+                if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                    tab.cad2d->arrayPolarCenterXCU.store(xCU, std::memory_order_release);
+                    tab.cad2d->arrayPolarCenterYCU.store(yCU, std::memory_order_release);
+                    tab.cad2d->arrayPolarHasCenter.store(true, std::memory_order_release);
+                    tab.cad2d->arrayPreviewDirty.store(true, std::memory_order_release);
+                }
+            }
+        }
+        else if (tab.cad2d->hatchCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DCoordinateFromInput(tab, input, xCU, yCU)) {
+                HandleHatchCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleNurbsCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->grid2DCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleGrid2DCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            const bool isFreehand = (tab.cad2d->revCloudInputMode.load(std::memory_order_acquire) == 2u);
+            const bool got = isFreehand ? Page2DCoordinateFromInput(tab, input, xCU, yCU)
+                                        : Page2DSnappedPointFromInput(tab, input, xCU, yCU);
+            if (got) HandleRevCloudCreationClick(tab, xCU, yCU);
+        }
+        else if (tab.cad2d->paragraphCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleParagraphCreationClick(tab, xCU, yCU);
+            }
+        }
+        else if (tab.cad2d->tableCreationMode.load(std::memory_order_acquire)) {
+            double xCU = 0.0, yCU = 0.0;
+            if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
+                HandleTableCreationClick(tab, xCU, yCU);
+            }
+        }
         else if (tab.cad2d->transform2DKind.load(std::memory_order_acquire) != 0) {
             double xCU = 0.0, yCU = 0.0;
             if (Page2DSnappedPointFromInput(tab, input, xCU, yCU)) {
@@ -9331,6 +13142,20 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
         return true;
     case ACTION_TYPE::LBUTTONUP:
         tab.mouseLeftDown = false;
+        if (tab.cad2d->revCloudFreehandDragging) {
+            tab.cad2d->revCloudFreehandDragging = false;
+            std::vector<Cad2DDouble2> pts;
+            {
+                std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                pts = std::move(tab.cad2d->revCloudPoints);
+                tab.cad2d->revCloudPoints.clear();
+            }
+            if (pts.size() >= 2) {
+                CommitRevCloudPoints(tab, pts, tab.cad2d->revCloudClosed.load(std::memory_order_acquire));
+            }
+            tab.snapHoverPending = true;
+            tab.snapHoverInput = input;
+        }
         if (tab.cad2d->stretchWindowDragging) {
             tab.cad2d->stretchWindowDragging = false;
             const bool wasDragging = tab.cad2d->marqueeActive.exchange(false, std::memory_order_acq_rel);
@@ -9397,6 +13222,20 @@ bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input) {
             } else {
                 CommitLeaderDraft(tab);
             }
+        } else if (tab.cad2d->nurbsCreationMode.load(std::memory_order_acquire)) {
+            CommitPendingNurbsDraft(tab, false);
+        } else if (tab.cad2d->hatchCreationMode.load(std::memory_order_acquire) &&
+                   tab.cad2d->hatchInputMode.load(std::memory_order_acquire) == 0u) {
+            Cad2DCommitHatchDraft(tab);
+        } else if (tab.cad2d->revCloudCreationMode.load(std::memory_order_acquire) &&
+                   tab.cad2d->revCloudInputMode.load(std::memory_order_acquire) == 1u) {
+            std::vector<Cad2DDouble2> pts;
+            {
+                std::lock_guard<std::mutex> lock(tab.cad2d->toolDraftMutex);
+                pts = std::move(tab.cad2d->revCloudPoints);
+                tab.cad2d->revCloudPoints.clear();
+            }
+            if (pts.size() >= 2) CommitRevCloudPoints(tab, pts, tab.cad2d->revCloudClosed.load(std::memory_order_acquire));
         }
         return true;
     case ACTION_TYPE::RBUTTONUP:
@@ -9676,6 +13515,49 @@ void Cad2DZoomToExtents(DATASETTAB& tab, bool selectedOnly) {
                 const auto& r = *static_cast<const Cad2DLeaderRecordCPU*>(entry.object);
                 const Cad2DPoint2D* pts = r.points.data();
                 for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Hatch2D: {
+                const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(entry.object);
+                std::vector<std::vector<Cad2DPoint2D>> loops;
+                r.loops.unpack(loops);
+                for (const auto& lp : loops) for (const auto& p : lp) include(p.x, p.y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Nurbs2D: {
+                const auto& r = *static_cast<const Cad2DNurbsRecordCPU*>(entry.object);
+                const auto* cp = r.controlPoints.data();
+                for (uint32_t i = 0; i < r.controlPoints.count(); ++i) include(cp[i].x, cp[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Grid2D: {
+                const auto& r = *static_cast<const Cad2DGridRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                BuildGrid2DGeometry(r.originX, r.originY, r.rotationRadians,
+                    r.xSpacings.data(), r.xSpacings.count(), r.ySpacings.data(), r.ySpacings.count(),
+                    r.xLabels.view(), r.yLabels.view(),
+                    r.bubbleRadiusCU, r.extensionCU, r.textHeightCU, r.bubbleSides,
+                    1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, 0xFF000000u, &segs, nullptr);
+                for (const auto& sg : segs) { include(sg.x1, sg.y1); include(sg.x2, sg.y2); }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::RevCloud2D: {
+                const auto& r = *static_cast<const Cad2DRevCloudRecordCPU*>(entry.object);
+                const Cad2DPoint2D* pts = r.points.data();
+                for (uint32_t i = 0; i < r.points.count(); ++i) include(pts[i].x, pts[i].y);
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Table2D: {
+                const auto& r = *static_cast<const Cad2DTableRecordCPU*>(entry.object);
+                std::vector<Cad2DLineGPURecord> segs;
+                BuildTable2DGeometry(r, 1.0f, Cad2DPrintThicknessMode::ScreenPixel, Cad2DLineType::Solid, 0xFF000000u, &segs, nullptr);
+                for (const auto& sg : segs) { include(sg.x1, sg.y1); include(sg.x2, sg.y2); }
+                break;
+            }
+            case VishwakarmaStorage::ObjectType::Paragraph2D: {
+                const auto& r = *static_cast<const Cad2DParagraphRecordCPU*>(entry.object);
+                include(r.x, r.y);
+                include(r.x + (std::max)(r.boxWidthCU, r.textHeightCU), r.y - r.textHeightCU);
                 break;
             }
             default:

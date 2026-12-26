@@ -14,7 +14,7 @@ struct Cad2DLineRecord {
     float2 p0CU;
     float2 p1CU;
     float lineWeight;
-    uint lineWeightMode; // low 8 bits: thickness mode (0/1/2/10/11); bits 8..15: Cad2DLineType (0..6)
+    uint lineWeightMode; // low 8 bits: thickness mode (0/1/2/10/11); bits 8..15: Cad2DLineType (0..6); bits 16..31: dashPhaseCU * 2048
     uint colorABGR;
     uint flags;
 };
@@ -31,6 +31,7 @@ struct PSInput {
     nointerpolation float segLenCU : TEXCOORD4;
     nointerpolation uint lineType : TEXCOORD5;
     nointerpolation float zoomPxPerCU : TEXCOORD6;
+    nointerpolation float dashPhaseCU : TEXCOORD7;
 };
 
 float2 ModelToScreen(float2 pCU) {
@@ -132,5 +133,6 @@ PSInput main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
     output.segLenCU = length(rec.p1CU - rec.p0CU);
     output.lineType = lineType;
     output.zoomPxPerCU = zoomPixelsPerCU;
+    output.dashPhaseCU = float((rec.lineWeightMode >> 16) & 0xFFFFu) / 2048.0;
     return output;
 }

@@ -38,7 +38,9 @@ enum class CommandToCopyThread2DType : uint8_t {
     HideObject = 5,           // Hide existing GPU run (soft-delete or degenerate geometry)
     SetSelection = 6,         // Authoritative selected IDs for this tab (eliminates selection mutex on copy thread)
     ClearTab = 7,             // Retire all active GPU pages/locations for this tab (.bha reload)
-    ReportIngestStats = 8     // Debug diagnostics
+    ReportIngestStats = 8,    // Debug diagnostics
+    UpsertFill = 9,           // Triangulated Hatch2D fill/pattern records (Cad2DPageKind::Fill)
+    UpsertMultiCurves = 10    // Multiple analytic Cad2DCurveGPURecord (RevCloud2D scallops)
 };
 
 // GPU record 'flags' bit set for the currently selected 2D objects; the 2D vertex shaders read it
@@ -99,6 +101,22 @@ struct Cad2DCurveGPURecord {
 };
 static_assert(sizeof(Cad2DCurveGPURecord) == 64, "Cad2DCurveGPURecord must be 64 bytes.");
 
+struct Cad2DFillGPURecord {
+    float x0, y0;
+    float x1, y1;
+    float x2, y2;
+    float originX, originY;
+    float patternScale;
+    float patternAngleRad;
+    float lineWeight;
+    uint32_t patternAndMode; // low 16b: Cad2DHatchPattern; bits 16..23: printThicknessMode
+    uint32_t colorABGR;
+    uint32_t flags;          // bit 0: selected, bit 1: hidden
+    uint32_t bgColorABGR;
+    uint32_t pad1;
+};
+static_assert(sizeof(Cad2DFillGPURecord) == 64, "Cad2DFillGPURecord must be 64 bytes.");
+
 struct Cad2DTextVertex {
     float x;
     float y;
@@ -157,6 +175,7 @@ struct Cad2DPreviewGpu {
     uint64_t containerMemoryId = 0;
     std::vector<Cad2DLineGPURecord> lines;
     std::vector<Cad2DCurveGPURecord> curves;
+    std::vector<Cad2DFillGPURecord> fills;
     std::vector<Cad2DTextVertex> textVertices;
     std::vector<uint32_t> textIndices;
 
@@ -165,11 +184,12 @@ struct Cad2DPreviewGpu {
         containerMemoryId = 0;
         lines.clear();
         curves.clear();
+        fills.clear();
         textVertices.clear();
         textIndices.clear();
     }
     bool Empty() const {
-        return lines.empty() && curves.empty() && textIndices.empty();
+        return lines.empty() && curves.empty() && fills.empty() && textIndices.empty();
     }
 };
 
@@ -186,6 +206,8 @@ struct CommandToCopyThread2D {
         Cad2DCurveGPURecord curve;
     };
     std::vector<Cad2DLineGPURecord> multiLines;
+    std::vector<Cad2DCurveGPURecord> multiCurves;
+    std::vector<Cad2DFillGPURecord> fills;
     std::vector<Cad2DTextVertex> textVertices;
     std::vector<uint32_t> textIndices;
     std::vector<uint64_t> selectionIds;
@@ -237,6 +259,18 @@ void Cad2DBeginRadiusDimCreation(DATASETTAB& tab);
 void Cad2DBeginLeaderCreation(DATASETTAB& tab);
 void Cad2DBeginFillet2D(DATASETTAB& tab);
 void Cad2DBeginChamfer2D(DATASETTAB& tab);
+void Cad2DBeginArray2D(DATASETTAB& tab);
+void Cad2DCommitArray2D(DATASETTAB& tab);
+void Cad2DCancelArray2D(DATASETTAB& tab);
+void Cad2DRefreshArrayPreviewIfDirty(DATASETTAB& tab);
+void Cad2DRegenerateArray2D(DATASETTAB& tab, uint64_t arrayMemoryId);
+void Cad2DBeginHatchCreation(DATASETTAB& tab);
+void Cad2DCommitHatchDraft(DATASETTAB& tab);
+void Cad2DBeginNurbsCreation(DATASETTAB& tab);
+void Cad2DBeginGrid2DCreation(DATASETTAB& tab);
+void Cad2DBeginRevCloudCreation(DATASETTAB& tab);
+void Cad2DBeginSpecialTextCreation(DATASETTAB& tab);
+void Cad2DBeginTableCreation(DATASETTAB& tab);
 // Arms a selection transform (Cad2DTransformKind) on the active Page2D. No-op when the 2D
 // selection is empty. The following clicks are consumed by Cad2DHandleInput; ESC cancels.
 void Cad2DBeginTransform2D(DATASETTAB& tab, Cad2DTransformKind kind);
