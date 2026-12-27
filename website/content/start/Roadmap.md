@@ -50,7 +50,7 @@ Refer to [Changelog](/start/changelog/) for more details on our recent milestone
 
 ## Technical Developments (Fine Grained)
 
-> Consolidated from internal planning notes (`Vishwakarma_Development_Plan_Analysis.md`, `UIImprovements.md`, and `release-plan.md`). Verified against `HEAD` (`620839d`, 2026-12-26). Terminology matches current code: `.bha` (not `.yyy`), `.in` (not `.zzz`), `JantarExtension.exe` (compiled from `VishwakarmaExtension.cpp`), `Ed448` via wolfSSL (not `Ed25519`). Items already accomplished in code have been removed (with brief notes where partially implemented).
+> Consolidated from internal planning notes (`Vishwakarma_Development_Plan_Analysis.md`, `UIImprovements.md`, and `release-plan.md`). Verified against `HEAD` (`98f8d7b`, 2026-12-27). Terminology matches current code: `.bha` (not `.yyy`), `.in` (not `.zzz`), `JantarExtension.exe` (compiled from `VishwakarmaExtension.cpp`), `Ed448` via wolfSSL (not `Ed25519`). Items already accomplished in code have been removed.
 
 ### Design Documents to Read Next
 
@@ -74,26 +74,26 @@ Pick the document matching the next track you commit to:
 
 1. **Incremental `.bha` Persistence (Option S1) & 5-Minute AutoSave** (`storage.md` §4.1, §16, §20)
    - Add `tab.dirtyObjectIds` populated from `TransactionCommit`, `ExecuteUndo`, and `ExecuteRedo`.
-   - Replace `DELETE FROM object_store` + full re-insert on Save / AutoSave of an open `.bha` (`code-core/DataStorage.cpp:1382`) with incremental SQLite `INSERT ... ON CONFLICT(object_id) DO UPDATE` (`UPSERT`) and `UPDATE object_store SET lifecycle_state = 1 WHERE object_id = ?` for soft-deletes of already-persisted rows (keeping "Save As" as full export). *(Already done on full save: `BuildRowsFromTab` at `DataStorage.cpp:994` already skips `isDeleted && persistedId == 0` and writes `lifecycle_state = 1` for already-persisted soft-deleted rows.)*
-   - Add a 5-minute AutoSave timer without clearing the local undo ring (`TransactionSource::AutoSaveCommit = 2` is already declared in `code-core/TransactionLog.h:54` but unused).
+   - Replace `DELETE FROM object_store` + full re-insert on Save / AutoSave of an open `.bha` (`code-core/DataStorage.cpp:1382`) with incremental SQLite `INSERT ... ON CONFLICT(object_id) DO UPDATE` (`UPSERT`) and `UPDATE object_store SET lifecycle_state = 1 WHERE object_id = ?` for soft-deletes of already-persisted rows (keeping "Save As" as full export).
+   - Add a 5-minute AutoSave timer without clearing the local undo ring (wire up `TransactionSource::AutoSaveCommit = 2` in `code-core/TransactionLog.h:54`).
    - Persist and reload `object_version` into `META_DATA::dataVersion` (`code-core/डेटा.h:249`), plus add the remaining `object_store` integrity/sync columns (`payload_size`, `payload_crc32c`, `payload_hash`, `schema_hash`, `create_seq`, `change_seq`, `last_writer_transaction_id`). Today `object_store` (`DataStorage.cpp:114–125`) only has `object_id`, `parent_id`, `object_type`, `schema_version`, `lifecycle_state`, `data`.
-   - Freeze the remaining shared enum registries recommended in `storage.md` §20 (`relation_type`, `operation_type`, `transaction_kind`, `reference_resolution_status`, `permission_mask`, mounted file role, `load_policy`, `mount_state`) across C++, Protobuf, FlatBuffers, and SQLite. *(Already in `code-core/CommonNamedNumbers.h`: `ObjectType` through `Array2D = 39` and 4-state `LifecycleState`.)*
+   - Freeze the remaining shared enum registries recommended in `storage.md` §20 (`relation_type`, `operation_type`, `transaction_kind`, `reference_resolution_status`, `permission_mask`, mounted file role, `load_policy`, `mount_state`) across C++, Protobuf, FlatBuffers, and SQLite.
 
 2. **Snapping Remaining Stages & Interaction Polish** (`snapping.md` §15, §19)
    - **Stage 5**: Persist `snapMask2D` and `snapMask3D` into `.bha` files (schema fields, file default, and propagation rule). Currently they are in-memory atomics on `DATASETTAB` (`code-core/विश्वकर्मा.h:307–308`).
    - **Stage 9**: Implement the GPU pick broad-phase for 3D snapping to replace the current `O(n)` CPU scan over `storageObjects3D` in `Scene3DGatherObjectSnaps` (`code-core/विश्वकर्मा.cpp:1523–1532`).
-   - **Interaction polish**: Add ribbon text-box input for explicit 3D work-plane offset (`Viewport::workPlane.offset`, `code-core/Snap.h:163`), map `Space` to repeat the last active command (only `F3`/`F7`/`F8` are bound in `विश्वकर्मा.cpp:3213–3215`), and build the right-click snap palette, per-operation `X`/`Y`/`Z` axis constraints, Parallel snap, and Snap-from-object. *(Already done: `SnapGrid2D` visible grid lines, `F3`/`F7`/`F8`, and `SNAP3D_WORKPLANE_X/Y/Z` radio buttons.)*
+   - **Interaction polish**: Add ribbon text-box input for explicit 3D work-plane offset (`Viewport::workPlane.offset`, `code-core/Snap.h:163`), map `Space` to repeat the last active command (only `F3`/`F7`/`F8` are bound in `विश्वकर्मा.cpp:3214–3216`), and build the right-click snap palette, per-operation `X`/`Y`/`Z` axis constraints, Parallel snap, and Snap-from-object.
 
 3. **Inter-Object References, `ForeignReference` Proxy & Tombstones** (`id.md` §3.1, §4.2, §5–§8; `storage.md` §8, §9, §14.3, §14.5, §17)
    - Add general domain inter-object reference fields (plain 64-bit `memoryID` in RAM / same-file `persistedId` on disk, following `Asset2DInsert::definitionObjectId`).
    - Add `ObjectType::ForeignReference` (after `Array2D = 39` in `CommonNamedNumbers.h:52`, outside `IsGeometry3DObjectType`) and the tab's fourth sorted directory `storageLogicalData`, wired into `ResolveObject` (`विश्वकर्मा.h:424`, which currently searches `storageObjects3D`, `storageObjects2D`, and `storageLogicalObjects`).
    - Implement authored proxies (`fileAlias >= 2`, persisted as ordinary `object_store` rows) backed by the `external_file` table and per-mounted-file `resolutionEpoch` invalidation.
    - Implement eager RAM-only repair proxies (`fileAlias == 0`, created during load Phase 2 and asserted never written to disk) plus the three-branch save path so unresolved references round-trip their original IDs unchanged.
-   - Implement `object_tombstone` lookup (with depth cap and cycle guard for `replacement_object_id` chains) and widen `META_DATA::isDeleted` (`bool`, `डेटा.h:250`) to the 4-state `LifecycleState` enum once tombstone retention ships. *(Already done: `VishwakarmaStorage::LifecycleState` with all 4 states exists in `CommonNamedNumbers.h:55–60`, and `object_store.lifecycle_state` already enforces `CHECK (lifecycle_state BETWEEN 0 AND 3)` at `DataStorage.cpp:123`.)*
+   - Implement `object_tombstone` lookup (with depth cap and cycle guard for `replacement_object_id` chains) and widen `META_DATA::isDeleted` (`bool`, `डेटा.h:250`) to the 4-state `LifecycleState` enum once tombstone retention ships.
    - Settle open decisions in `id.md` §8 (when a local catalog `.bha` is safe to mount, mounted-catalog version-skew policy) and `undo-redo.md` §13 (authored-proxy orphan handling on undo).
 
 4. **Theme System (Light / Dark & Background Overrides)** (`theme.md`, `code-core/colors.h`)
-   - **Phase 1**: Move `struct UIColors` from `code-core/UserInterface.h:327` into `code-core/colors.h` and replace hardcoded UI and canvas color literals (150 hex literal matches in `code-core/UserInterface.cpp` alone, plus literals in other UI/render files) with theme fields.
+   - **Phase 1**: Move `struct UIColors` from `code-core/UserInterface.h:327` into `code-core/colors.h` and replace hardcoded UI and canvas color literals (160 hex literal matches in `code-core/UserInterface.cpp` alone, plus literals in other UI/render files) with theme fields.
    - **Phases 2–4**: Implement `kUIColorsLight` / `kUIColorsDark` (today only `uiLightDefaultColors` and `uiActiveColors` exist in `UserInterface.cpp:127`), luminance-keyed Page2D black↔white shader remap (`backgroundIsDark`), `RestartRenderThreads` RTT recreation for updated clear values, `%LOCALAPPDATA%\Mission Vishwakarma\Settings.txt` persistence, and the Tab 0 Settings UI (still a placeholder at `ApplicationTab.cpp:41`).
 
 5. **Microsoft Store (MSIX) Distribution** (`release.md`)
@@ -102,7 +102,7 @@ Pick the document matching the next track you commit to:
    - Add MSIX staging & `makeappx.exe pack` packaging to `code-miscellaneous/GenerateRelease.ps1`, add `*.msix` / `*.msixupload` to `.gitignore`, and validate with Windows App Certification Kit (WACK).
 
 6. **Extension Worker Hardening (AppContainer & Job Objects)** (`extensions.md`, `security.md`)
-   - Sandbox `JantarExtension.exe` (source `code-core/VishwakarmaExtension.cpp`, launched via plain `CreateProcessW` at `code-core/ExtensionCommunications.cpp:283`) inside a Windows AppContainer with an enclosing Job Object (`KILL_ON_JOB_CLOSE`) and block child-process spawning at the OS level. *(Already done in-process: networking/registry/winapi modules removed and `nt` process-creation primitives scrubbed in `VishwakarmaExtension.cpp:18–27`.)*
+   - Sandbox `JantarExtension.exe` (source `code-core/VishwakarmaExtension.cpp`, launched via plain `CreateProcessW` at `code-core/ExtensionCommunications.cpp:283`) inside a Windows AppContainer with an enclosing Job Object (`KILL_ON_JOB_CLOSE`) and block child-process spawning at the OS level.
    - Add Ed448 signed-manifest verification and capability enforcement (using the existing wolfSSL Ed448 setup from commit `092bf5e`).
    - Security follow-ups (P3a/P3b): DPAPI wrapping for `InstallationKey.pem`, `staged.json` re-verification, and a Telemetry Opt-Out UI.
 
@@ -112,17 +112,17 @@ Pick the document matching the next track you commit to:
 
 8. **Headless `VishwakarmaServer`, `.in` Schema & FlatBuffers Sync** (`server.md`, `storage.md` §3, §10–§12, §14–§15)
    - Create `VishwakarmaServer.vcxproj` linking the graphics-free core (`DataStorage.cpp`, `DataStorageCodec.cpp`, `AccountManager.cpp`, `MemoryManagerCPU.h`).
-   - Implement the `.in` administrative schema (`project_folder`, `mounted_bha`, `mounted_in`, `principal`, `permission_rule`, `project_admin_transaction_log`, `project_audit_summary`) and remaining `.bha` sync/audit tables (`transaction_log`, `object_change_log`, `audit_summary`, `sync_checkpoint`, `schema_catalog`, `object_type_registry`, `object_schema_version`). *(Already done: `schema_catalog_hash` and `schema_catalog_version` keys in `file_info`, `DataStorage.cpp:193–196`.)*
-   - Implement FlatBuffers sync transport, authority permanent-ID assignment (`[2^42, 2^48)`) with local-band (`[2^40, 2^41)`) renumbering (`id.md` §4.2), local `.bha` virtual-server mode, and the embedded HTTP(S) admin web module. *(Already done: client-side `[2^40, 2^41)` local-band ID minting and `[2^32, 2^48)` bounds checks in `ID.h:12–36`, `CommonNamedNumbers.h`, and `DataStorage.cpp:118–119`.)*
+   - Implement the `.in` administrative schema (`project_folder`, `mounted_bha`, `mounted_in`, `principal`, `permission_rule`, `project_admin_transaction_log`, `project_audit_summary`) and remaining `.bha` sync/audit tables (`transaction_log`, `object_change_log`, `audit_summary`, `sync_checkpoint`, `schema_catalog`, `object_type_registry`, `object_schema_version`).
+   - Implement FlatBuffers sync transport, authority permanent-ID assignment (`[2^42, 2^48)`) with local-band (`[2^40, 2^41)`) renumbering (`id.md` §4.2), local `.bha` virtual-server mode, and the embedded HTTP(S) admin web module.
 
 9. **Undo/Redo Phase 7 (Collaboration) & Deferred Undo Work** (`undo-redo.md` §6.3, §8, §10, §13; `storage.md` §4.1 Option S2)
    - Attach `outboxQueue` (currently `nullptr` in `code-core/TransactionLog.h:201`, with optional on-disk spillover during the 24-hour offline grace window) and feed synthesised forward inverse transactions from `ExecuteUndo`/`ExecuteRedo`.
-   - Implement remote-delta `persistedId ↔ memoryID` apply on `todoCPUQueue`, remote/live `guardVersion` refusal UX (local mismatch check already exists at `TransactionLog.cpp:108–112`), and drive `DATASETTAB::sessionEditable` to `false` for read-only / permission-denied / 24-hour grace expiry (`STALE - RELOAD REQUIRED`). *(Already done: `sessionEditable` atomic in `विश्वकर्मा.h:380` is already enforced by `TransactionLog.cpp:73, 337, 347`, `UserInterface.cpp:1192+`, and `विश्वकर्मा.cpp:2145`.)*
+   - Implement remote-delta `persistedId ↔ memoryID` apply on `todoCPUQueue`, remote/live `guardVersion` refusal UX (local mismatch check already exists at `TransactionLog.cpp:108–112`), and drive `DATASETTAB::sessionEditable` to `false` for read-only / permission-denied / 24-hour grace expiry (`STALE - RELOAD REQUIRED`).
    - Settle **OPEN §8.1** (conflict cursor policy: skip-past vs stop-at-barrier) and **OPEN §8.3** (authority rejection conflict resolution: LIFO rollback vs per-entity-type, per-property merge).
    - Future optional work: logical container (`Folder`/`Page2D`/`Scene3D`) deletion design pass (`undo-redo.md` §6.3) and compact property/transform deltas (Option M3, if profiling justifies it).
 
 10. **Deferred Arena Cleanup & Apple Platform Port** (`object-model-unification.md`, `apple.md`)
-    - Add a CPU arena quiesce barrier in `DataStorage::LoadBhaIntoTab` (`code-core/DataStorage.cpp:1402`) when loading into an already-populated live tab so old CPU arena chunks are de-committed immediately instead of waiting until tab close. *(Already done for GPU 2D pages: `EnqueueCad2DClearTab(tab.tabID)` at `DataStorage.cpp:1459`.)*
+    - Add a CPU arena quiesce barrier in `DataStorage::LoadBhaIntoTab` (`code-core/DataStorage.cpp:1402`) when loading into an already-populated live tab so old CPU arena chunks are de-committed immediately instead of waiting until tab close.
     - Execute the `apple.md` header-decoupling audit and replace the 3-line stub `code-core/MemoryManagerGPU-Metal.h` with the full Metal 3 / AppKit / UIKit platform layer for macOS and iOS.
 
 ### Pre-Alpha Release Checklist & Other Deferred Work
@@ -130,20 +130,19 @@ Pick the document matching the next track you commit to:
 *(Moved from `release-plan.md` — non-blocking items already covered above are not repeated.)*
 
 - **Debug latest 2D entities (`620839d`)**: Test and debug newly added `Hatch2D`, `Array2D`, `Nurbs2D`, `Table2D`, `Grid2D`, `Paragraph2D`, and `RevCloud2D`.
-- **Tab 0 placeholder text (`code-core/ApplicationTab.cpp:39–44`)**: Update `Launcher` / `Docs` placeholder copy to guide first-time pre-alpha users (`+` tab / Ribbon, `https://mv.ramshanker.in` docs, pre-alpha status & sample files). *(Quick-action bar `New Project` / `Open .bha` / `Import DXF` / `Import STD` is already wired at `ApplicationTab.cpp:386–398`.)*
+- **Tab 0 placeholder text (`code-core/ApplicationTab.cpp:39–44`)**: Update `Launcher` / `Docs` placeholder copy to guide first-time pre-alpha users (`+` tab / Ribbon, `https://mv.ramshanker.in` docs, pre-alpha status & sample files).
 - **Pre-release smoke test & publish**:
   - Push `main` and rebuild **Release** (`Jantar`, `JantarExtension`, `JantarSetup`).
   - Run a live **1-monitor** Windows Release smoke test: fresh install (check AGPLv3 License & Privacy Policy dialog), create 3D + 2D objects → Properties Pane edit → Undo/Redo/Delete → Save/Close/Reopen `.bha`, import one `.dxf` and one `.std`, minimize for 2+ minutes with a large 2D/3D scene loaded → restore cleanly (no `0x0000087d` crash), and test clean uninstall.
-  - Republish `stable` release (and/or tag `v0.1.0-prealpha`) — `GenerateRelease.ps1` already embeds the Pre-Alpha Notice, SmartScreen note, untrusted-file warning, and unverified steel catalog disclaimer.
+  - Republish `stable` release (and/or tag `v0.1.0-prealpha`).
 - **Deferred (non-blocking for pre-alpha)**:
   - Wire up remaining disabled ribbon buttons (`AllUIControls[]` in `UserInterface.h` — safely grayed out today).
   - Replace remaining Tab 0 placeholders (`Profile`, `Settings`, `Support`, `Peer Chat`, `Common Geometry` in `ApplicationTab.cpp`).
-  - Direct click-selection of `Text2D` (currently editable via Properties Pane / Asset / Undo).
   - 3D `holeBytes` page compaction & CPU large-pool per-tab tracking.
 
 ### UI Design Decisions & Deferred Items
 
-*(Moved from `UIImprovements.md` — horizontal ribbon overflow Option A, Launcher quick actions, and alpha-blended `actionIconDisabled = 0x59FFFFFF` are already shipped.)*
+*(Moved from `UIImprovements.md`.)*
 
 - **Locked design decisions (do not change)**:
   - Keep mixed accent palette; future goal is giving each top-level tab's text its own distinct color identity.
@@ -169,4 +168,4 @@ Pick the document matching the next track you commit to:
 #### Task 3: Theme System Phase 1 (Color Tokenization)
 - **Goal**: Remove hardcoded UI color literals as a zero-behavior-change prerequisite for Dark/Light mode.
 - **Files**: `code-core/colors.h`, `code-core/UserInterface.h`, `code-core/UserInterface.cpp`.
-- **Action**: Move `struct UIColors` (`UserInterface.h:327`) into `colors.h` and migrate hardcoded color literals (150 hex matches in `UserInterface.cpp` alone, plus other UI/render files) to `UIColors` fields.
+- **Action**: Move `struct UIColors` (`UserInterface.h:327`) into `colors.h` and migrate hardcoded color literals (160 hex matches in `UserInterface.cpp` alone, plus other UI/render files) to `UIColors` fields.

@@ -62,22 +62,6 @@
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\Intermediate\</IntDir>
     <ExternalIncludePath>..\build\wolfssl-x64-release;..\code-external\wolfssl;..\code-external\protobuf\src;..\code-external\protobuf\third_party\utf8_range;..\build\protobuf-x64-release\_deps\absl-src;..\build\protobuf-x64-debug\_deps\absl-src;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\Debug\libprotobuf-lited.lib" />
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\_deps\absl-build\absl\**\Debug\*.lib" />
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\third_party\utf8_range\Debug\*.lib" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\Release\libprotobuf-lite.lib" />
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\_deps\absl-build\absl\**\Release\*.lib" />
-    <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\third_party\utf8_range\Release\*.lib" />
-  </ItemGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <ProtobufAdditionalDependencies>@(ProtobufLibrary)</ProtobufAdditionalDependencies>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <ProtobufAdditionalDependencies>@(ProtobufLibrary)</ProtobufAdditionalDependencies>
-  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -105,7 +89,7 @@ FT_STATIC;LUNASVG_BUILD_STATIC;PLUTOVG_BUILD_STATIC;%(PreprocessorDefinitions)</
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Shcore.lib;Comdlg32.lib;Ws2_32.lib;Gdi32.lib;Advapi32.lib;Crypt32.lib;User32.lib;$(VishwakarmaRoot)build\$(Configuration)\External\VishwakarmaExternal.lib;freetype.lib;$(ProtobufAdditionalDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Shcore.lib;Comdlg32.lib;Ws2_32.lib;Gdi32.lib;Advapi32.lib;Crypt32.lib;User32.lib;$(VishwakarmaRoot)build\$(Configuration)\External\VishwakarmaExternal.lib;freetype.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>..\code-external\freetype\build\Release;..\code-external\freetype\objs\x64\Release Static\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- freetype.lib is a Release /MT build linked into this /MTd config; its LIBCMT directive conflicts with LIBCMTD (LNK4098). CRT symbols resolve from LIBCMTD instead. -->
       <IgnoreSpecificDefaultLibraries>LIBCMT;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
@@ -147,7 +131,7 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Shcore.lib;Comdlg32.lib;Ws2_32.lib;Gdi32.lib;Advapi32.lib;Crypt32.lib;User32.lib;$(VishwakarmaRoot)build\$(Configuration)\External\VishwakarmaExternal.lib;freetype.lib;$(ProtobufAdditionalDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Shcore.lib;Comdlg32.lib;Ws2_32.lib;Gdi32.lib;Advapi32.lib;Crypt32.lib;User32.lib;$(VishwakarmaRoot)build\$(Configuration)\External\VishwakarmaExternal.lib;freetype.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>..\code-external\freetype\build\Release;..\code-external\freetype\objs\x64\Release Static\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
     <ResourceCompile>
@@ -595,6 +579,26 @@ python "$(ProjectDir)..\code-miscellaneous\steel_profile_embedder.py" "$(Project
       <VariableName Condition="'$(Configuration)|$(Platform)'=='Release|x64'">g_skyGradientPixelShader</VariableName>
     </FxCompile>
   </ItemGroup>
+  <!-- Resolve protobuf/absl/utf8_range .lib globs right before Link rather than at evaluation time.
+       On a clean build, VishwakarmaExternal.vcxproj builds protobuf-x64-* during this same MSBuild
+       invocation; evaluation-time wildcards would expand to empty before those .lib files exist. -->
+  <Target Name="ResolveProtobufLibraries" BeforeTargets="Link">
+    <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\Debug\libprotobuf-lited.lib" />
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\_deps\absl-build\absl\**\Debug\*.lib" />
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-debug\third_party\utf8_range\Debug\*.lib" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\Release\libprotobuf-lite.lib" />
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\_deps\absl-build\absl\**\Release\*.lib" />
+      <ProtobufLibrary Include="$(VishwakarmaRoot)build\protobuf-x64-release\third_party\utf8_range\Release\*.lib" />
+    </ItemGroup>
+    <ItemGroup>
+      <Link>
+        <AdditionalDependencies>%(Link.AdditionalDependencies);@(ProtobufLibrary)</AdditionalDependencies>
+      </Link>
+    </ItemGroup>
+  </Target>
   <Target Name="ValidatePrebuiltProtobuf" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(Configuration)|$(Platform)'=='Debug|x64' And !Exists('$(VishwakarmaRoot)build\protobuf-x64-debug\Debug\libprotobuf-lited.lib')" Text="Prebuilt Debug protobuf library not found at $(VishwakarmaRoot)build\protobuf-x64-debug\Debug\libprotobuf-lited.lib. Build code-external\protobuf once into build\protobuf-x64-debug before building Vishwakarma; project .proto files still regenerate every app build." />
     <Error Condition="'$(Configuration)|$(Platform)'=='Release|x64' And !Exists('$(VishwakarmaRoot)build\protobuf-x64-release\Release\libprotobuf-lite.lib')" Text="Prebuilt Release protobuf library not found at $(VishwakarmaRoot)build\protobuf-x64-release\Release\libprotobuf-lite.lib. Build code-external\protobuf once into build\protobuf-x64-release before building Vishwakarma; project .proto files still regenerate every app build." />
