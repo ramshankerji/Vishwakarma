@@ -400,6 +400,7 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.polylineCreationObjectId = 0;
     storage.polylineCreationPoints.clear();
     storage.polygonCreationMode.store(false, std::memory_order_release);
+    storage.polygonCreationSegmentCount.store(3u, std::memory_order_release);
     storage.polygonCreationHasCenter.store(false, std::memory_order_release);
     storage.polygonCreationCenterXCU.store(0.0, std::memory_order_release);
     storage.polygonCreationCenterYCU.store(0.0, std::memory_order_release);

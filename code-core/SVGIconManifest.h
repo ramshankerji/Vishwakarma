@@ -76,6 +76,11 @@
     VISHWAKARMA_SVG_ICON(2751539841u, "icon_2751539841_snap_parallel.svg") \
     VISHWAKARMA_SVG_ICON(2752552705u, "icon_2752552705_create_polyline.svg") \
     VISHWAKARMA_SVG_ICON(2767081087u, "icon_2767081087_create_polygon.svg") \
+    VISHWAKARMA_SVG_ICON(2767081088u, "icon_2767081088_create_polygon_triangle.svg") \
+    VISHWAKARMA_SVG_ICON(2767081089u, "icon_2767081089_create_polygon_pentagon.svg") \
+    VISHWAKARMA_SVG_ICON(2767081090u, "icon_2767081090_create_polygon_hexagon.svg") \
+    VISHWAKARMA_SVG_ICON(2767081091u, "icon_2767081091_create_polygon_heptagon.svg") \
+    VISHWAKARMA_SVG_ICON(2767081092u, "icon_2767081092_create_polygon_octagon.svg") \
     VISHWAKARMA_SVG_ICON(2768419352u, "icon_2768419352_create_rectangle.svg") \
     VISHWAKARMA_SVG_ICON(2768419353u, "icon_2768419353_create_layer2d.svg") \
     VISHWAKARMA_SVG_ICON(2768419354u, "icon_2768419354_create_rectangle_center.svg") \

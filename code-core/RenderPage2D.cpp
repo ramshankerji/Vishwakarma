@@ -33,15 +33,14 @@ extern शंकर gpu;
 namespace {
 std::mutex gCad2DCopyQueueMutex;
 std::queue<CommandToCopyThread2D> gCad2DCopyQueue;
-constexpr uint32_t kDefaultPolygonLineSegmentCount = 4;
 constexpr uint32_t kMinPolygonLineSegmentCount = 3;
 constexpr uint32_t kMaxPolygonLineSegmentCount = 16;
-constexpr double kDefaultPolygonRotationDegrees = 45.0;
 constexpr double kMinPolygonRadiusCU = 1.0e-9;
 constexpr double kMinCurveRadiusCU = 1.0e-9;
 constexpr float kDefaultTextHeightCU = 9.0f;
 constexpr uint32_t kCad2DSelectedColorABGR = 0xFFA6260Du; // Matches Shader2D_Line/CurveVertex.
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
 constexpr uint32_t kCurveTypeCircle = 0;
 constexpr uint32_t kCurveTypeEllipse = 1;
 constexpr uint32_t kCurveTypeArc = 2;
@@ -2904,10 +2903,13 @@ bool ComputePolygonCreationParams(const TabCad2DStorage& storage, double xCU, do
     if (!storage.polygonCreationHasCenter.load(std::memory_order_acquire)) return false;
     out.cx = storage.polygonCreationCenterXCU.load(std::memory_order_acquire);
     out.cy = storage.polygonCreationCenterYCU.load(std::memory_order_acquire);
-    out.radius = std::hypot(xCU - out.cx, yCU - out.cy);
+    const double dx = xCU - out.cx;
+    const double dy = yCU - out.cy;
+    out.radius = std::hypot(dx, dy);
     if (out.radius <= kMinPolygonRadiusCU) return false;
-    out.segs = kDefaultPolygonLineSegmentCount;
-    out.rotDeg = kDefaultPolygonRotationDegrees;
+    out.segs = ClampedPolygonLineSegmentCount(
+        storage.polygonCreationSegmentCount.load(std::memory_order_acquire));
+    out.rotDeg = std::atan2(dx, dy) * kRadiansToDegrees;
     return true;
 }
 
@@ -3930,10 +3932,12 @@ void Cad2DBeginPolylineCreation(DATASETTAB& tab) {
     tab.cad2d->polylineCreationMode.store(true, std::memory_order_release);
 }
 
-void Cad2DBeginPolygonCreation(DATASETTAB& tab) {
+void Cad2DBeginPolygonCreation(DATASETTAB& tab, uint32_t segmentCount) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
     ClearLineCreationState(tab);
+    tab.cad2d->polygonCreationSegmentCount.store(
+        ClampedPolygonLineSegmentCount(segmentCount), std::memory_order_release);
     tab.cad2d->polygonCreationMode.store(true, std::memory_order_release);
     tab.cad2d->polygonCreationHasCenter.store(false, std::memory_order_release);
 }

@@ -11,8 +11,8 @@ See [Technical Developments (Fine Grained)](#technical-developments-fine-grained
 ## Milestones
 * ~~100,000 objects in Structure.~~ *(Completed)*
 * 100,000 objects in Piping.
-* 100,000 objects in 2D Drafting / P&ID / SLD.
-* File Open & Save. Undo-Redo.
+* 100,000 objects in 2D Drafting *(Completed)* / P&ID / SLD.
+* ~~File Open & Save. Undo-Redo.~~ *(Completed)*
 * Validation of scale.
 * Live Collaboration development.
 * Trial run on small live project.

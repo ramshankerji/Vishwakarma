@@ -622,8 +622,8 @@ constexpr UIControlDefinition AllUIControls[] = {
     // Subgroup : Create 2D Shapes
     { Commands::CREATE_LINE,           UITextID::CREATE_LINE, UIIconForCommand(Commands::CREATE_LINE), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_POLYLINE,       UITextID::CREATE_POLYLINE, UIIconForCommand(Commands::CREATE_POLYLINE), 1, 3, 1, 0, true, true, 1 , 5 },
-    //Polygon Dropdown: Triangle, Rectangle, Pentagon, Hexagon, Heptagon, Octagon.
-    { Commands::CREATE_POLYGON,        UITextID::CREATE_POLYGON, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
+    //Polygon Dropdown: Triangle, Pentagon, Hexagon, Heptagon, Octagon.
+    { Commands::CREATE_POLYGON,        UITextID::CREATE_POLYGON, UIIconForCommand(Commands::CREATE_POLYGON), 2, 3, 2, 1, true, true, 1 , 5 },
     { Commands::CREATE_RECTANGLE,      UITextID::CREATE_RECTANGLE, UIIconForCommand(Commands::CREATE_RECTANGLE), 2, 3, 0, 1, true, true, 1 , 5 },
     { Commands::CREATE_POINT,          UITextID::CREATE_POINT, UIIconForCommand(Commands::CREATE_POINT), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_LAYER2D,        UITextID::CREATE_LAYER2D, UIIconForCommand(Commands::CREATE_LAYER2D), 1, 3, 2, 0, true, true, 1 , 5 },
@@ -937,6 +937,11 @@ struct UIDropdownItemDefinition {
 };
 
 constexpr UIDropdownItemDefinition AllUIDropdownItems[] = {
+    { Commands::CREATE_POLYGON,   Commands::CREATE_POLYGON_TRIANGLE,  UITextID::CREATE_POLYGON_TRIANGLE,  UIIconForCommand(Commands::CREATE_POLYGON_TRIANGLE)  },
+    { Commands::CREATE_POLYGON,   Commands::CREATE_POLYGON_PENTAGON,  UITextID::CREATE_POLYGON_PENTAGON,  UIIconForCommand(Commands::CREATE_POLYGON_PENTAGON)  },
+    { Commands::CREATE_POLYGON,   Commands::CREATE_POLYGON_HEXAGON,   UITextID::CREATE_POLYGON_HEXAGON,   UIIconForCommand(Commands::CREATE_POLYGON_HEXAGON)   },
+    { Commands::CREATE_POLYGON,   Commands::CREATE_POLYGON_HEPTAGON,  UITextID::CREATE_POLYGON_HEPTAGON,  UIIconForCommand(Commands::CREATE_POLYGON_HEPTAGON)  },
+    { Commands::CREATE_POLYGON,   Commands::CREATE_POLYGON_OCTAGON,   UITextID::CREATE_POLYGON_OCTAGON,   UIIconForCommand(Commands::CREATE_POLYGON_OCTAGON)   },
     { Commands::CREATE_RECTANGLE, Commands::CREATE_RECTANGLE_CENTER,  UITextID::CREATE_RECTANGLE_CENTER,  UIIconForCommand(Commands::CREATE_RECTANGLE_CENTER)  },
     { Commands::CREATE_RECTANGLE, Commands::CREATE_RECTANGLE_CORNERS, UITextID::CREATE_RECTANGLE_CORNERS, UIIconForCommand(Commands::CREATE_RECTANGLE_CORNERS) },
 };

@@ -118,6 +118,11 @@ WordID,ShortWordName,English,Comments
 2785135817,CREATE_LINE,Line,Line
 2752552705,CREATE_POLYLINE,Polyline,Polyline
 2767081087,CREATE_POLYGON,Polygon,Polygon
+2767081088,CREATE_POLYGON_TRIANGLE,Triangle,Create regular 3-sided polygon
+2767081089,CREATE_POLYGON_PENTAGON,Pentagon,Create regular 5-sided polygon
+2767081090,CREATE_POLYGON_HEXAGON,Hexagon,Create regular 6-sided polygon
+2767081091,CREATE_POLYGON_HEPTAGON,Heptagon,Create regular 7-sided polygon
+2767081092,CREATE_POLYGON_OCTAGON,Octagon,Create regular 8-sided polygon
 2768419352,CREATE_RECTANGLE,Rectangle,Rectangle
 2768419354,CREATE_RECTANGLE_CENTER,Center & Size,Create rectangle by center and corner
 2768419355,CREATE_RECTANGLE_CORNERS,Opposite Corners,Create rectangle by two opposite corners

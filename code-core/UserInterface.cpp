@@ -4371,7 +4371,16 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             const float cursorIconSize = iconSizePx;
             const float cursorIconGap = 6.0f;
             Commands cursorCommand = Commands::CREATE_LINE;
-            if (polygonCreationMode) cursorCommand = Commands::CREATE_POLYGON;
+            if (polygonCreationMode) {
+                switch (tab.cad2d->polygonCreationSegmentCount.load(std::memory_order_acquire)) {
+                case 3u:  cursorCommand = Commands::CREATE_POLYGON_TRIANGLE; break;
+                case 5u:  cursorCommand = Commands::CREATE_POLYGON_PENTAGON; break;
+                case 6u:  cursorCommand = Commands::CREATE_POLYGON_HEXAGON;  break;
+                case 7u:  cursorCommand = Commands::CREATE_POLYGON_HEPTAGON; break;
+                case 8u:  cursorCommand = Commands::CREATE_POLYGON_OCTAGON;  break;
+                default:  cursorCommand = Commands::CREATE_POLYGON;          break;
+                }
+            }
             else if (rectangleCreationMode) {
                 const uint8_t cpType = tab.cad2d->rectangleCreationControlPointType.load(std::memory_order_acquire);
                 cursorCommand = (cpType == 1)
@@ -4751,8 +4760,15 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     activeToolLabel = "Create Polyline 2D";
                     activeToolHint = "Pick vertices, C or click start to close, Right-click/Enter to finish";
                 } else if (tab.cad2d->polygonCreationMode.load(std::memory_order_acquire)) {
-                    activeToolLabel = "Create Polygon 2D";
-                    activeToolHint = "Pick center and radius point";
+                    switch (tab.cad2d->polygonCreationSegmentCount.load(std::memory_order_acquire)) {
+                    case 3u:  activeToolLabel = "Create Triangle 2D"; break;
+                    case 5u:  activeToolLabel = "Create Pentagon 2D"; break;
+                    case 6u:  activeToolLabel = "Create Hexagon 2D";  break;
+                    case 7u:  activeToolLabel = "Create Heptagon 2D"; break;
+                    case 8u:  activeToolLabel = "Create Octagon 2D";  break;
+                    default:  activeToolLabel = "Create Polygon 2D";  break;
+                    }
+                    activeToolHint = "Pick center and vertex point (Esc to exit)";
                 } else if (tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire)) {
                     const uint8_t cpType = tab.cad2d->rectangleCreationControlPointType.load(std::memory_order_acquire);
                     if (cpType == 1) {

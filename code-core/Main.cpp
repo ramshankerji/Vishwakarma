@@ -634,8 +634,17 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_LINE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYLINE)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYLINE_CREATION2D);
-        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON)) {
-            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON) ||
+                   action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON_TRIANGLE)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D, 3);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON_PENTAGON)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D, 5);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON_HEXAGON)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D, 6);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON_HEPTAGON)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D, 7);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON_OCTAGON)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D, 8);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE) ||
                    action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE_CENTER)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D, 0);

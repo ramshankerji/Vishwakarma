@@ -3497,7 +3497,8 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                 Cad2DBeginPolylineCreation(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_POLYGON_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
-                Cad2DBeginPolygonCreation(*myTab);
+                const uint32_t sides = (nextWorkTODO.x >= 3) ? static_cast<uint32_t>(nextWorkTODO.x) : 3u;
+                Cad2DBeginPolygonCreation(*myTab, sides);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginRectangleCreation(*myTab, static_cast<uint8_t>(nextWorkTODO.x == 1 ? 1 : 0));

@@ -210,6 +210,7 @@ struct TabCad2DStorage {
     std::vector<Cad2DDouble2> polylineCreationPoints;
 
     std::atomic<bool> polygonCreationMode{ false };
+    std::atomic<uint32_t> polygonCreationSegmentCount{ 3 };
     std::atomic<bool> polygonCreationHasCenter{ false };
     std::atomic<double> polygonCreationCenterXCU{ 0.0 };
     std::atomic<double> polygonCreationCenterYCU{ 0.0 };
