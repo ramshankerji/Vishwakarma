@@ -2,12 +2,12 @@
     "schemaVersion":  1,
     "launchers":  {
                       "Jantar":  {
-                                     "version":  2,
-                                     "minLauncherVersion":  2,
-                                     "fileName":  "Jantar_launcher_v2_win_x64.exe",
-                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v2_win_x64.exe",
+                                     "version":  3,
+                                     "minLauncherVersion":  3,
+                                     "fileName":  "Jantar_launcher_v3_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v3_win_x64.exe",
                                      "size":  632632,
-                                     "sha256":  "4726ff4b98b01ed2ca9340bd0cec40305a6891bb3cfe2a790976ac660c0f4aa3"
+                                     "sha256":  "a0eae45125a34c1b1407ed8ca3b1ce4fc642dd85b817ddb0213f53d09d430823"
                                  },
                       "Mantar":  {
                                      "version":  2,
