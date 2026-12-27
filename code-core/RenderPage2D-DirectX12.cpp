@@ -404,6 +404,7 @@ void CleanupCad2DTabResources(TabCad2DStorage& storage) {
     storage.polygonCreationCenterXCU.store(0.0, std::memory_order_release);
     storage.polygonCreationCenterYCU.store(0.0, std::memory_order_release);
     storage.rectangleCreationMode.store(false, std::memory_order_release);
+    storage.rectangleCreationControlPointType.store(0, std::memory_order_release);
     storage.rectangleCreationHasFirstCorner.store(false, std::memory_order_release);
     storage.rectangleCreationFirstXCU.store(0.0, std::memory_order_release);
     storage.rectangleCreationFirstYCU.store(0.0, std::memory_order_release);

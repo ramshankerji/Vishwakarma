@@ -476,6 +476,14 @@ struct SingleUIWindow {
 
     UIInput uiInput; // per-window input snapshot
     Commands activeDropdownAction = Commands::INVALID;
+    int16_t activeDropdownControlIndex = -1; // Direct index into UITopRibbonLayout::controls[] (-1 = closed).
+    float activeDropdownAnchorX = 0.0f;
+    float activeDropdownAnchorY = 0.0f;
+    std::atomic<bool> activeDropdownIsOpen{ false }; // Published by BuildUIOverlay; WndProc swallows scene clicks while open.
+    static constexpr size_t kMaxRibbonDropdownSelections = 32;
+    // Direct-indexed by UITopRibbonControlLayout::dropdownSlotIndex: stores 0-based offset into
+    // the control's contiguous slice of AllUIDropdownItems[] (0 = first/default item).
+    std::array<uint8_t, kMaxRibbonDropdownSelections> ribbonDropdownSelectedOffset{};
 
     // Right-side object properties pane (website/content/software/propertiesPane.md). UI-only state,
     // same class as activeDropdownAction: toggled directly in the immediate-mode hit test.
@@ -539,6 +547,12 @@ struct SingleUIWindow {
         frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
         isMaximized.store(other.isMaximized.load());
         isMinimized.store(other.isMinimized.load());
+        activeDropdownAction = other.activeDropdownAction;
+        activeDropdownControlIndex = other.activeDropdownControlIndex;
+        activeDropdownAnchorX = other.activeDropdownAnchorX;
+        activeDropdownAnchorY = other.activeDropdownAnchorY;
+        activeDropdownIsOpen.store(other.activeDropdownIsOpen.load());
+        ribbonDropdownSelectedOffset = other.ribbonDropdownSelectedOffset;
     }
 
     // Move Constructor (Critical for std::vector performance)
@@ -565,6 +579,12 @@ struct SingleUIWindow {
         frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
         isMaximized.store(other.isMaximized.load());
         isMinimized.store(other.isMinimized.load());
+        activeDropdownAction = other.activeDropdownAction;
+        activeDropdownControlIndex = other.activeDropdownControlIndex;
+        activeDropdownAnchorX = other.activeDropdownAnchorX;
+        activeDropdownAnchorY = other.activeDropdownAnchorY;
+        activeDropdownIsOpen.store(other.activeDropdownIsOpen.load());
+        ribbonDropdownSelectedOffset = other.ribbonDropdownSelectedOffset;
     }
 
     // Assignment Operator
@@ -591,6 +611,12 @@ struct SingleUIWindow {
             frameCaptionDragLeftPx.store(other.frameCaptionDragLeftPx.load());
             isMaximized.store(other.isMaximized.load());
             isMinimized.store(other.isMinimized.load());
+            activeDropdownAction = other.activeDropdownAction;
+            activeDropdownControlIndex = other.activeDropdownControlIndex;
+            activeDropdownAnchorX = other.activeDropdownAnchorX;
+            activeDropdownAnchorY = other.activeDropdownAnchorY;
+            activeDropdownIsOpen.store(other.activeDropdownIsOpen.load());
+            ribbonDropdownSelectedOffset = other.ribbonDropdownSelectedOffset;
         }
         return *this;
     }

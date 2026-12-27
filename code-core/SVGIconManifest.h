@@ -10,6 +10,7 @@
     VISHWAKARMA_SVG_ICON(11u, "icon_11_window_maximize.svg") \
     VISHWAKARMA_SVG_ICON(12u, "icon_12_window_restore.svg") \
     VISHWAKARMA_SVG_ICON(13u, "icon_13_window_close.svg") \
+    VISHWAKARMA_SVG_ICON(14u, "icon_14_ribbon_dropdown.svg") \
     VISHWAKARMA_SVG_ICON(1335776950u, "icon_1335776950_snap_quadrant.svg") \
     VISHWAKARMA_SVG_ICON(1365587230u, "icon_1365587230_snap_member_mid.svg") \
     VISHWAKARMA_SVG_ICON(1809721117u, "icon_1809721117_snap_ambient_grid.svg") \
@@ -77,6 +78,8 @@
     VISHWAKARMA_SVG_ICON(2767081087u, "icon_2767081087_create_polygon.svg") \
     VISHWAKARMA_SVG_ICON(2768419352u, "icon_2768419352_create_rectangle.svg") \
     VISHWAKARMA_SVG_ICON(2768419353u, "icon_2768419353_create_layer2d.svg") \
+    VISHWAKARMA_SVG_ICON(2768419354u, "icon_2768419354_create_rectangle_center.svg") \
+    VISHWAKARMA_SVG_ICON(2768419355u, "icon_2768419355_create_rectangle_corners.svg") \
     VISHWAKARMA_SVG_ICON(2769288455u, "icon_2769288455_project_close.svg") \
     VISHWAKARMA_SVG_ICON(2775335100u, "icon_2775335100_cutby_part.svg") \
     VISHWAKARMA_SVG_ICON(2778341247u, "icon_2778341247_plate_polygonal.svg") \
@@ -149,7 +152,7 @@
     VISHWAKARMA_SVG_ICON(3448217138u, "icon_3448217138_create_torus.svg") \
     VISHWAKARMA_SVG_ICON(3454235754u, "icon_3454235754_view_3d_type.svg") \
     VISHWAKARMA_SVG_ICON(3465140658u, "icon_3465140658_code_civil_aisc360.svg") \
-    VISHWAKARMA_SVG_ICON(3467346282u, "icon_3467346282_create_block_2d.svg") \
+    VISHWAKARMA_SVG_ICON(3467346282u, "icon_3467346282_create_asset_2d.svg") \
     VISHWAKARMA_SVG_ICON(3477044202u, "icon_3477044202_rf_coupler.svg") \
     VISHWAKARMA_SVG_ICON(3478988798u, "icon_3478988798_edit_scale.svg") \
     VISHWAKARMA_SVG_ICON(3482125762u, "icon_3482125762_code_civil_is800_wsd.svg") \
@@ -190,7 +193,6 @@
     VISHWAKARMA_SVG_ICON(3736434677u, "icon_3736434677_general_isometric.svg") \
     VISHWAKARMA_SVG_ICON(3753813637u, "icon_3753813637_code_civil_eurocode3.svg") \
     VISHWAKARMA_SVG_ICON(3769120672u, "icon_3769120672_view_top.svg") \
-    VISHWAKARMA_SVG_ICON(3804626501u, "icon_3804626501_create_block.svg") \
     VISHWAKARMA_SVG_ICON(3811158475u, "icon_3811158475_create_page.svg") \
     VISHWAKARMA_SVG_ICON(3811570028u, "icon_3811570028_code_mech_asme_viii.svg") \
     VISHWAKARMA_SVG_ICON(3812459107u, "icon_3812459107_create_table.svg") \

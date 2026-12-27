@@ -607,6 +607,12 @@ void ComputeRectangle2DCorners(double centerX, double centerY, double width, dou
     out[3] = xf(-hw,  hh);
 }
 
+void ComputeRectangle2DCorners(const Cad2DRectangleRecordCPU& rect, Cad2DDouble2 out[4]) {
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    rect.GetCenterAndSize(cx, cy, w, h);
+    ComputeRectangle2DCorners(cx, cy, w, h, rect.rotationRadians, out);
+}
+
 void AppendRectangleLineRecords(double centerX, double centerY, double width, double height,
     double rotationRadians, float lineWeight, Cad2DLineWeightMode mode, uint32_t colorABGR,
     std::vector<Cad2DLineGPURecord>& gpuLines,
@@ -624,12 +630,14 @@ void AppendRectangleLineRecords(double centerX, double centerY, double width, do
 
 void AppendRectangleLineRecords(const Cad2DRectangleRecordCPU& rect,
     std::vector<Cad2DLineGPURecord>& gpuLines, const ResolvedCad2DStyle* style = nullptr) {
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    rect.GetCenterAndSize(cx, cy, w, h);
     if (style) {
-        AppendRectangleLineRecords(rect.centerX, rect.centerY, rect.width, rect.height,
+        AppendRectangleLineRecords(cx, cy, w, h,
             rect.rotationRadians, style->printThickness, style->printThicknessMode, style->colorABGR,
             gpuLines, style->lineType);
     } else {
-        AppendRectangleLineRecords(rect.centerX, rect.centerY, rect.width, rect.height,
+        AppendRectangleLineRecords(cx, cy, w, h,
             rect.rotationRadians, rect.printThickness, rect.printThicknessMode,
             Cad2DColorToABGR8(rect.colorRGBA12), gpuLines, rect.lineType);
     }
@@ -2004,9 +2012,11 @@ bool ExtractClosedLoopFromEntity(const ResolvedObject& res, std::vector<Cad2DPoi
     switch (res.objectType) {
     case VishwakarmaStorage::ObjectType::Rectangle2D: {
         const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
-        if (r.width <= 1.0e-6 || r.height <= 1.0e-6) return false;
+        double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+        r.GetCenterAndSize(cx, cy, w, h);
+        if (w <= 1.0e-6 || h <= 1.0e-6) return false;
         Cad2DDouble2 corners[4]{};
-        ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+        ComputeRectangle2DCorners(cx, cy, w, h, r.rotationRadians, corners);
         for (int i = 0; i < 4; ++i) out.push_back({ corners[i].x, corners[i].y });
         return true;
     }
@@ -3093,17 +3103,31 @@ void HandleRectangleCreationClick(DATASETTAB& tab, double xCU, double yCU) {
 
     const double x0 = storage.rectangleCreationFirstXCU.load(std::memory_order_acquire);
     const double y0 = storage.rectangleCreationFirstYCU.load(std::memory_order_acquire);
-    const double width = std::abs(xCU - x0);
-    const double height = std::abs(yCU - y0);
-    if (width <= 1.0e-6 || height <= 1.0e-6) return;
+    const uint8_t cpType = storage.rectangleCreationControlPointType.load(std::memory_order_acquire);
 
     auto* rect = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
     rect->memoryIDContainer = page2DMemoryId;
     rect->layerIndex = Cad2DGetActiveLayerIndex(tab, page2DMemoryId);
-    rect->centerX = (x0 + xCU) * 0.5;
-    rect->centerY = (y0 + yCU) * 0.5;
-    rect->width = width;
-    rect->height = height;
+    rect->controlPointType = (cpType == 1) ? 1 : 0;
+
+    if (rect->controlPointType == 1) {
+        const double width = std::abs(xCU - x0);
+        const double height = std::abs(yCU - y0);
+        if (width <= 1.0e-6 || height <= 1.0e-6) return;
+        rect->corners.corner1X = x0;
+        rect->corners.corner1Y = y0;
+        rect->corners.corner2X = xCU;
+        rect->corners.corner2Y = yCU;
+    } else {
+        const double width = 2.0 * std::abs(xCU - x0);
+        const double height = 2.0 * std::abs(yCU - y0);
+        if (width <= 1.0e-6 || height <= 1.0e-6) return;
+        rect->centerSize.centerX = x0;
+        rect->centerSize.centerY = y0;
+        rect->centerSize.width = width;
+        rect->centerSize.height = height;
+    }
+
     rect->rotationRadians = 0.0;
     rect->printThickness = 1.0f;
     rect->printThicknessMode = Cad2DLineWeightMode::ScreenPixel;
@@ -3914,10 +3938,11 @@ void Cad2DBeginPolygonCreation(DATASETTAB& tab) {
     tab.cad2d->polygonCreationHasCenter.store(false, std::memory_order_release);
 }
 
-void Cad2DBeginRectangleCreation(DATASETTAB& tab) {
+void Cad2DBeginRectangleCreation(DATASETTAB& tab, uint8_t controlPointType) {
     if (!tab.cad2d || !Cad2DIsActivePage2D(tab)) return;
 
     ClearLineCreationState(tab);
+    tab.cad2d->rectangleCreationControlPointType.store(controlPointType == 1 ? 1 : 0, std::memory_order_release);
     tab.cad2d->rectangleCreationMode.store(true, std::memory_order_release);
     tab.cad2d->rectangleCreationHasFirstCorner.store(false, std::memory_order_release);
 }
@@ -4282,9 +4307,9 @@ void Cad2DExplodeSelection(DATASETTAB& tab) {
             }
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
-                if (r.width <= 0.0 || r.height <= 0.0) { resultingSelection.insert(res.object->memoryID); break; }
+                if (!r.IsValidGeometry()) { resultingSelection.insert(res.object->memoryID); break; }
                 Cad2DDouble2 corners[4]{};
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                ComputeRectangle2DCorners(r, corners);
                 const float lw = r.printThickness;
                 const Cad2DLineWeightMode lwm = r.printThicknessMode;
                 const uint64_t col = r.colorRGBA12;
@@ -4689,7 +4714,7 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
             Cad2DDouble2 corners[4]{};
-            ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+            ComputeRectangle2DCorners(r, corners);
             for (int i = 0; i < 4; ++i) include(corners[i].x, corners[i].y);
             selectedObjs.push_back(res);
             break;
@@ -4805,8 +4830,12 @@ void Cad2DCreateAssetFromSelection(DATASETTAB& tab) {
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             const auto& orig = *static_cast<const Cad2DRectangleRecordCPU*>(src.object);
             auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
-            m->centerX = orig.centerX; m->centerY = orig.centerY;
-            m->width = orig.width; m->height = orig.height;
+            m->controlPointType = orig.controlPointType;
+            if (orig.controlPointType == 1) {
+                m->corners = orig.corners;
+            } else {
+                m->centerSize = orig.centerSize;
+            }
             m->rotationRadians = orig.rotationRadians;
             m->printThickness = orig.printThickness; m->printThicknessMode = orig.printThicknessMode;
             m->lineType = orig.lineType; m->layerIndex = orig.layerIndex; m->propertyMode = orig.propertyMode;
@@ -5661,16 +5690,18 @@ void Cad2DGatherSnapPointsLocked(const DATASETTAB& tab, uint64_t container,
         }
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-            if (r.width <= 0.0 || r.height <= 0.0) break;
+            double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+            r.GetCenterAndSize(cx, cy, w, h);
+            if (w <= 0.0 || h <= 0.0) break;
             Cad2DDouble2 corners[4]{};
-            ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+            ComputeRectangle2DCorners(cx, cy, w, h, r.rotationRadians, corners);
             double minX = corners[0].x, maxX = corners[0].x, minY = corners[0].y, maxY = corners[0].y;
             for (int i = 1; i < 4; ++i) {
                 minX = (std::min)(minX, corners[i].x); maxX = (std::max)(maxX, corners[i].x);
                 minY = (std::min)(minY, corners[i].y); maxY = (std::max)(maxY, corners[i].y);
             }
             if (!g.NearBox(minX, minY, maxX, maxY)) break;
-            g.Offer(r.centerX, r.centerY, SnapKind::Center, 13, r.memoryID);
+            g.Offer(cx, cy, SnapKind::Center, 13, r.memoryID);
             for (int i = 0; i < 4; ++i) {
                 const Cad2DDouble2& a = corners[i];
                 const Cad2DDouble2& b = corners[(i + 1) & 3];
@@ -6765,10 +6796,19 @@ void PublishToolPreview(DATASETTAB& tab, double xCU, double yCU) {
         if (s.rectangleCreationHasFirstCorner.load(std::memory_order_acquire)) {
             const double x0 = s.rectangleCreationFirstXCU.load(std::memory_order_acquire);
             const double y0 = s.rectangleCreationFirstYCU.load(std::memory_order_acquire);
-            const double w = std::abs(xCU - x0), h = std::abs(yCU - y0);
-            if (w > 1.0e-6 && h > 1.0e-6) {
-                AppendRectangleLineRecords((x0 + xCU) * 0.5, (y0 + yCU) * 0.5, w, h, 0.0,
-                    1.0f, Cad2DLineWeightMode::ScreenPixel, kCad2DPreviewColorABGR, out->lines);
+            const uint8_t cpType = s.rectangleCreationControlPointType.load(std::memory_order_acquire);
+            if (cpType == 1) {
+                const double w = std::abs(xCU - x0), h = std::abs(yCU - y0);
+                if (w > 1.0e-6 && h > 1.0e-6) {
+                    AppendRectangleLineRecords((x0 + xCU) * 0.5, (y0 + yCU) * 0.5, w, h, 0.0,
+                        1.0f, Cad2DLineWeightMode::ScreenPixel, kCad2DPreviewColorABGR, out->lines);
+                }
+            } else {
+                const double w = 2.0 * std::abs(xCU - x0), h = 2.0 * std::abs(yCU - y0);
+                if (w > 1.0e-6 && h > 1.0e-6) {
+                    AppendRectangleLineRecords(x0, y0, w, h, 0.0,
+                        1.0f, Cad2DLineWeightMode::ScreenPixel, kCad2DPreviewColorABGR, out->lines);
+                }
             }
         }
     }
@@ -7307,9 +7347,9 @@ void Cad2DHandleSelectionClick(DATASETTAB& tab, double xCU, double yCU) {
             }
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-                if (r.width <= 0.0 || r.height <= 0.0) break;
+                if (!r.IsValidGeometry()) break;
                 Cad2DDouble2 corners[4]{};
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                ComputeRectangle2DCorners(r, corners);
                 for (int i = 0; i < 4; ++i) {
                     const Cad2DDouble2& a = corners[i];
                     const Cad2DDouble2& b = corners[(i + 1) & 3];
@@ -7578,9 +7618,9 @@ void Cad2DHandleMarqueeSelection(DATASETTAB& tab, double axCU, double ayCU, doub
             }
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-                if (r.width <= 0.0 || r.height <= 0.0) return false;
+                if (!r.IsValidGeometry()) return false;
                 Cad2DDouble2 corners[4]{};
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                ComputeRectangle2DCorners(r, corners);
                 return ConvexPolyMatchesBox2D(corners, 4, box, isCrossing);
             }
             case VishwakarmaStorage::ObjectType::Point2D: {
@@ -7819,9 +7859,9 @@ void CollectTrimExtendBoundariesLocked(const DATASETTAB& tab, const TabCad2DStor
         }
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-            if (r.width <= 0.0 || r.height <= 0.0) break;
+            if (!r.IsValidGeometry()) break;
             Cad2DDouble2 c[4]{};
-            ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, c);
+            ComputeRectangle2DCorners(r, c);
             for (int i = 0; i < 4; ++i) {
                 out.segments.push_back({ c[i].x, c[i].y, c[(i + 1) & 3].x, c[(i + 1) & 3].y, r.memoryID });
             }
@@ -8126,9 +8166,9 @@ bool FindNearestTrimTargetLocked(const DATASETTAB& tab, uint64_t container,
         case VishwakarmaStorage::ObjectType::Rectangle2D: {
             if (forExtend) break;
             const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-            if (r.width <= 0.0 || r.height <= 0.0) break;
+            if (!r.IsValidGeometry()) break;
             Cad2DDouble2 c[4]{};
-            ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, c);
+            ComputeRectangle2DCorners(r, c);
             for (uint32_t i = 0; i < 4; ++i) {
                 const double d = DistPointToSegment(xCU, yCU, c[i].x, c[i].y, c[(i + 1) & 3].x, c[(i + 1) & 3].y);
                 if (d < bestDist) { bestDist = d; out = { entry.objectType, entry.object, i }; }
@@ -8209,7 +8249,7 @@ void AppendTrimHoverPreview(DATASETTAB& tab, TabCad2DStorage& s, double xCU, dou
     case VishwakarmaStorage::ObjectType::Rectangle2D: {
         const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(target.obj);
         Cad2DDouble2 c[4]{};
-        ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, c);
+        ComputeRectangle2DCorners(r, c);
         const Cad2DDouble2& a = c[target.segIndex & 3];
         const Cad2DDouble2& b = c[(target.segIndex + 1) & 3];
         previewSeg({ a.x, a.y, b.x, b.y, r.memoryID });
@@ -8511,7 +8551,7 @@ void HandleTrim2DClick(DATASETTAB& tab, double xCU, double yCU) {
             } else {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(target.obj);
                 corners.resize(4);
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners.data());
+                ComputeRectangle2DCorners(r, corners.data());
                 lw = r.printThickness; lwm = r.printThicknessMode; col = r.colorRGBA12;
                 lt = r.lineType; li = r.layerIndex; pm = r.propertyMode;
             }
@@ -8960,26 +9000,28 @@ bool TransformPolygonGeometry(const Cad2DPolygonRecordCPU& r, const Cad2DTransfo
 
 bool TransformRectangleGeometry(const Cad2DRectangleRecordCPU& r, const Cad2DTransformParams& tp,
     double& ocx, double& ocy, double& ow, double& oh, double& orot) {
-    ocx = r.centerX; ocy = r.centerY; ow = r.width; oh = r.height; orot = r.rotationRadians;
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    r.GetCenterAndSize(cx, cy, w, h);
+    ocx = cx; ocy = cy; ow = w; oh = h; orot = r.rotationRadians;
     if (tp.kind == Cad2DTransformKind::Offset) {
-        const double dx = tp.p2x - r.centerX, dy = tp.p2y - r.centerY;
+        const double dx = tp.p2x - cx, dy = tp.p2y - cy;
         const double cr = std::cos(r.rotationRadians), sr = std::sin(r.rotationRadians);
         const double lx = std::abs(dx * cr + dy * sr);
         const double ly = std::abs(-dx * sr + dy * cr);
-        const double grow = (lx > r.width * 0.5 || ly > r.height * 0.5) ? 1.0 : -1.0;
-        ow = r.width + grow * 2.0 * tp.offsetDistance;
-        oh = r.height + grow * 2.0 * tp.offsetDistance;
+        const double grow = (lx > w * 0.5 || ly > h * 0.5) ? 1.0 : -1.0;
+        ow = w + grow * 2.0 * tp.offsetDistance;
+        oh = h + grow * 2.0 * tp.offsetDistance;
         return ow > 1.0e-6 && oh > 1.0e-6;
     }
-    const Cad2DPoint2D c = tp.map.Map(r.centerX, r.centerY);
+    const Cad2DPoint2D c = tp.map.Map(cx, cy);
     ocx = c.x; ocy = c.y;
     if (tp.kind == Cad2DTransformKind::Rotate) {
         orot = r.rotationRadians + tp.rotationDeltaRadians;
     } else if (tp.kind == Cad2DTransformKind::Mirror) {
         orot = 2.0 * tp.mirrorLineAngleRadians - r.rotationRadians;
     } else if (tp.kind == Cad2DTransformKind::Scale) {
-        ow = r.width * tp.scaleFactor;
-        oh = r.height * tp.scaleFactor;
+        ow = w * tp.scaleFactor;
+        oh = h * tp.scaleFactor;
         return ow > 1.0e-6 && oh > 1.0e-6;
     }
     return true;
@@ -9521,14 +9563,18 @@ void ApplyTransform2DToSelection(DATASETTAB& tab, Cad2DTransformKind kind,
                 if (!TransformRectangleGeometry(*r, tp, cx, cy, w, h, rot)) break;
                 if (tp.makesCopy) {
                     auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
-                    c->centerX = cx; c->centerY = cy; c->width = w; c->height = h; c->rotationRadians = rot;
+                    c->controlPointType = r->controlPointType;
+                    if (c->controlPointType == 1) c->corners = r->corners;
+                    c->SetFromCenterAndSize(cx, cy, w, h);
+                    c->rotationRadians = rot;
                     c->printThickness = r->printThickness; c->printThicknessMode = r->printThicknessMode;
                     c->lineType = r->lineType; c->layerIndex = r->layerIndex; c->propertyMode = r->propertyMode;
                     c->colorRGBA12 = r->colorRGBA12; c->schemaVersion = r->schemaVersion;
                     appendCopy(VishwakarmaStorage::ObjectType::Rectangle2D, c);
                 } else {
                     RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Rectangle2D);
-                    r->centerX = cx; r->centerY = cy; r->width = w; r->height = h; r->rotationRadians = rot;
+                    r->SetFromCenterAndSize(cx, cy, w, h);
+                    r->rotationRadians = rot;
                     emitModify(VishwakarmaStorage::ObjectType::Rectangle2D, r);
                 }
                 break;
@@ -10061,7 +10107,10 @@ void CloneAndTransform2DObjectLocked(DATASETTAB& tab, uint64_t container, uint64
         double cx, cy, w, h, rot;
         if (!TransformRectangleGeometry(r, tp, cx, cy, w, h, rot)) break;
         auto* c = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
-        c->centerX = cx; c->centerY = cy; c->width = w; c->height = h; c->rotationRadians = rot;
+        c->controlPointType = r.controlPointType;
+        if (c->controlPointType == 1) c->corners = r.corners;
+        c->SetFromCenterAndSize(cx, cy, w, h);
+        c->rotationRadians = rot;
         c->printThickness = r.printThickness; c->printThicknessMode = r.printThicknessMode;
         c->lineType = r.lineType; c->layerIndex = r.layerIndex; c->propertyMode = r.propertyMode;
         c->colorRGBA12 = r.colorRGBA12; c->schemaVersion = r.schemaVersion;
@@ -10325,7 +10374,7 @@ void Cad2DBeginArray2D(DATASETTAB& tab) {
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(res.object);
                 Cad2DDouble2 c[4]{};
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, c);
+                ComputeRectangle2DCorners(r, c);
                 for (int i = 0; i < 4; ++i) include(c[i].x, c[i].y);
                 break;
             }
@@ -10623,9 +10672,9 @@ bool MatchEntryEnclosedInBox2D(const StoredObject2D& entry, const Cad2DBox2D& bo
     }
     case VishwakarmaStorage::ObjectType::Rectangle2D: {
         const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-        if (r.width <= 0.0 || r.height <= 0.0) return false;
+        if (!r.IsValidGeometry()) return false;
         Cad2DDouble2 corners[4]{};
-        ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+        ComputeRectangle2DCorners(r, corners);
         return ConvexPolyMatchesBox2D(corners, 4, box, false);
     }
     case VishwakarmaStorage::ObjectType::Point2D: {
@@ -10719,30 +10768,32 @@ bool StretchPolylineGeometry(const Cad2DPolylineRecordCPU& r, const Cad2DBox2D& 
 bool StretchRectangleGeometry(const Cad2DRectangleRecordCPU& r, const Cad2DBox2D& box,
     double dx, double dy, bool translateOnly,
     double& ocx, double& ocy, double& ow, double& oh, double& orot) {
-    if (r.width <= 0.0 || r.height <= 0.0) return false;
-    ocx = r.centerX; ocy = r.centerY; ow = r.width; oh = r.height; orot = r.rotationRadians;
+    double rcx = 0.0, rcy = 0.0, rw = 0.0, rh = 0.0;
+    r.GetCenterAndSize(rcx, rcy, rw, rh);
+    if (rw <= 0.0 || rh <= 0.0) return false;
+    ocx = rcx; ocy = rcy; ow = rw; oh = rh; orot = r.rotationRadians;
     if (translateOnly) {
-        ocx = r.centerX + dx;
-        ocy = r.centerY + dy;
+        ocx = rcx + dx;
+        ocy = rcy + dy;
         return true;
     }
     Cad2DDouble2 corners[4]{};
-    ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+    ComputeRectangle2DCorners(rcx, rcy, rw, rh, r.rotationRadians, corners);
     uint32_t mask = 0;
     for (uint32_t i = 0; i < 4; ++i) {
         if (PointInBox2D(corners[i].x, corners[i].y, box)) mask |= (1u << i);
     }
     if (mask == 0) return false;
     if (mask == 0xFu) {
-        ocx = r.centerX + dx;
-        ocy = r.centerY + dy;
+        ocx = rcx + dx;
+        ocy = rcy + dy;
         return true;
     }
     if (mask == 0x5u || mask == 0xAu) {
         // Two diagonally opposite corners: translate only if center is also inside.
-        if (!PointInBox2D(r.centerX, r.centerY, box)) return false;
-        ocx = r.centerX + dx;
-        ocy = r.centerY + dy;
+        if (!PointInBox2D(rcx, rcy, box)) return false;
+        ocx = rcx + dx;
+        ocy = rcy + dy;
         return true;
     }
 
@@ -10750,10 +10801,10 @@ bool StretchRectangleGeometry(const Cad2DRectangleRecordCPU& r, const Cad2DBox2D
     const double s = std::sin(r.rotationRadians);
     const double dU = dx * c + dy * s;
     const double dV = -dx * s + dy * c;
-    double uLo = -r.width * 0.5;
-    double uHi = r.width * 0.5;
-    double vLo = -r.height * 0.5;
-    double vHi = r.height * 0.5;
+    double uLo = -rw * 0.5;
+    double uHi = rw * 0.5;
+    double vLo = -rh * 0.5;
+    double vHi = rh * 0.5;
 
     switch (mask) {
     // 2 adjacent corners (1 edge): move that edge along its normal local axis.
@@ -10779,8 +10830,8 @@ bool StretchRectangleGeometry(const Cad2DRectangleRecordCPU& r, const Cad2DBox2D
     if (newW <= 1.0e-6 || newH <= 1.0e-6) return false;
     const double midU = 0.5 * (uLo + uHi);
     const double midV = 0.5 * (vLo + vHi);
-    ocx = r.centerX + midU * c - midV * s;
-    ocy = r.centerY + midU * s + midV * c;
+    ocx = rcx + midU * c - midV * s;
+    ocy = rcy + midU * s + midV * c;
     ow = newW;
     oh = newH;
     return true;
@@ -11012,9 +11063,9 @@ bool FinalizeStretch2DWindow(DATASETTAB& tab, double axCU, double ayCU, double b
             }
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-                if (r.width > 0.0 && r.height > 0.0) {
+                if (r.IsValidGeometry()) {
                     Cad2DDouble2 corners[4]{};
-                    ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                    ComputeRectangle2DCorners(r, corners);
                     bool anyIn = false;
                     for (int i = 0; i < 4; ++i) {
                         if (PointInBox2D(corners[i].x, corners[i].y, box)) { anyIn = true; break; }
@@ -11380,7 +11431,8 @@ void ApplyStretch2D(DATASETTAB& tab, double dx, double dy) {
                 double cx, cy, w, h, rot;
                 if (!StretchRectangleGeometry(*r, box, dx, dy, t.translateOnly, cx, cy, w, h, rot)) break;
                 RecordObjectChange(tab, r->memoryID, TransactionOpType::Update, VishwakarmaStorage::ObjectType::Rectangle2D);
-                r->centerX = cx; r->centerY = cy; r->width = w; r->height = h; r->rotationRadians = rot;
+                r->SetFromCenterAndSize(cx, cy, w, h);
+                r->rotationRadians = rot;
                 emitModify(VishwakarmaStorage::ObjectType::Rectangle2D, r);
                 break;
             }
@@ -11903,9 +11955,11 @@ ResolvedNumeric2D ResolveNumericPoint2D(const DATASETTAB& tab, const Cad2DNumeri
             res.label0 = "W:";
             if (!res.slotValid[0] || std::abs(v0) <= 1.0e-6) { res.slotValid[0] = false; return res; }
             {
-                const double signedW = (v0 > 0.0 && hoverX < ctx.anchorX) ? -v0 : v0;
-                res.xCU = ctx.anchorX + signedW;
-                res.yCU = (std::abs(hoverY - ctx.anchorY) > 1.0e-6) ? hoverY : (ctx.anchorY + std::abs(v0));
+                const uint8_t cpType = s.rectangleCreationControlPointType.load(std::memory_order_acquire);
+                const double span = (cpType == 1) ? v0 : (v0 * 0.5);
+                const double signedSpan = (span > 0.0 && hoverX < ctx.anchorX) ? -span : span;
+                res.xCU = ctx.anchorX + signedSpan;
+                res.yCU = (std::abs(hoverY - ctx.anchorY) > 1.0e-6) ? hoverY : (ctx.anchorY + std::abs(span));
             }
             res.valid = true;
             return res;
@@ -12450,9 +12504,12 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(src.object);
                 auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DRectangleRecordCPU();
-                const Cad2DPoint2D c = mapPoint(r.centerX, r.centerY);
-                m->centerX = c.x; m->centerY = c.y;
-                m->width = r.width * absX; m->height = r.height * absY;
+                double rcx = 0.0, rcy = 0.0, rw = 0.0, rh = 0.0;
+                r.GetCenterAndSize(rcx, rcy, rw, rh);
+                const Cad2DPoint2D c = mapPoint(rcx, rcy);
+                m->controlPointType = r.controlPointType;
+                if (m->controlPointType == 1) m->corners = r.corners;
+                m->SetFromCenterAndSize(c.x, c.y, rw * absX, rh * absY);
                 m->rotationRadians = mapRotationRadians(r.rotationRadians);
                 m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
                 m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
@@ -13470,7 +13527,7 @@ void Cad2DZoomToExtents(DATASETTAB& tab, bool selectedOnly) {
             case VishwakarmaStorage::ObjectType::Rectangle2D: {
                 const auto& r = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
                 Cad2DDouble2 corners[4]{};
-                ComputeRectangle2DCorners(r.centerX, r.centerY, r.width, r.height, r.rotationRadians, corners);
+                ComputeRectangle2DCorners(r, corners);
                 for (int i = 0; i < 4; ++i) include(corners[i].x, corners[i].y);
                 break;
             }

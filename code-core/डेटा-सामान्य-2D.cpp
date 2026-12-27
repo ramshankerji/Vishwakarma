@@ -297,10 +297,18 @@ bool Cad2DArcRecordCPU::encode(std::vector<uint8_t>& payload, std::string* error
 
 bool Cad2DRectangleRecordCPU::encode(std::vector<uint8_t>& payload, std::string* errorMessage) const {
     pbv::Rectangle2D message;
-    message.set_center_x(centerX);
-    message.set_center_y(centerY);
-    message.set_width(width);
-    message.set_height(height);
+    message.set_control_point_type(controlPointType);
+    if (controlPointType == 1) {
+        message.set_corner1_x(corners.corner1X);
+        message.set_corner1_y(corners.corner1Y);
+        message.set_corner2_x(corners.corner2X);
+        message.set_corner2_y(corners.corner2Y);
+    } else {
+        message.set_center_x(centerSize.centerX);
+        message.set_center_y(centerSize.centerY);
+        message.set_width(centerSize.width);
+        message.set_height(centerSize.height);
+    }
     message.set_rotation_radians(rotationRadians);
     message.set_line_weight(printThickness);
     message.set_line_weight_mode(static_cast<uint32_t>(printThicknessMode));
@@ -541,10 +549,18 @@ bool Cad2DRectangleRecordCPU::decode(const std::vector<uint8_t>& payload) {
     pbv::Rectangle2D message;
     if (!ParseMessage(payload, message)) return false;
 
-    centerX = message.center_x();
-    centerY = message.center_y();
-    width = message.width();
-    height = message.height();
+    controlPointType = (message.control_point_type() == 1u) ? 1u : 0u;
+    if (controlPointType == 1u) {
+        corners.corner1X = message.corner1_x();
+        corners.corner1Y = message.corner1_y();
+        corners.corner2X = message.corner2_x();
+        corners.corner2Y = message.corner2_y();
+    } else {
+        centerSize.centerX = message.center_x();
+        centerSize.centerY = message.center_y();
+        centerSize.width = message.width();
+        centerSize.height = message.height();
+    }
     rotationRadians = message.rotation_radians();
     printThickness = message.line_weight() > 0.0f ? message.line_weight() : 0.25f;
     printThicknessMode = ReadPrintThicknessMode(message.line_weight_mode());
@@ -552,7 +568,7 @@ bool Cad2DRectangleRecordCPU::decode(const std::vector<uint8_t>& payload) {
     layerIndex = static_cast<uint16_t>(message.layer_index());
     propertyMode = message.property_mode();
     colorRGBA12 = DecodeColorRGBA12(message.color_rgba12(), message.color_abgr());
-    return width > 0.0 && height > 0.0;
+    return IsValidGeometry();
 }
 
 bool Cad2DPointRecordCPU::decode(const std::vector<uint8_t>& payload) {
@@ -1268,23 +1284,100 @@ const PropertyFieldDescriptor kArc2DFields[] = {
     CAD2D_STROKED_STYLE_FIELDS(Cad2DArcRecordCPU),
 };
 
+const PropertyEnumOption kRectangleControlPointTypeOptions[] = {
+    { 0u, UITextID::PropRectCenterSize },
+    { 1u, UITextID::PropRectOppositeCorners },
+};
+
+bool CrossRectangle2D(const double* values, uint8_t count, uint8_t editIndex, double newValue) {
+    double f[kMaxPropertyFieldsPerType];
+    for (uint8_t i = 0; i < count && i < kMaxPropertyFieldsPerType; ++i) f[i] = values[i];
+    if (editIndex < count && editIndex < kMaxPropertyFieldsPerType) f[editIndex] = newValue;
+    // Indices 5..8 are Point1X, Point1Y, Point2X, Point2Y (active when ControlPointType == 1).
+    if (editIndex >= 5 && editIndex <= 8) {
+        return std::abs(f[7] - f[5]) > kMinPositive && std::abs(f[8] - f[6]) > kMinPositive;
+    }
+    return true;
+}
+
 const PropertyFieldDescriptor kRectangle2DFields[] = {
+    { PropertyID::ControlPointType, UITextID::PropControlPointType,
+        [](const META_DATA* o) -> double { return static_cast<double>(static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType); },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->ConvertControlPointType(static_cast<uint8_t>(v)); },
+        PropertyFieldKind::Enum, 0.0, 1.0, kRectangleControlPointTypeOptions,
+        static_cast<uint8_t>(std::size(kRectangleControlPointTypeOptions)) },
     { PropertyID::CenterX, UITextID::PropCenterX,
-        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->centerX; },
-        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerX = v; },
-        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+        [](const META_DATA* o) -> double {
+            double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+            static_cast<const Cad2DRectangleRecordCPU*>(o)->GetCenterAndSize(cx, cy, w, h);
+            return cx;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerSize.centerX = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 0; } },
     { PropertyID::CenterY, UITextID::PropCenterY,
-        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->centerY; },
-        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerY = v; },
-        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit },
+        [](const META_DATA* o) -> double {
+            double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+            static_cast<const Cad2DRectangleRecordCPU*>(o)->GetCenterAndSize(cx, cy, w, h);
+            return cy;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerSize.centerY = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 0; } },
     { PropertyID::SizeX, UITextID::PropSizeX,
-        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->width; },
-        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->width = v; },
-        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+        [](const META_DATA* o) -> double {
+            double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+            static_cast<const Cad2DRectangleRecordCPU*>(o)->GetCenterAndSize(cx, cy, w, h);
+            return w;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerSize.width = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 0; } },
     { PropertyID::SizeY, UITextID::PropSizeY,
-        [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->height; },
-        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->height = v; },
-        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit },
+        [](const META_DATA* o) -> double {
+            double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+            static_cast<const Cad2DRectangleRecordCPU*>(o)->GetCenterAndSize(cx, cy, w, h);
+            return h;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->centerSize.height = v; },
+        PropertyFieldKind::Real, kMinPositive, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 0; } },
+    { PropertyID::Point1X, UITextID::PropPoint1X,
+        [](const META_DATA* o) -> double {
+            const auto* r = static_cast<const Cad2DRectangleRecordCPU*>(o);
+            if (r->controlPointType == 1) return r->corners.corner1X;
+            return r->centerSize.centerX - r->centerSize.width * 0.5;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->corners.corner1X = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 1; } },
+    { PropertyID::Point1Y, UITextID::PropPoint1Y,
+        [](const META_DATA* o) -> double {
+            const auto* r = static_cast<const Cad2DRectangleRecordCPU*>(o);
+            if (r->controlPointType == 1) return r->corners.corner1Y;
+            return r->centerSize.centerY - r->centerSize.height * 0.5;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->corners.corner1Y = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 1; } },
+    { PropertyID::Point2X, UITextID::PropPoint2X,
+        [](const META_DATA* o) -> double {
+            const auto* r = static_cast<const Cad2DRectangleRecordCPU*>(o);
+            if (r->controlPointType == 1) return r->corners.corner2X;
+            return r->centerSize.centerX + r->centerSize.width * 0.5;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->corners.corner2X = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 1; } },
+    { PropertyID::Point2Y, UITextID::PropPoint2Y,
+        [](const META_DATA* o) -> double {
+            const auto* r = static_cast<const Cad2DRectangleRecordCPU*>(o);
+            if (r->controlPointType == 1) return r->corners.corner2Y;
+            return r->centerSize.centerY + r->centerSize.height * 0.5;
+        },
+        [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->corners.corner2Y = v; },
+        PropertyFieldKind::Real, kNoMinLimit, kNoMaxLimit, nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+        [](const META_DATA* o) -> bool { return static_cast<const Cad2DRectangleRecordCPU*>(o)->controlPointType == 1; } },
     { PropertyID::RotationZ, UITextID::PropRotationZ,
         [](const META_DATA* o) -> double { return static_cast<const Cad2DRectangleRecordCPU*>(o)->rotationRadians * 180.0 / kPi; },
         [](META_DATA* o, double v) { static_cast<Cad2DRectangleRecordCPU*>(o)->rotationRadians = v * kPi / 180.0; },
@@ -1843,7 +1936,7 @@ extern const PropertyTypeDescriptor kArc2DPropertyTable = {
     ObjectType::Arc2D, kArc2DFields, static_cast<uint8_t>(std::size(kArc2DFields)), nullptr, { 0, 0 }, 0
 };
 extern const PropertyTypeDescriptor kRectangle2DPropertyTable = {
-    ObjectType::Rectangle2D, kRectangle2DFields, static_cast<uint8_t>(std::size(kRectangle2DFields)), nullptr, { 0, 0 }, 0
+    ObjectType::Rectangle2D, kRectangle2DFields, static_cast<uint8_t>(std::size(kRectangle2DFields)), CrossRectangle2D, { 0, 0 }, 0
 };
 extern const PropertyTypeDescriptor kPoint2DPropertyTable = {
     ObjectType::Point2D, kPoint2DFields, static_cast<uint8_t>(std::size(kPoint2DFields)), nullptr, { 0, 0 }, 0

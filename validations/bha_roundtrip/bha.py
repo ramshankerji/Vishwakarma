@@ -43,7 +43,7 @@ ASSET_2D_TYPES = ("Asset2DDefinition", "Asset2DInsert")
 DEFAULT_SCHEMA_VERSION = {
     "Folder": 1, "Page2D": 1, "Scene3D": 1,
     "Line2D": 2, "Polyline2D": 3, "Polygon2D": 2, "Text2D": 2, "Circle2D": 2,
-    "Rectangle2D": 2, "Point2D": 2,
+    "Rectangle2D": 3, "Point2D": 2,
     "Ellipse2D": 3, "Arc2D": 3,          # v2 rotation_radians; v3 style/layer/color_rgba12
     "Layer2D": 1, "Dimension2D": 1, "Leader2D": 1,
     "Asset2DDefinition": 1, "Asset2DInsert": 2,   # v2 added scale/rotation
@@ -90,7 +90,10 @@ SCHEMAS = {
                     5: ("rotation_radians", "f64"), 6: ("line_weight", "f32"),
                     7: ("line_weight_mode", "u32"), 8: ("color_abgr", "u32"),
                     9: ("line_type", "u32"), 10: ("layer_index", "u32"),
-                    11: ("property_mode", "u32"), 12: ("color_rgba12", "u64")},
+                    11: ("property_mode", "u32"), 12: ("color_rgba12", "u64"),
+                    13: ("control_point_type", "u32"),
+                    14: ("corner1_x", "f64"), 15: ("corner1_y", "f64"),
+                    16: ("corner2_x", "f64"), 17: ("corner2_y", "f64")},
     "Point2D": {1: ("x", "f64"), 2: ("y", "f64"), 3: ("size_px", "f32"),
                 4: ("color_abgr", "u32"), 5: ("layer_index", "u32"),
                 6: ("property_mode", "u32"), 7: ("color_rgba12", "u64")},

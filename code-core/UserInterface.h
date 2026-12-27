@@ -488,6 +488,8 @@ constexpr UIActionGroupNames topUIActionSubGroupNames[] = {
 };
 constexpr size_t TotalTopUIActionSubGroups = std::size(topUIActionSubGroupNames);
 
+constexpr uint32_t kIconRibbonDropdown = 14u; // Dedicated chevron icon for ribbon split-button dropdowns.
+
 /* Snap icons (website/static/SVGIcons). Named here rather than reached through UIIconForCommand
 because a snap kind means the same thing in both worlds and looks the same in both: SNAP2D_END and
 SNAP3D_END are different commands writing different masks, but one Endpoint icon serves both. */
@@ -622,7 +624,7 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_POLYLINE,       UITextID::CREATE_POLYLINE, UIIconForCommand(Commands::CREATE_POLYLINE), 1, 3, 1, 0, true, true, 1 , 5 },
     //Polygon Dropdown: Triangle, Rectangle, Pentagon, Hexagon, Heptagon, Octagon.
     { Commands::CREATE_POLYGON,        UITextID::CREATE_POLYGON, U'x', 1, 3, 2, 0, true, true, 1 , 5 },
-    { Commands::CREATE_RECTANGLE,      UITextID::CREATE_RECTANGLE, UIIconForCommand(Commands::CREATE_RECTANGLE), 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_RECTANGLE,      UITextID::CREATE_RECTANGLE, UIIconForCommand(Commands::CREATE_RECTANGLE), 2, 3, 0, 1, true, true, 1 , 5 },
     { Commands::CREATE_POINT,          UITextID::CREATE_POINT, UIIconForCommand(Commands::CREATE_POINT), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_LAYER2D,        UITextID::CREATE_LAYER2D, UIIconForCommand(Commands::CREATE_LAYER2D), 1, 3, 2, 0, true, true, 1 , 5 },
     { Commands::CREATE_CIRCLE,         UITextID::CREATE_CIRCLE, UIIconForCommand(Commands::CREATE_CIRCLE), 1, 3, 0, 0, true, true, 1 , 5 },
@@ -636,10 +638,8 @@ constexpr UIControlDefinition AllUIControls[] = {
     { Commands::CREATE_DIMENSION,       UITextID::CREATE_DIMENSION, UIIconForCommand(Commands::CREATE_DIMENSION), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_LEADER,          UITextID::CREATE_LEADER, UIIconForCommand(Commands::CREATE_LEADER), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_RADIUS,          UITextID::CREATE_RADIUS, UIIconForCommand(Commands::CREATE_RADIUS), 1, 3, 2, 0, true, true, 1 , 5 },
-    { Commands::CREATE_BLOCK,           UITextID::CREATE_BLOCK, U'x', 1, 3, 0, 0, true, false, 1 , 5 },
-    { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, UIIconForCommand(Commands::CREATE_CLOUD), 1, 3, 1, 0, true, true, 1 , 5 },
-
-    { Commands::CREATE_HATCH,           UITextID::CREATE_HATCH, UIIconForCommand(Commands::CREATE_HATCH), 1, 3, 2, 0, true, true, 1 , 5 },
+    { Commands::CREATE_CLOUD,           UITextID::CREATE_CLOUD, UIIconForCommand(Commands::CREATE_CLOUD), 1, 3, 0, 0, true, true, 1 , 5 },
+    { Commands::CREATE_HATCH,           UITextID::CREATE_HATCH, UIIconForCommand(Commands::CREATE_HATCH), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_ARRAY,           UITextID::CREATE_ARRAY, UIIconForCommand(Commands::CREATE_ARRAY), 1, 3, 0, 0, true, true, 1 , 5 },
     { Commands::CREATE_GRID2D,          UITextID::CREATE_GRID2D, UIIconForCommand(Commands::CREATE_GRID2D), 1, 3, 1, 0, true, true, 1 , 5 },
     { Commands::CREATE_TABLE,           UITextID::CREATE_TABLE, UIIconForCommand(Commands::CREATE_TABLE), 1, 3, 2, 0, true, true, 1 , 5 },
@@ -926,11 +926,31 @@ constexpr UIControlDefinition AllUIControls[] = {
 
 constexpr size_t TotalUIControls = std::size(AllUIControls);
 
+// Compile-time menu items for ribbon split-button dropdown triggers (type == 2, zIndex == 1).
+// Items sharing the same parentAction MUST be grouped contiguously so PrecomputeTopRibbonLayout
+// builds an O(1) (start, count) slice with zero per-frame scans. First item = default on startup.
+struct UIDropdownItemDefinition {
+    Commands parentAction; // Trigger button in AllUIControls.
+    Commands action;       // Sub-command dispatched when this item is selected.
+    UITextID nameStringID; // Localized item label shown inside the dropdown popup.
+    char32_t iconChar;     // Dedicated SVG icon codepoint for this dropdown item.
+};
+
+constexpr UIDropdownItemDefinition AllUIDropdownItems[] = {
+    { Commands::CREATE_RECTANGLE, Commands::CREATE_RECTANGLE_CENTER,  UITextID::CREATE_RECTANGLE_CENTER,  UIIconForCommand(Commands::CREATE_RECTANGLE_CENTER)  },
+    { Commands::CREATE_RECTANGLE, Commands::CREATE_RECTANGLE_CORNERS, UITextID::CREATE_RECTANGLE_CORNERS, UIIconForCommand(Commands::CREATE_RECTANGLE_CORNERS) },
+};
+constexpr size_t TotalUIDropdownItems = std::size(AllUIDropdownItems);
+
 struct UITopRibbonControlLayout {
     float x = 0.0f;
     float y = 0.0f;
     float width = 0.0f;
     float height = 0.0f;
+    float dropdownPopupWidthPx = 0.0f; // Precomputed popup width (0 when not a split dropdown).
+    int16_t dropdownItemStart = -1;    // Contiguous start index into AllUIDropdownItems, or -1.
+    uint8_t dropdownItemCount = 0;     // Number of items in AllUIDropdownItems for this control.
+    uint8_t dropdownSlotIndex = 0;     // Direct O(1) index into SingleUIWindow::ribbonDropdownSelectedOffset[].
 };
 
 struct UITopRibbonActionGroupLayout {
@@ -966,7 +986,8 @@ struct UITopRibbonLayout {
     float textHeightPx = 0.0f;
     float iconReservedWidthPx = 0.0f;
     float textStartOffsetPx = 0.0f;
-    float textEndInsetPx = 0.0f;
+    float textEndInsetPx = 6.0f;
+    float dropdownZoneWidthPx = 0.0f;
     float buttonGapPx = 0.0f;
     float tabBarHeightPx = 0.0f;
     float internalTabBarY = 0.0f;

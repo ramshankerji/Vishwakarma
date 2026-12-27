@@ -1106,6 +1106,7 @@ static void ProcessPropertyEditCommands(DATASETTAB* myTab) {
         if (outFieldIndex == kInvalidPropertyFieldIndex) return false;
         const PropertyFieldDescriptor& fd = outTable->fields[outFieldIndex];
         if (!fd.IsWritable()) return false;
+        if (fd.isVisible && !fd.isVisible(target.object)) return false;
         if (cmd.isStringValue) {
             return ValidatePropertyStringEdit(*outTable, outFieldIndex, cmd.stringValue);
         }
@@ -3499,7 +3500,7 @@ void विश्वकर्मा(uint64_t tabID) { //Main logic/engineering t
                 Cad2DBeginPolygonCreation(*myTab);
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
-                Cad2DBeginRectangleCreation(*myTab);
+                Cad2DBeginRectangleCreation(*myTab, static_cast<uint8_t>(nextWorkTODO.x == 1 ? 1 : 0));
             } else if (nextWorkTODO.actionType == ACTION_TYPE::BEGIN_POINT_CREATION2D) {
                 CancelPrimitive3DPlacement(*myTab);
                 Cad2DBeginPointCreation(*myTab);

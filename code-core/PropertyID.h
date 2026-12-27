@@ -76,7 +76,8 @@ enum class PropertyID : uint32_t {
     SegmentCount  = 1080,
     WidthMM       = 1090,
     HeightMM      = 1091,
-    IsClosed      = 1092,
+    IsClosed         = 1092,
+    ControlPointType = 1093,
 
     // 2000 - 2999: 2D Annotation & Assets.
     TextContent       = 2001,

@@ -480,6 +480,7 @@ void PrecomputeTopRibbonLayout(UITopRibbonLayout& layout, float monitorDPIX, flo
     layout.iconReservedWidthPx = layout.iconSizePx + 4.0f;
     layout.textStartOffsetPx = layout.iconReservedWidthPx + 4.0f;
     layout.textEndInsetPx = 6.0f;
+    layout.dropdownZoneWidthPx = std::max(14.0f, std::round(layout.iconSizePx * 0.72f));
     layout.buttonGapPx = UI_BUTTON_GAP_MM * pixelsPerMMx;
     layout.tabBarHeightPx = std::round(UI_TAB_BAR_HEIGHT_MM * pixelsPerMMy);
     layout.roundedCornerRadiusPx = std::max(1.0f, std::round(UI_BUTTON_CORNER_RADIUS_MM * pixelsPerMMy));
@@ -517,6 +518,8 @@ void PrecomputeTopRibbonLayout(UITopRibbonLayout& layout, float monitorDPIX, flo
     float contentRight = currentX;
     int activeSubGroupIndex = -1;
     size_t activeSubGroupRun = 0;
+    uint8_t nextDropdownSlot = 0;
+    constexpr float kDropdownPopupPadX = 6.0f;
 
     for (size_t i = 0; i < TotalUIControls; ++i) {
         const UIControlDefinition& ctrl = AllUIControls[i];
@@ -553,11 +556,63 @@ void PrecomputeTopRibbonLayout(UITopRibbonLayout& layout, float monitorDPIX, flo
                 MeasureUIStringWidth(label, layout.uiTextScale) + layout.textEndInsetPx;
             btnWidth = std::max(btnWidth, contentWidth);
         }
+        int16_t dropItemStart = -1;
+        uint8_t dropItemCount = 0;
+        uint8_t dropSlotIndex = 0;
+        float dropPopupWidthPx = 0.0f;
+        if (ctrl.type == 2 && ctrl.zIndex == 1) {
+            for (size_t d = 0; d < TotalUIDropdownItems; ++d) {
+                if (AllUIDropdownItems[d].parentAction == ctrl.action) {
+                    if (dropItemStart < 0) {
+                        dropItemStart = static_cast<int16_t>(d);
+                    }
+                    ++dropItemCount;
+                } else if (dropItemStart >= 0) {
+#ifdef _DEBUG
+                    for (size_t rest = d + 1; rest < TotalUIDropdownItems; ++rest) {
+                        if (AllUIDropdownItems[rest].parentAction == ctrl.action) {
+                            std::cout << "[ui][warn] AllUIDropdownItems entries for action "
+                                      << static_cast<uint32_t>(ctrl.action)
+                                      << " must be contiguous.\n";
+                            break;
+                        }
+                    }
+#endif
+                    break;
+                }
+            }
+            if (dropItemCount > 0) {
+                btnWidth += layout.dropdownZoneWidthPx;
+                if (nextDropdownSlot < SingleUIWindow::kMaxRibbonDropdownSelections) {
+                    dropSlotIndex = nextDropdownSlot++;
+                } else {
+#ifdef _DEBUG
+                    std::cout << "[ui][warn] Ribbon dropdown slot capacity ("
+                              << SingleUIWindow::kMaxRibbonDropdownSelections << ") exceeded.\n";
+#endif
+                    dropItemStart = -1;
+                    dropItemCount = 0;
+                }
+                if (dropItemCount > 0) {
+                    dropPopupWidthPx = btnWidth;
+                    for (uint8_t k = 0; k < dropItemCount; ++k) {
+                        const char32_t* itemLabel =
+                            LocalizedUIString(AllUIDropdownItems[dropItemStart + k].nameStringID);
+                        const float w = kDropdownPopupPadX + layout.iconReservedWidthPx + 4.0f +
+                            MeasureUIStringWidth(itemLabel, layout.uiTextScale) + kDropdownPopupPadX + 10.0f;
+                        dropPopupWidthPx = std::max(dropPopupWidthPx, w);
+                    }
+                }
+            }
+        }
         if (ctrl.noOfVerticalSlots > 1) {
             btnY += ctrl.verticalSlotNo * (layout.buttonHeightPx + 1.0f);
         }
 
-        layout.controls[i] = { currentX, btnY, btnWidth, layout.buttonHeightPx };
+        layout.controls[i] = {
+            currentX, btnY, btnWidth, layout.buttonHeightPx,
+            dropPopupWidthPx, dropItemStart, dropItemCount, dropSlotIndex
+        };
         verticalSlotMaxSize = std::max(verticalSlotMaxSize, btnWidth);
 
         const bool endOfColumn = (i + 1 == TotalUIControls) || (AllUIControls[i + 1].verticalSlotNo == 0);
@@ -1061,6 +1116,7 @@ constexpr char32_t kWindowMinimizeCodepoint = SVGIconRenderer::IconForID(10u);
 constexpr char32_t kWindowMaximizeCodepoint = SVGIconRenderer::IconForID(11u);
 constexpr char32_t kWindowRestoreCodepoint = SVGIconRenderer::IconForID(12u);
 constexpr char32_t kWindowCloseCodepoint = SVGIconRenderer::IconForID(13u);
+constexpr char32_t kRibbonDropdownIconCodepoint = SVGIconRenderer::IconForID(kIconRibbonDropdown);
 
 std::atomic<uint64_t> g_splashOverlayStartTick{ 0 };
 
@@ -1262,11 +1318,44 @@ static UITextID SnapMarkerLabelForKind(SnapKind kind) {
     }
 }
 
+struct RibbonDropdownPopupMetrics {
+    const UIDropdownItemDefinition* items = nullptr;
+    uint8_t itemCount = 0;
+    uint8_t slotIndex = 0;
+    float dropX = 0.0f;
+    float dropY = 0.0f;
+    float popupW = 0.0f;
+    float popupH = 0.0f;
+    float itemH = 0.0f;
+    float padX = 6.0f;
+    float padY = 4.0f;
+};
+
+static RibbonDropdownPopupMetrics ComputeRibbonDropdownPopup(
+    const SingleUIWindow& window, const UITopRibbonLayout& layout, float viewportW, float viewportH) {
+    RibbonDropdownPopupMetrics m{};
+    if (window.activeDropdownAction == Commands::INVALID) return m;
+    const int16_t ctrlIdx = window.activeDropdownControlIndex;
+    if (ctrlIdx < 0 || static_cast<size_t>(ctrlIdx) >= TotalUIControls) return m;
+    const UITopRibbonControlLayout& ctrlLayout = layout.controls[ctrlIdx];
+    if (ctrlLayout.dropdownItemCount == 0 || ctrlLayout.dropdownItemStart < 0) return m;
+
+    m.items = &AllUIDropdownItems[ctrlLayout.dropdownItemStart];
+    m.itemCount = ctrlLayout.dropdownItemCount;
+    m.slotIndex = ctrlLayout.dropdownSlotIndex;
+    m.itemH = std::max(layout.buttonHeightPx + 4.0f, layout.iconSizePx + 8.0f);
+    m.popupW = std::min(ctrlLayout.dropdownPopupWidthPx, std::max(40.0f, viewportW - 4.0f));
+    m.popupH = static_cast<float>(m.itemCount) * m.itemH + 2.0f * m.padY;
+    m.dropX = std::clamp(window.activeDropdownAnchorX, 2.0f, std::max(2.0f, viewportW - m.popupW - 2.0f));
+    m.dropY = std::clamp(window.activeDropdownAnchorY + 2.0f, 2.0f, std::max(2.0f, viewportH - m.popupH - 2.0f));
+    return m;
+}
+
 // Portable half of RenderUIOverlay (UserInterface-<Platform>.cpp): lays out and hit-tests every
 // widget (tab bands, ribbon, data tree, property pane, cursor icons), fills ctx with the frame's
 // UI geometry and emits UIActions. The caller binds the pipeline and draws ctx afterwards.
 void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI& uiRes,
-    UITopRibbonLayout& topRibbonLayout, float monitorDPIX, float monitorDPIY, const UIInput& input,
+    UITopRibbonLayout& topRibbonLayout, float monitorDPIX, float monitorDPIY, const UIInput& rawInput,
     uint64_t activeInternalSubTabMemoryId, int monitorId) {
     // Floor the layout DPI identically to PrecomputeTopRibbonLayout so the dirty-check below compares
     // clamped-vs-clamped and every pixelsPerMM conversion in this function stays consistent.
@@ -1282,7 +1371,7 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     // Any click inside this window makes its active tab the routing context for ribbon commands
     // (ProcessPendingUIActions reads it). Needed once tabs live in more than one window.
     const int windowSlot = static_cast<int>(&window - allWindows);
-    if (input.leftButtonPressedThisFrame && window.activeTabIndex >= 0) {
+    if (rawInput.leftButtonPressedThisFrame && window.activeTabIndex >= 0) {
         g_uiActionSourceTabIndex.store(window.activeTabIndex, std::memory_order_release);
     }
 
@@ -1291,6 +1380,46 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     if (!topRibbonLayout.isValid || topRibbonLayout.dpiX != monitorDPIX || topRibbonLayout.dpiY != monitorDPIY) {
         PrecomputeTopRibbonLayout(topRibbonLayout, monitorDPIX, monitorDPIY);
     }
+
+    // Mutable input copy for underlying widgets: an open top-ribbon dropdown (z-index 2) gets first
+    // crack at clicks and masks hover/clicks over the ribbon rows and panels underneath it.
+    UIInput input = rawInput;
+    if (window.activeDropdownAction != Commands::INVALID) {
+        const RibbonDropdownPopupMetrics pm = ComputeRibbonDropdownPopup(window, topRibbonLayout, W, H);
+        if (pm.itemCount == 0) {
+            window.activeDropdownAction = Commands::INVALID;
+            window.activeDropdownControlIndex = -1;
+        } else {
+            const bool overPopup =
+                rawInput.mouseX >= pm.dropX && rawInput.mouseX < pm.dropX + pm.popupW &&
+                rawInput.mouseY >= pm.dropY && rawInput.mouseY < pm.dropY + pm.popupH;
+            if (overPopup) {
+                input.mouseX = -10000.0f;
+                input.mouseY = -10000.0f;
+            }
+            if (rawInput.rightButtonPressedThisFrame) {
+                window.activeDropdownAction = Commands::INVALID;
+                window.activeDropdownControlIndex = -1;
+                input.rightButtonPressedThisFrame = false;
+            } else if (rawInput.leftButtonPressedThisFrame) {
+                for (uint8_t k = 0; k < pm.itemCount; ++k) {
+                    const float itemY = pm.dropY + pm.padY + static_cast<float>(k) * pm.itemH;
+                    if (rawInput.mouseX >= pm.dropX + 1.0f && rawInput.mouseX < pm.dropX + pm.popupW - 1.0f &&
+                        rawInput.mouseY >= itemY && rawInput.mouseY < itemY + pm.itemH) {
+                        window.ribbonDropdownSelectedOffset[pm.slotIndex] = k;
+                        ImprovementData::RecordRibbonAction((uint32_t)pm.items[k].action);
+                        PushUIAction((uint32_t)pm.items[k].action);
+                        break;
+                    }
+                }
+                window.activeDropdownAction = Commands::INVALID;
+                window.activeDropdownControlIndex = -1;
+                input.leftButtonPressedThisFrame = false;
+                input.leftButtonDoubleClickedThisFrame = false;
+            }
+        }
+    }
+
     if (input.mouseWheelDelta != 0 && input.mouseY >= 0.0f && input.mouseY < topRibbonLayout.topUITotalHeightPx) {
         const float wheelSteps = input.mouseWheelDelta / (float)WHEEL_DELTA;
         const float scrollStepPx = std::max(topRibbonLayout.buttonWidthPx * 2.0f, 120.0f);
@@ -1710,6 +1839,8 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
     };
     if (input.mouseWheelDelta != 0 && input.mouseY >= 0.0f && input.mouseY < topUITotalHeightPx) {
         syncActiveGroupFromScroll();
+        window.activeDropdownAction = Commands::INVALID;
+        window.activeDropdownControlIndex = -1;
     }
 
     // Pre-compute horizontal overflow scroll chevron buttons ('<' / '>') so clicks on them
@@ -1752,10 +1883,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         topRibbonLayout.scrollOffsetPx -= scrollStepPx;
         ClampTopRibbonScroll(topRibbonLayout, W);
         syncActiveGroupFromScroll();
+        window.activeDropdownAction = Commands::INVALID;
+        window.activeDropdownControlIndex = -1;
     } else if (rightScrollHovered && input.leftButtonPressedThisFrame) {
         topRibbonLayout.scrollOffsetPx += scrollStepPx;
         ClampTopRibbonScroll(topRibbonLayout, W);
         syncActiveGroupFromScroll();
+        window.activeDropdownAction = Commands::INVALID;
+        window.activeDropdownControlIndex = -1;
     }
     const bool overRibbonScrollChevron = leftScrollHovered || rightScrollHovered;
 
@@ -1775,6 +1910,8 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                 ? (scrollBtnW + scrollBtnInsetX + 10.0f) : 0.0f;
             topRibbonLayout.scrollOffsetPx = groupLayout.contentStartX - leftClearancePx;
             ClampTopRibbonScroll(topRibbonLayout, W);
+            window.activeDropdownAction = Commands::INVALID;
+            window.activeDropdownControlIndex = -1;
         }
 
         const float pillX = groupLayout.navX + 1.0f;
@@ -1853,8 +1990,21 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         const char32_t* label = LocalizedControlLabel(ctrl);
         uint32_t baseColor = StableRandomUIColour((uint32_t)ctrl.action ^ ((uint32_t)i * 0x9E3779B9u));// Render
         uint32_t iconColor = StableRandomUIColour(((uint32_t)ctrl.action << 1) ^ 0xA511E9B3u ^ (uint32_t)i);
+
+        const bool isSplitDropdown = (ctrlLayout.dropdownItemCount > 0);
+        Commands activeSubAction = ctrl.action;
         char32_t resolvedIconChar = ctrl.iconChar;
-        const uint32_t actionIconID = static_cast<uint32_t>(ctrl.action);
+        if (isSplitDropdown) {
+            uint8_t selOffset = window.ribbonDropdownSelectedOffset[ctrlLayout.dropdownSlotIndex];
+            if (selOffset >= ctrlLayout.dropdownItemCount) selOffset = 0;
+            const UIDropdownItemDefinition& activeItem =
+                AllUIDropdownItems[ctrlLayout.dropdownItemStart + selOffset];
+            activeSubAction = activeItem.action;
+            if (activeItem.iconChar != SVGIconRenderer::NoIcon) {
+                resolvedIconChar = activeItem.iconChar;
+            }
+        }
+        const uint32_t actionIconID = static_cast<uint32_t>(activeSubAction);
         if (resolvedIconChar == SVGIconRenderer::NoIcon && SVGIconRenderer::HasEmbeddedSVGIcon(actionIconID)) {
             resolvedIconChar = SVGIconRenderer::IconForID(actionIconID);
         }
@@ -1867,6 +2017,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             ctx.iconData->iconGlyphLookup.find(resolvedIconChar) != ctx.iconData->iconGlyphLookup.end();
         const bool controlVisible = btnX + btnWidth >= 0.0f && btnX <= W;
         bool hovered = false;
+        bool mainHovered = false;
+        bool dropHovered = false;
+        const float dropZoneW = isSplitDropdown
+            ? std::min(topRibbonLayout.dropdownZoneWidthPx, btnWidth * 0.5f) : 0.0f;
+        const float mainWidth = std::max(1.0f, btnWidth - dropZoneW);
+        const float dropZoneX = btnX + mainWidth;
+        const bool dropOpen = isSplitDropdown && (window.activeDropdownAction == ctrl.action);
+
         // Stateful toggles (Snap kinds, Auto Random, Folder Visibility) stay visibly latched while ON.
         const bool latched = ribbonTab && RibbonControlLatched(*ribbonTab, ctrl.action);
         const bool controlEnabled = ctrl.isEnabled && ControlRuntimeEnabled(ribbonTab, ctrl.action);
@@ -1875,10 +2033,52 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             hovered = !overRibbonScrollChevron && controlVisible && controlEnabled &&
                 (input.mouseX >= btnX && input.mouseX < btnX + btnWidth &&
                  input.mouseY >= btnY && input.mouseY < btnY + btnHeight);
+            if (isSplitDropdown) {
+                mainHovered = hovered && input.mouseX < dropZoneX;
+                dropHovered = hovered && input.mouseX >= dropZoneX;
+            } else {
+                mainHovered = hovered;
+            }
+
             uint32_t drawColor = hovered && input.leftButtonDown ? 0xFF333333 : baseColor;
             if (hovered && !input.leftButtonDown) drawColor = 0xFF555555;
+            const bool showDropdownSide = isSplitDropdown && (hovered || dropOpen);
             if (controlVisible) {
-                if (hovered) {
+                if (isSplitDropdown) {
+                    if (dropOpen) {
+                        PushRoundedRectangle(ctx, btnX, btnY, btnWidth, btnHeight, roundedCornerRadiusPx,
+                            uiActiveColors.actionLatchedPillBorder, uiRes);
+                        if (btnWidth > 2.0f && btnHeight > 2.0f) {
+                            PushRoundedRectangle(ctx, btnX + 1.0f, btnY + 1.0f, btnWidth - 2.0f, btnHeight - 2.0f,
+                                std::max(0.0f, roundedCornerRadiusPx - 1.0f),
+                                uiActiveColors.actionLatchedPillBackground, uiRes);
+                        }
+                    } else if (hovered) {
+                        // Reveal the split control frame only while hovered so idle ribbon buttons stay uncluttered.
+                        PushRoundedRectangle(ctx, btnX, btnY, btnWidth, btnHeight, roundedCornerRadiusPx,
+                            0xFFCCCCCCu, uiRes);
+                        if (btnWidth > 2.0f && btnHeight > 2.0f) {
+                            PushRoundedRectangle(ctx, btnX + 1.0f, btnY + 1.0f, btnWidth - 2.0f, btnHeight - 2.0f,
+                                std::max(0.0f, roundedCornerRadiusPx - 1.0f),
+                                0xFFF4F6F4u, uiRes);
+                        }
+                    }
+                    if (mainHovered) {
+                        PushRoundedRectangle(ctx, btnX, btnY, mainWidth, btnHeight, roundedCornerRadiusPx,
+                            drawColor, uiRes);
+                    } else if (dropHovered) {
+                        PushRoundedRectangle(ctx, dropZoneX, btnY, dropZoneW, btnHeight, roundedCornerRadiusPx,
+                            drawColor, uiRes);
+                    } else if (!dropOpen && !hasDedicatedSVGIcon) {
+                        float highlightWidth = ctrl.showText ? iconReservedWidthPx : mainWidth;
+                        PushRoundedRectangle(ctx, btnX, btnY, highlightWidth, btnHeight, roundedCornerRadiusPx,
+                            baseColor, uiRes);
+                    }
+                    if (showDropdownSide) {
+                        const float divH = std::max(2.0f, btnHeight - 6.0f);
+                        pushRect(std::floor(dropZoneX), btnY + 3.0f, 1.0f, divH, 0xFF999999u);
+                    }
+                } else if (hovered) {
                     PushRoundedRectangle(ctx, btnX, btnY, btnWidth, btnHeight, roundedCornerRadiusPx,
                         drawColor, uiRes);
                 } else if (latched) {
@@ -1899,17 +2099,28 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             bool clicked = hovered && input.leftButtonPressedThisFrame;
 
             if (clicked && controlEnabled) {
-                ImprovementData::RecordRibbonAction((uint32_t)ctrl.action); // Usage statistics.
-                PushUIAction((uint32_t)ctrl.action);
-                if (ctrl.zIndex == 1) { // Dropdown trigger
-                    window.activeDropdownAction = ctrl.action;
-                }
-                if (ctrl.action == Commands::INSERT_ASSET2D) {
-                    // Companion right-side pane for picking the asset; the engineering thread
-                    // arms asset-insert mode through the pushed action above.
-                    window.assetInsertPaneOpen = true;
-                    window.rightPaneOpen = false; // The panes share the right-side slot.
-                    window.toolSettingsPaneOpen = false;
+                if (isSplitDropdown && dropHovered) {
+                    if (window.activeDropdownAction == ctrl.action) {
+                        window.activeDropdownAction = Commands::INVALID;
+                        window.activeDropdownControlIndex = -1;
+                    } else {
+                        window.activeDropdownAction = ctrl.action;
+                        window.activeDropdownControlIndex = static_cast<int16_t>(i);
+                        window.activeDropdownAnchorX = btnX;
+                        window.activeDropdownAnchorY = btnY + btnHeight;
+                    }
+                } else {
+                    window.activeDropdownAction = Commands::INVALID;
+                    window.activeDropdownControlIndex = -1;
+                    ImprovementData::RecordRibbonAction((uint32_t)activeSubAction); // Usage statistics.
+                    PushUIAction((uint32_t)activeSubAction);
+                    if (ctrl.action == Commands::INSERT_ASSET2D) {
+                        // Companion right-side pane for picking the asset; the engineering thread
+                        // arms asset-insert mode through the pushed action above.
+                        window.assetInsertPaneOpen = true;
+                        window.rightPaneOpen = false; // The panes share the right-side slot.
+                        window.toolSettingsPaneOpen = false;
+                    }
                 }
             }
 
@@ -1946,13 +2157,24 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
 
         if (ctrl.showText) {
             float textX = btnX + textStartOffsetPx;
-            float textWidth = btnWidth - textStartOffsetPx - textEndInsetPx;
+            float textWidth = mainWidth - textStartOffsetPx - textEndInsetPx;
             uint32_t textColor = 0xFFFFFFFF; // Hovered buttons draw dark fill -> white text.
-            if (!hovered) {                  // Latched pills draw soft tint -> dark text + dark icon.
+            if (!mainHovered) {              // Latched/open pills draw soft tint -> dark text + dark icon.
                 textColor = controlEnabled ? uiActiveColors.actionText : kUIDisabledTextGray;
             }
             pushTextClipped(textX, textBaselineY(btnY, btnHeight, uiTextScale),
                 label, textWidth, textColor, uiTextScale);
+        }
+
+        if (isSplitDropdown && (hovered || dropOpen)) {
+            const float dropIconSize = std::max(10.0f, std::round(iconSizePx * 0.60f));
+            const float dropIconX = dropZoneX + (dropZoneW - dropIconSize) * 0.5f;
+            const float dropIconY = btnY + (btnHeight - dropIconSize) * 0.5f;
+            const uint32_t dropIconColor = dropHovered
+                ? 0xFFFFFFFFu
+                : (controlEnabled ? uiActiveColors.actionText : kUIDisabledTextGray);
+            PushIcon(ctx, dropIconX, dropIconY, dropIconSize, dropIconSize,
+                kRibbonDropdownIconCodepoint, dropIconColor, uiRes);
         }
     }
 
@@ -4034,15 +4256,56 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
         window.uiKeyboardCaptureCount.store(0, std::memory_order_release);
     }
 
-    // ACTIVE DROPDOWN (placeholder removed; hook retained for upcoming dropdown UI buttons)
-    // When implementing real dropdown menus:
-    //   - Track the triggering button's X position (instead of the old hardcoded 400.0f).
-    //   - Anchor the popup below the action row (dropY = topActionGroupY + 80.0f).
-    //   - Draw menu items instead of the old pushRect(dropX, dropY, 160, 220, 0xFF1E1E1E),
-    //     and keep immediate-mode auto-close behavior.
+    // ACTIVE DROPDOWN (z-index 2 popup drawn above all panels and viewports; clicks were
+    // already resolved at the top of BuildUIOverlay so underlying widgets never see click-through).
     if (window.activeDropdownAction != Commands::INVALID) {
-        window.activeDropdownAction = Commands::INVALID;   // immediate-mode auto-close
+        const RibbonDropdownPopupMetrics pm = ComputeRibbonDropdownPopup(window, topRibbonLayout, W, H);
+        if (pm.itemCount == 0) {
+            window.activeDropdownAction = Commands::INVALID;
+            window.activeDropdownControlIndex = -1;
+        } else {
+            const uint8_t selectedOffset = window.ribbonDropdownSelectedOffset[pm.slotIndex];
+            pushRect(pm.dropX + 2.0f, pm.dropY + 3.0f, pm.popupW, pm.popupH, 0x33000000u);
+            PushRoundedRectangle(ctx, pm.dropX, pm.dropY, pm.popupW, pm.popupH, 4.0f, 0xFFBBBBBBu, uiRes);
+            if (pm.popupW > 2.0f && pm.popupH > 2.0f) {
+                PushRoundedRectangle(ctx, pm.dropX + 1.0f, pm.dropY + 1.0f, pm.popupW - 2.0f, pm.popupH - 2.0f,
+                    3.0f, 0xFFFFFFFFu, uiRes);
+            }
+
+            for (uint8_t k = 0; k < pm.itemCount; ++k) {
+                const float itemY = pm.dropY + pm.padY + static_cast<float>(k) * pm.itemH;
+                const bool itemHovered =
+                    rawInput.mouseX >= pm.dropX + 2.0f && rawInput.mouseX < pm.dropX + pm.popupW - 2.0f &&
+                    rawInput.mouseY >= itemY && rawInput.mouseY < itemY + pm.itemH;
+                const bool isSelected = (k == selectedOffset);
+
+                if (itemHovered) {
+                    PushRoundedRectangle(ctx, pm.dropX + 3.0f, itemY + 1.0f, pm.popupW - 6.0f, pm.itemH - 2.0f,
+                        3.0f, 0xFF555555u, uiRes);
+                } else if (isSelected) {
+                    PushRoundedRectangle(ctx, pm.dropX + 3.0f, itemY + 1.0f, pm.popupW - 6.0f, pm.itemH - 2.0f,
+                        3.0f, uiActiveColors.actionLatchedPillBackground, uiRes);
+                    pushRect(pm.dropX + 3.0f, itemY + 3.0f, 2.5f, std::max(2.0f, pm.itemH - 6.0f),
+                        uiActiveColors.actionLatchedPillBorder);
+                }
+
+                const float itemIconX = pm.dropX + pm.padX + 2.0f + (iconReservedWidthPx - iconSizePx) * 0.5f;
+                const float itemIconY = itemY + (pm.itemH - iconSizePx) * 0.5f;
+                if (pm.items[k].iconChar != SVGIconRenderer::NoIcon) {
+                    PushIcon(ctx, itemIconX, itemIconY, iconSizePx, iconSizePx,
+                        pm.items[k].iconChar, 0xFFFFFFFFu, uiRes);
+                }
+
+                const char32_t* itemLabel = LocalizedUIString(pm.items[k].nameStringID);
+                const float itemTextX = pm.dropX + pm.padX + 2.0f + iconReservedWidthPx + 4.0f;
+                const float itemTextW = std::max(0.0f, pm.popupW - (itemTextX - pm.dropX) - pm.padX);
+                const uint32_t itemTextCol = itemHovered ? 0xFFFFFFFFu : uiActiveColors.actionText;
+                pushTextClipped(itemTextX, textBaselineY(itemY, pm.itemH, uiTextScale),
+                    itemLabel, itemTextW, itemTextCol, uiTextScale);
+            }
+        }
     }
+    window.activeDropdownIsOpen.store(window.activeDropdownAction != Commands::INVALID, std::memory_order_release);
 
     if (activeTabIndex >= 0 && activeTabIndex < MV_MAX_TABS &&
         activeInternalSubTabType == VishwakarmaStorage::ObjectType::Page2D) {
@@ -4109,7 +4372,11 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
             const float cursorIconGap = 6.0f;
             Commands cursorCommand = Commands::CREATE_LINE;
             if (polygonCreationMode) cursorCommand = Commands::CREATE_POLYGON;
-            else if (rectangleCreationMode) cursorCommand = Commands::CREATE_RECTANGLE;
+            else if (rectangleCreationMode) {
+                const uint8_t cpType = tab.cad2d->rectangleCreationControlPointType.load(std::memory_order_acquire);
+                cursorCommand = (cpType == 1)
+                    ? Commands::CREATE_RECTANGLE_CORNERS : Commands::CREATE_RECTANGLE_CENTER;
+            }
             else if (pointCreationMode) cursorCommand = Commands::CREATE_POINT;
             else if (trimMode) cursorCommand = Commands::EDIT_TRIM;
             else if (extendMode) cursorCommand = Commands::EDIT_EXTEND;
@@ -4487,8 +4754,14 @@ void BuildUIOverlay(SingleUIWindow& window, UIDrawContext& ctx, DX12ResourcesUI&
                     activeToolLabel = "Create Polygon 2D";
                     activeToolHint = "Pick center and radius point";
                 } else if (tab.cad2d->rectangleCreationMode.load(std::memory_order_acquire)) {
-                    activeToolLabel = "Create Rectangle 2D";
-                    activeToolHint = "Pick two opposite corners (Esc to exit)";
+                    const uint8_t cpType = tab.cad2d->rectangleCreationControlPointType.load(std::memory_order_acquire);
+                    if (cpType == 1) {
+                        activeToolLabel = "Create Rectangle (Opposite Corners)";
+                        activeToolHint = "Pick two opposite corners (Esc to exit)";
+                    } else {
+                        activeToolLabel = "Create Rectangle (Center & Size)";
+                        activeToolHint = "Pick center point, then corner (Esc to exit)";
+                    }
                 } else if (tab.cad2d->pointCreationMode.load(std::memory_order_acquire)) {
                     activeToolLabel = "Create Point 2D";
                     activeToolHint = "Click to place point (Esc to exit)";

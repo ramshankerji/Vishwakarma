@@ -485,6 +485,7 @@ void BuildPropertyPaneSnapshot(const std::vector<PropertySelectionTarget>& targe
 
         for (uint8_t i = 0; i < tbl->fieldCount; ++i) {
             const PropertyFieldDescriptor& fd = tbl->fields[i];
+            if (fd.isVisible && !fd.isVisible(t.object)) continue;
             PropertyPaneRowSnapshot row;
             row.propertyID = fd.propertyID;
             row.labelStringID = fd.labelStringID;
@@ -538,6 +539,13 @@ void BuildPropertyPaneSnapshot(const std::vector<PropertySelectionTarget>& targe
         sec.rows.reserve(g.table->fieldCount);
         for (uint8_t i = 0; i < g.table->fieldCount; ++i) {
             const PropertyFieldDescriptor& fd = g.table->fields[i];
+            if (fd.isVisible) {
+                bool allVisible = true;
+                for (const PropertySelectionTarget& m : g.members) {
+                    if (!fd.isVisible(m.object)) { allVisible = false; break; }
+                }
+                if (!allVisible) continue;
+            }
             sec.rows.push_back(AggregateRowAcrossTargets(fd.propertyID, fd, g.members));
         }
         outSnapshot.sections.push_back(std::move(sec));
@@ -556,11 +564,22 @@ void BuildPropertyPaneSnapshot(const std::vector<PropertySelectionTarget>& targe
             const PropertyFieldDescriptor& fd = firstTable.fields[i];
             if (fd.propertyID == PropertyID::None) continue;
             bool inAll = true;
-            for (size_t gi = 1; gi < groups.size(); ++gi) {
+            if (fd.isVisible) {
+                for (const PropertySelectionTarget& m : groups[0].members) {
+                    if (!fd.isVisible(m.object)) { inAll = false; break; }
+                }
+            }
+            for (size_t gi = 1; inAll && gi < groups.size(); ++gi) {
                 const uint8_t idx = FindFieldIndexByPropertyID(*groups[gi].table, fd.propertyID);
                 if (idx == kInvalidPropertyFieldIndex || groups[gi].table->fields[idx].kind != fd.kind) {
                     inAll = false;
                     break;
+                }
+                const PropertyFieldDescriptor& otherFd = groups[gi].table->fields[idx];
+                if (otherFd.isVisible) {
+                    for (const PropertySelectionTarget& m : groups[gi].members) {
+                        if (!otherFd.isVisible(m.object)) { inAll = false; break; }
+                    }
                 }
             }
             if (inAll) commonIds.push_back(fd.propertyID);
@@ -596,6 +615,13 @@ void BuildPropertyPaneSnapshot(const std::vector<PropertySelectionTarget>& targe
             const PropertyFieldDescriptor& fd = g.table->fields[i];
             const bool isCommon = std::find(commonIds.begin(), commonIds.end(), fd.propertyID) != commonIds.end();
             if (isCommon) continue; // Already editable in the Common section above.
+            if (fd.isVisible) {
+                bool allVisible = true;
+                for (const PropertySelectionTarget& m : g.members) {
+                    if (!fd.isVisible(m.object)) { allVisible = false; break; }
+                }
+                if (!allVisible) continue;
+            }
             typeSec.rows.push_back(AggregateRowAcrossTargets(fd.propertyID, fd, g.members));
         }
         if (!typeSec.rows.empty()) {

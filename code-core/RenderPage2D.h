@@ -248,7 +248,7 @@ void Cad2DCancelCreation(DATASETTAB& tab);
 void Cad2DBeginLineCreation(DATASETTAB& tab);
 void Cad2DBeginPolylineCreation(DATASETTAB& tab);
 void Cad2DBeginPolygonCreation(DATASETTAB& tab);
-void Cad2DBeginRectangleCreation(DATASETTAB& tab);
+void Cad2DBeginRectangleCreation(DATASETTAB& tab, uint8_t controlPointType = 0);
 void Cad2DBeginPointCreation(DATASETTAB& tab);
 void Cad2DBeginCircleCreation(DATASETTAB& tab);
 void Cad2DBeginEllipseCreation(DATASETTAB& tab);

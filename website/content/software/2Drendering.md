@@ -101,7 +101,6 @@ payloads in `ArenaPageType::DynamicBlob` using `DynamicBlobSlotKind` `6..13`), p
   - `Table2D` (`Commands::CREATE_TABLE = 3812459107`) uses Tool Settings + 1-click placement,
     header double bottom rule, word-wrapped cell text, `.bha`-persisted cell `merges`, and
     Properties-Pane cell editing (`TableActiveRow`, `TableActiveCol`, `TableCellText`).
-  - `CREATE_BLOCK` remains untouched on the ribbon.
 
 ### Strokes
 
@@ -779,8 +778,7 @@ Computer Units with zero GPU record growth, `Layer2D` + Page2D Data Tree virtual
 *(Option A engineering drawing suite — `Polyline2D::isClosed`, `EDIT_STRETCH` (including NURBS CV
 editing), `Array2D` (1B parametric associative arrays), `Hatch2D` + `Cad2DPageKind::Fill` GPU pass
 (2A), `Nurbs2D` + 16-bit cumulative dash phase (3A), `Grid2D` + `SnapKind::GridObject` &
-`RevCloud2D` + `UpsertMultiCurves` (4A), and `Paragraph2D` & `Table2D` (5B, `CREATE_BLOCK` left
-untouched) — shipped 2026-12-26; `.bha` schema catalog v11; Data Tree widened to 5-bit shift / 21
+`RevCloud2D` + `UpsertMultiCurves` (4A), and `Paragraph2D` & `Table2D` (5B) — shipped 2026-12-26; `.bha` schema catalog v11; Data Tree widened to 5-bit shift / 21
 categories; verified 5/5 in `validations/bha_roundtrip`.)*
 
 ### Phase 2 — Real Engineering Drawings (Remaining)

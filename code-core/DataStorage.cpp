@@ -1233,7 +1233,7 @@ bool BuildRowsFromTab(DATASETTAB& tab, std::vector<ObjectStoreRow>& rows, uint64
         }
         case ObjectType::Rectangle2D: {
             const auto& rect = *static_cast<const Cad2DRectangleRecordCPU*>(entry.object);
-            if (rect.width <= 0.0 || rect.height <= 0.0) continue;
+            if (!rect.IsValidGeometry()) continue;
             break;
         }
         case ObjectType::Point2D:

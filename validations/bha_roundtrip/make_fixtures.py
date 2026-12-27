@@ -122,6 +122,16 @@ def rectangle(cx, cy, width, height, rotation=0.0, color=BLACK,
             "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
 
 
+def rectangle_corners(x1, y1, x2, y2, rotation=0.0, color=BLACK,
+                      line_type=0, layer_index=0, property_mode=0):
+    return {"control_point_type": 1, "corner1_x": x1, "corner1_y": y1,
+            "corner2_x": x2, "corner2_y": y2,
+            "rotation_radians": rotation, "line_weight": 0.25,
+            "line_weight_mode": PAPER_MM, "color_abgr": color,
+            "line_type": line_type, "layer_index": layer_index,
+            "property_mode": property_mode, "color_rgba12": rgba12_from_abgr8(color)}
+
+
 def point2d(x, y, size_px=5.0, color=BLACK, layer_index=0, property_mode=0):
     return {"x": x, "y": y, "size_px": size_px, "color_abgr": color,
             "layer_index": layer_index, "property_mode": property_mode,
@@ -295,6 +305,7 @@ def fixture_every_type():
         (7, 1, "Arc2D", arc(500.0, 100.0, 30.0, 30.0, 530.0, 100.0, 500.0, 130.0)),
         (8, 1, "Text2D", text(0.0, 200.0, "Every Type Fixture")),
         (9, 1, "Rectangle2D", rectangle(120.0, 220.0, 80.0, 40.0, rotation=0.25)),
+        (24, 1, "Rectangle2D", rectangle_corners(15.0, 260.0, 95.0, 310.0, rotation=0.1)),
         (10, 1, "Point2D", point2d(240.0, 220.0, size_px=6.0)),
         (12, 1, "Dimension2D", dimension2d(2, 0.0, 0.0, 100.0, 50.0, 50.0, 75.0, text_override="111.8")),
         (13, 1, "Leader2D", leader2d([(100.0, 50.0), (130.0, 80.0), (160.0, 80.0)], "Note A")),

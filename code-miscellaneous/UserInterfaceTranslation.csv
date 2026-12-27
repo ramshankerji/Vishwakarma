@@ -64,7 +64,6 @@ WordID,ShortWordName,English,Comments
 1219,CreateDimension,Dimension,
 1221,CreateLeader,Leader,
 1223,CreateRadius,Radius,
-1225,CreateBlock,Block,
 1227,CreateCloud,Cloud,
 1229,CreateHatch,Hatch,
 1231,CreatePoint,Point,
@@ -120,6 +119,8 @@ WordID,ShortWordName,English,Comments
 2752552705,CREATE_POLYLINE,Polyline,Polyline
 2767081087,CREATE_POLYGON,Polygon,Polygon
 2768419352,CREATE_RECTANGLE,Rectangle,Rectangle
+2768419354,CREATE_RECTANGLE_CENTER,Center & Size,Create rectangle by center and corner
+2768419355,CREATE_RECTANGLE_CORNERS,Opposite Corners,Create rectangle by two opposite corners
 2296024348,CREATE_CIRCLE,Circle,Circle
 4138882481,CREATE_ARC,Arc,Arc
 2722806267,CREATE_ELLIPSE,Ellipse,Ellipse
@@ -129,7 +130,6 @@ WordID,ShortWordName,English,Comments
 2301422498,CREATE_DIMENSION,Dimension,Dimension
 3591118508,CREATE_LEADER,Leader,Leader
 4084964772,CREATE_RADIUS,Radius,Radius
-3804626501,CREATE_BLOCK,Block,Block
 2717093139,CREATE_CLOUD,Cloud,Cloud
 3831194862,CREATE_HATCH,Hatch,Hatch
 3332664091,CREATE_POINT,Point,Point
@@ -484,3 +484,6 @@ WordID,ShortWordName,English,Comments
 1556,PropHatchDots,Dots,Hatch pattern enum option.
 1557,PropArrayRect,Rectangular,Array2D kind enum option.
 1558,PropArrayPolar,Polar,Array2D kind enum option.
+1559,PropControlPointType,Control Points,Properties pane field label. Rectangle2D control point representation.
+1560,PropRectCenterSize,Center & Size,Rectangle2D controlPointType 0 enum option.
+1561,PropRectOppositeCorners,Opposite Corners,Rectangle2D controlPointType 1 enum option.

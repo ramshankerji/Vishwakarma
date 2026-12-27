@@ -9,8 +9,365 @@ layout: "section"
 
 Welcome to the **Mission Vishwakarma** changelog! Below is a comprehensive record of all changes, updates, and developments, compiled directly from our project history and styled for quick reading.
 
+## Saturday, December 26, 2026
+
+* **9:49 PM** - Max Vibecodeing!!! Hatch2D, Array2D, Nurbs2D, Table2D, Grid2D, Paragraph2D, RevCloud coded. Time to debug. `(620839d)`
+* **3:48 PM** - Add VishwakarmaExtensions submodule, Interoperability-SYNC scaffold, and remove proprietary format UI/bundling `(7313a7d)`
+* **3:22 PM** - Stretch enabled in Page2D now. `(f176499)`
+* **3:04 PM** - isClosed on polyline implemented. `(d7c5b7c)`
+* **2:36 PM** - Direct numeric input in Page2D objects creation. `(41dd9b6)`
+* **8:16 AM** - Update launcher-release.json (Mantar v2) `(fe199bf)`
+* **7:16 AM** - 12 bit HDR colors, Dimensions/Leaders, Fillet/Chamfer implemented. Uninstall imprvements. `(f0e406d)`
+* **5:52 AM** - Selection imprvements. New Rectangel object type. `(034dea7)`
+
+## Friday, December 25, 2026
+
+* **1:14 PM** - UI Polish of Ribbon. `(a9695e3)`
+
+## Thursday, December 24, 2026
+
+* **7:28 PM** - Some release pipeline fixes. `(995c4d9)`
+* **11:47 AM** - Pre Alpha launch polish round 3. `(f73e785)`
+* **5:57 AM** - Streamline tab appearances and behaviours. `(da065c9)`
+
+## Wednesday, December 23, 2026
+
+* **1:09 AM** - Agents memory updates. `(f905130)`
+* **12:52 AM** - Missing Icons added. `(6eaa875)`
+* **12:36 AM** - Finalize v2 Jantar/Mantar launcher, setup, and persistent release pipeline `(6398ca3)`
+
+## Tuesday, December 22, 2026
+
+* **8:10 AM** - Final Jantar/Mantar name introduced. Streamlining release. `(3ab23f6)`
+
+## Friday, December 18, 2026
+
+* **12:18 AM** - Implement v2 Chrome-style launcher, flat version folders, and dual-channel updater `(6696b2a)`
+
+## Thursday, December 17, 2026
+
+* **9:01 AM** - Pre launch misc fixes round 2. `(ea3e42b)`
+
+## Tuesday, December 15, 2026
+
+* **11:36 PM** - GitActions upgrades by Gemini 4 Neon. Misc. improvemetns. `(95e5870)`
+* **9:00 PM** - Switch crypto from OpenSSL to wolfSSL, upgrade to Ed448 + RSA-4096, rotate signing keys `(092bf5e)`
+
+## Wednesday, December 9, 2026
+
+* **11:58 PM** - AGPLv3 Upgrade! Let's Go. ;). Proceeding towards our initial release. `(04f6639)`
+
+## Saturday, December 5, 2026
+
+* **9:21 AM** - Claude.md removed. Now that Agents.md only from now on. `(a17b0af)`
+* **1:28 AM** - Property Pane now usable. `(70e91e8)`
+* **12:15 AM** - Property Pane improvments plans and enabling works. `(c0c54e7)`
+
+## Friday, December 4, 2026
+
+* **9:42 PM** - Undo-Redo mostly done for local use case. `(14874c2)`
+
+## Thursday, December 3, 2026
+
+* **8:28 PM** - Undo-Redo preparations. `(2d94331)`
+
+## Saturday, November 28, 2026
+
+* **9:21 PM** - Page2D objects moved to RAM Arena. `(23b3fe6)`
+
+## Tuesday, November 10, 2026
+
+* **11:50 PM** - Initial planning for apple platform. 1st Commit on Mac! `(a1165dc)`
+
+## Friday, November 6, 2026
+
+* **11:21 PM** - Update YouTube link in footer `(4dc3acb)`
+
+## Wednesday, September 9, 2026
+
+* **8:41 PM** - Grid rendering in Page2D enabled. `(6c7737a)`
+
+## Wednesday, September 2, 2026
+
+* **6:58 PM** - Live creation/editing preview in Page2D. `(b233e51)`
+
+## Monday, August 31, 2026
+
+* **6:33 PM** - Merge branch 'claude/snapping-options-svg-icons-pcf2dq' `(82c3fb1)`
+    > Snapping stages 2-4 and 6-8 of snapping.md section 15: Snap2D / Snap3D
+    > ribbon groups, 2D and 3D snap resolution, and the 25 snap SVG icons.
+* **6:01 PM** - Log(N) memoryID serach! `(7f964e2)`
+* **7:08 AM** - Update snapping memory for the stages 2-8 change `(8acbc10)`
+    > Records where SnapPointsForObject and the 2D gathering actually live and why
+    > not where section 14 said, the two-mask decision, the ribbon's first latched
+    > controls, and the three host-runnable tests in validations/snap - including
+    > the aperture-ladder trap that made the first version of the section 5 test
+    > fail for the wrong reason.
+    > Claude-Session: https://claude.ai/code/session_01CzB2hogmH6WPJ62o7SCzRv
+* **7:07 AM** - Implement snapping: Snap2D / Snap3D ribbon groups, 2D and 3D resolution `(213833b)`
+    > Builds stages 2-4 and 6-8 of snapping.md section 15 on top of the stage-1
+    > ambient grid, plus the closed-form half of stage 11 and the F3/F8 keys of
+    > stage 13. Section 19 is new and records every deliberate deviation.
+    > Snap core (Snap.h / Snap.cpp). SnapKind, SnapPoint, SnapResult, SnapContext,
+    > the 32-bit mask and the priority/aperture ladder, and SnapCandidateSet - the
+    > section 5 resolution rule: descending priority, first level with a hit wins,
+    > distance breaking ties only within a level. The naive "nearest inside its own
+    > radius" comparison is what this exists to avoid; with apertures widening as
+    > priority falls it would make a grid point at 20 px beat an endpoint at 10 px.
+    > Also Scene3DAmbientStepM, the metres-not-millimetres sibling of the 2D step.
+    > Stays free of graphics headers, so it compiles and is tested on any host.
+    > Ribbon. New Snap2D subgroup under 2D Basic and Snap3D under 3D Basic, 24
+    > commands in all. These are the ribbon's first LATCHED controls: AllUIControls
+    > rows were all momentary, so UIColors gains actionLatchedBackground and the
+    > draw loop a latched branch. What each button means lives once, in
+    > kSnapCommandBindings, read both by the click dispatcher and by the highlight,
+    > so the two cannot drift. Snap3D sits before the Views run, which already
+    > overflows the right window edge at 1080p.
+    > Settings per DATASETTAB, as asked: two atomic masks (2D and 3D genuinely
+    > disagree - a Member End has no 2D meaning), master switches and ortho flags.
+    > The work plane went to Viewport instead, beside that view's camera, because
+    > section 9 requires it: a view will host several Scene3D containers at once.
+    > Not persisted; that is stage 5.
+    > Page2D. Full resolution at the existing chokepoint, so all nine tool call
+    > sites inherit it unchanged and selection keeps the raw mapping per locked
+    > decision 14. Per-record snap points from the section 7 table, plus
+    > intersection, perpendicular and tangent derived over a bounded near-set.
+    > Circles take closed forms; ellipses take a bounded sample-and-bisect. The
+    > conic parameterisation matches Shader2D_CurveVertex.hlsl exactly - a snap
+    > point the renderer does not draw on the curve is a defect the user sees.
+    > Scene3D. The chokepoint splits per section 3: Scene3DFocalPointFromInput
+    > keeps the focal-plane math for Zoom Window, and placement now resolves onto an
+    > explicit work plane. That fixes the defect the memory called the sharpest in
+    > the app - placing from two camera angles gave two different depths.
+    > SnapPointsForObject covers all fifteen 3D types, exports authored coordinates
+    > and lets the caller compose Placement3D, mirroring GeometryForObject.
+    > Hover marker with the kind's own glyph and a 400 ms label, published one-way
+    > under the CameraState contract. Resolution is coalesced to once per input
+    > drain, and suspended while the camera is being driven, per section 8.
+    > Tests that need no Windows build, in validations/snap: the resolution rule and
+    > both ambient ladders; the 2D conic geometry against hand-computed cases, with
+    > the code under test included VERBATIM from RenderPage2D.cpp so it cannot drift;
+    > and the solids' edge/face tables as pure combinatorics. That last one caught a
+    > real defect - the cuboid face lists were sets rather than cycles.
+    > Not built, and listed as such in the doc: settings persistence, the right-click
+    > palette, the 3D GPU broad phase (Stage A is a CPU scan), X/Y/Z axis
+    > constraints, Parallel, snap-from-object, and F9/F10/F11.
+    > Claude-Session: https://claude.ai/code/session_01CzB2hogmH6WPJ62o7SCzRv
+* **6:17 AM** - Add SVG icons for the 2D/3D snapping options `(2cabdcc)`
+    > snapping.md section 13 gives every snap kind a ribbon toggle and a
+    > right-click palette button, and notes that all of that artwork is still
+    > to be drawn. This adds the 25 icons, following the existing convention:
+    > website/static/SVGIcons/icon_<id>_<slug>.svg with a unique 10-digit id,
+    > registered in SVGIconManifest.h in numerical order so the pre-build
+    > svg_icon_embedder.py compiles them in.
+    > Coverage, all from the design document:
+    > - section 6 snap kinds: ambient grid, grid object, end, mid, center,
+    > quadrant, nearest, intersection, insertion, text bounds, perpendicular,
+    > parallel, tangent, member end, member mid, edge mid, face center,
+    > object-defined.
+    > - section 6/11 ortho, the persistent direction constraint on F8.
+    > - section 13 palette and keyboard: snap-from-object, and the master
+    > object-snap toggle on F3.
+    > - section 9/13 work plane by normal axis: x, y, z, and oblique, the last
+    > drawn dashed because it is reserved but inert in phase 1.
+    > Each icon draws the geometry in the usual #2D3436 stroke and the snap
+    > marker in the #0984E3 accent, reusing the drafting marker vocabulary
+    > (square = end, triangle = mid, circle = center, diamond = quadrant,
+    > X = intersection, hourglass = nearest) so a marker is recognisable in
+    > the ribbon, in the palette and as the hover glyph.
+    > Icons only. The Commands ids, translation strings, AllUIControls rows
+    > and dispatch of the section 13 pipeline are not part of this change; the
+    > ids allocated here are free for those commands to adopt.
+    > Claude-Session: https://claude.ai/code/session_01CzB2hogmH6WPJ62o7SCzRv
+
+## Sunday, August 30, 2026
+
+* **10:50 AM** - CLAUDE.md to AGENTS.md migrations. `(b53f366)`
+
+## Friday, August 28, 2026
+
+* **10:34 PM** - ReferenceID renamed to ReferenceData and moved. `(5133e89)`
+* **12:29 AM** - ID Range updateds. `(b81fc86)`
+
+## Wednesday, August 26, 2026
+
+* **8:52 PM** - ID System design and commentry refrenced update. `(719e0f6)`
+* **11:43 AM** - Page2D migrated to META_DATA.Still not in RAMarena `(dfde9f6)`
+
+## Tuesday, August 25, 2026
+
+* **11:31 PM** - Page2D Documentation / Progress updates. `(84be614)`
+* **7:45 PM** - Page2D Modify/Hide/Selection improvements. Page2D Page compaction. `(a24278a)`
+
+## Monday, August 24, 2026
+
+* **8:32 PM** - 2D world now implements Memory Paging Technique. Huge Add / File Load time reductions. `(42e5ccc)`
+
+## Sunday, August 23, 2026
+
+* **11:03 PM** - Page2D refactoring. OptionalProperties integrations. META_DATA improvements. `(f66e10c)`
+* **10:05 AM** - git LF encoding enforced. `(0ed7481)`
+
+## Saturday, August 22, 2026
+
+* **11:19 PM** - Source code wrapping on mobile implemented. `(85440b3)`
+* **11:12 PM** - Grid Snapping implemented. 2D now fully on double instead of float32. `(695b7a2)`
+* **7:06 AM** - 5 Structural shapes (RCC Rect/Cylinder, Steel Flat/Rod/Bar) use library geometry. `(68a103a)`
+* **6:08 AM** - Cylinder and Cuboid now template geometry. `(61f2524)`
+
+## Thursday, August 20, 2026
+
+* **11:43 PM** - Sphere is now instanced from library Geometry. Per-frame LOD selection in the compute pass. `(b8198da)`
+* **10:40 PM** - Sphere geometry now unit sized, with matrix based transformation. `(e3e5a15)`
+
+## Wednesday, August 19, 2026
+
+* **11:15 PM** - Graphics desin do cleanups/reorganization. `(cbf2a2d)`
+
+## Wednesday, August 5, 2026
+
+* **9:58 PM** - Vertex size optimized to 16 bytes from 24. `(ecf89a6)`
+
+## Monday, August 3, 2026
+
+* **6:29 AM** - Application tab scroll fix. `(d51b073)`
+
+## Sunday, August 2, 2026
+
+* **9:33 PM** - Indirect-buffer right-sizing. Monitor Stats. Graphics design updates. `(bfc1d3b)`
+* **4:17 PM** - Indirect buffer size reduced. `(f5eb3e1)`
+* **3:17 PM** - 1 ExecuteIndirect per Viewport; cull telemetry; composed-container fix. Graphics design doc update. `(1e73205)`
+* **9:03 AM** - Stats display improvements. `(a44bf50)`
+* **6:42 AM** - Page2D now use Upload ring buffer. `(500e5ed)`
+* **5:41 AM** - Object placement: clone-free moves, world-space property pane, schema v2. `(2390460)`
+
+## Saturday, August 1, 2026
+
+* **8:19 PM** - Schedule task update made fully silent. `(1d665e0)`
+* **8:07 PM** - Compute Shader and Scene3D Composition. `(6eb95ba)`
+
+## Friday, July 31, 2026
+
+* **7:45 PM** - Per Sub-Tab visibility tracking introduced. `(be2abc4)`
+
+## Thursday, July 30, 2026
+
+* **7:13 AM** - World Matrix behavior optimizations. Instance redirect table is now used for world matrix updates, which reduces the number of world matrix updates and improves performance. The instance redirect table is updated only when necessary, which further optimizes the rendering process. `(b4be6f0)`
+
+## Wednesday, July 29, 2026
+
+* **9:02 PM** - Graphics scaling to 10M Objects design docs. Upload ring buffer implemented. `(3628e62)`
+
+## Tuesday, July 28, 2026
+
+* **6:50 PM** - Camera moved from tab to views. `(627c865)`
+
+## Sunday, July 26, 2026
+
+* **6:36 AM** - Storage Encode/Decode moved closer to their class. `(50ea716)`
+
+## Saturday, July 25, 2026
+
+* **12:19 AM** - System stats collection improvements. `(c9c948f)`
+
+## Thursday, July 23, 2026
+
+* **8:11 PM** - Chromium style tabed window behaviour done. `(1e95945)`
+* **1:32 AM** - Tab 0: Application Tab implemented. `(4eaed52)`
+
+## Tuesday, July 21, 2026
+
+* **7:51 AM** - Design docs by Fable 5 `(690d64d)`
+
+## Monday, July 20, 2026
+
+* **10:00 PM** - New design document updates. `(f733b7f)`
+* **2:01 PM** - Plan next Properties Pane iteration: proto-numbered property descriptors. `(da350ed)`
+    > Appends the locked design to propertiesPane.md for future implementation:
+    > property IDs = proto field numbers (composites unrolled to flat scalars in
+    > the .proto files, breaking pre-release storage change), full PropertyKind
+    > enum with phased activation, min/max ranges replacing mustBePositive,
+    > property tables declared next to their structs, static_assert enforcement
+    > against generated field-number constants, and the phased roadmap.
+    > Claude-Session: https://claude.ai/code/session_01JLSW6rdAxZSi4h3FefSr52
+
+## Sunday, July 19, 2026
+
+* **8:37 AM** - Fix missing last character. `(c5354da)`
+* **8:16 AM** - Branding Splash Screen 5sec. `(e269266)`
+* **6:06 AM** - UI improvements `(4fba253)`
+* **3:43 AM** - DirectX12 warnings cleanup. `(46cf3c7)`
+
+## Saturday, July 18, 2026
+
+* **8:45 PM** - Compile warnings cleanup. `(c833776)`
+* **6:20 PM** - CPU Memory management fixes. `(6c0762c)`
+* **1:54 PM** - WorldMatrix size growth bug fixed. `(e09d882)`
+* **12:22 PM** - GPU Resource cleanup improvements. `(f4172df)`
+* **6:42 AM** - Icon Atlas scalig fix. `(a4b65bb)`
+
+## Friday, July 17, 2026
+
+* **11:12 PM** - Server deployed. Final instrucitions. `(4b6d6f1)`
+* **10:32 PM** - Telemetry server deployment preparations. `(5c456b1)`
+* **5:00 PM** - Update button in UI `(0d77ea4)`
+* **3:38 PM** - STAAD PRIS members import as parametric RECT/CIRC sections. `(31c8d7b)`
+* **3:31 PM** - Parametric sections (RECT/CIRC/OCT/HEX) for RC beams & columns. `(7e849c4)`
+* **11:35 AM** - Steel profile interoperability 1st implementation. `(ed8dce5)`
+* **10:07 AM** - Steel Profile Integrated. `(4c7630b)`
+* **7:43 AM** - Steel Profiles are here. `(df92e85)`
+
+## Thursday, July 16, 2026
+
+* **7:39 AM** - DXF Import fix(uint32 underflow!) `(1863962)`
+
+## Wednesday, July 15, 2026
+
+* **9:45 PM** - Build & Miscellaneous improvements. `(355d8d2)`
+* **7:59 AM** - Elbow, Tee, Flange implemented. `(a3c163c)`
+* **7:15 AM** - Update and Uninstaller streamlined. `(086e2d5)`
+* **6:55 AM** - Local Build Order fixed. `(3ea97ff)`
+
+## Tuesday, July 14, 2026
+
+* **7:27 AM** - Asset2D Interoperability developed. `(522d4e2)`
+
+## Monday, July 13, 2026
+
+* **9:03 PM** - Codeblock width on mobile devices fixed. Graphics source code embeds removed since there are many now. `(6c6fdb9)`
+* **7:24 PM** - Asset2D 1st implementation done. `(35bb966)`
+* **7:05 AM** - Refactonring. Platform Agnostic codes moved. `(e2ffac0)`
+* **12:53 AM** - Refactoring / Cleanup of graphics engine. `(1c99e66)`
+
+## Wednesday, July 8, 2026
+
+* **7:20 AM** - Per Page2D zoom/pan state implemented. `(bfa7649)`
+* **6:43 AM** - Per view camera state and Sub-Tab extraction fixed. `(dd43dd5)`
+
+## Tuesday, July 7, 2026
+
+* **2:41 PM** - Fable Task 9:Move/Copy/Rotate/Mirror/Offset in 2D. Ellipse / Arc rotation parameter added. `(11b7687)`
+* **1:45 PM** - Build Optimizations. `(c449512)`
+* **12:43 PM** - Fable Task 8: Extract/Merge Tabs & Sub-Tabs(Views) `(daceb01)`
+* **10:27 AM** - Page2D import error due to float32 overflow fixed. `(cd5a4e6)`
+* **7:26 AM** - Zoom Window implemented. `(dc108de)`
+
+## Monday, July 6, 2026
+
+* **11:20 PM** - Build Time optimization. `(d18ee0c)`
+* **10:54 PM** - Zoom Max and Zoom Focus button implemented. `(3b677e0)`
+* **10:13 PM** - License compliance. All license files now part of Setup. `(a8f8237)`
+* **9:37 PM** - Fable Task 7: Cpython integration as extension engine. `(34d1d91)`
+* **9:57 AM** - Restore fonttools and pillow in GitHub Action `(cba8afd)`
+    > 2nd last commit accidentally did too agressive cleanup.
+* **7:53 AM** - Extension deployment in Setup fixed. `(ce081e8)`
+* **7:27 AM** - SVG to Icon font processing removed. `(c62ca0b)`
+
 ## Sunday, July 5, 2026
 
+* **7:45 PM** - Property pane implemented. `(20ce5d1)`
+* **5:07 PM** - SEO by Claude. `(f35a0d1)`
+* **1:27 PM** - Changelog website page and cleanups. `(ea847ed)`
 * **1:07 PM** - fast\_float submodule introduced. `(3561c0b)`
     > properties pane design documentation added.
     > CrockfordBase32.h added to code-core.

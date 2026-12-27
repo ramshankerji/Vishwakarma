@@ -215,6 +215,7 @@ struct TabCad2DStorage {
     std::atomic<double> polygonCreationCenterYCU{ 0.0 };
 
     std::atomic<bool> rectangleCreationMode{ false };
+    std::atomic<uint8_t> rectangleCreationControlPointType{ 0 }; // 0 = center + size, 1 = opposite corners
     std::atomic<bool> rectangleCreationHasFirstCorner{ false };
     std::atomic<double> rectangleCreationFirstXCU{ 0.0 };
     std::atomic<double> rectangleCreationFirstYCU{ 0.0 };

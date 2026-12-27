@@ -636,8 +636,11 @@ void ProcessPendingUIActions() {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYLINE_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POLYGON)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POLYGON_CREATION2D);
-        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE)) {
-            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE) ||
+                   action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE_CENTER)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D, 0);
+        } else if (action.id == static_cast<uint32_t>(Commands::CREATE_RECTANGLE_CORNERS)) {
+            PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_RECTANGLE_CREATION2D, 1);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_POINT)) {
             PushSystemTodoToTab(GetActiveTabForUIAction(), ACTION_TYPE::BEGIN_POINT_CREATION2D);
         } else if (action.id == static_cast<uint32_t>(Commands::CREATE_LAYER2D)) {
@@ -1647,6 +1650,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
         }
         if (currentWindow) {
+            if (currentWindow->activeDropdownIsOpen.load(std::memory_order_acquire)) {
+                SyncModifiersForWindow(currentWindow);
+                return 0;
+            }
             // Clicks on the right icon bar / properties pane are handled by the immediate-mode UI
             // (via uiInput set above); never forward them to the scene (propertiesPane.md §6).
             POINT overlayPoint = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -1702,6 +1709,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             UpdateUIMousePosition(currentWindow, lParam);
             currentWindow->uiInput.rightButtonDown = true;
             currentWindow->uiInput.rightButtonPressedThisFrame = true;
+            if (currentWindow->activeDropdownIsOpen.load(std::memory_order_acquire)) {
+                SyncModifiersForWindow(currentWindow);
+                return 0;
+            }
         }
         if (tab) {
             ad.actionType = ACTION_TYPE::RBUTTONDOWN;

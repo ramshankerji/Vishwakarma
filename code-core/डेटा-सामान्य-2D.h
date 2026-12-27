@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -642,18 +643,88 @@ struct Cad2DArcRecordCPU : META_DATA {
 struct Cad2DRectangleRecordCPU : META_DATA {
     static constexpr VishwakarmaStorage::ObjectType storageObjectType = VishwakarmaStorage::ObjectType::Rectangle2D;
     static constexpr uint16_t storageSchemaVersion = VishwakarmaStorage::kGeometry2DRectangleSchemaVersion;
-    Cad2DRectangleRecordCPU() { dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Rectangle2D); }
-    double centerX = 0.0;
-    double centerY = 0.0;
-    double width = 0.0;
-    double height = 0.0;
+    struct CenterSizeControl {
+        double centerX;
+        double centerY;
+        double width;
+        double height;
+    };
+    struct OppositeCornersControl {
+        double corner1X;
+        double corner1Y;
+        double corner2X;
+        double corner2Y;
+    };
+    Cad2DRectangleRecordCPU() : centerSize{ 0.0, 0.0, 0.0, 0.0 } {
+        dataType = static_cast<uint16_t>(VishwakarmaStorage::ObjectType::Rectangle2D);
+    }
+    union {
+        CenterSizeControl centerSize;
+        OppositeCornersControl corners;
+    };
     double rotationRadians = 0.0; // CCW rotation of the rectangle axes about the center.
     uint64_t colorRGBA12 = kCad2DDefaultColorRGBA12;
     float printThickness = 0.25f;
     Cad2DPrintThicknessMode printThicknessMode = Cad2DPrintThicknessMode::PaperMM;
     Cad2DLineType lineType = Cad2DLineType::Solid;
+    uint8_t controlPointType = 0; // 0 = center + width/height, 1 = diagonal opposite corners.
     uint16_t layerIndex = 0;
     uint32_t propertyMode = 0;
+
+    void GetCenterAndSize(double& outCX, double& outCY, double& outW, double& outH) const noexcept {
+        if (controlPointType == 1) {
+            outCX = (corners.corner1X + corners.corner2X) * 0.5;
+            outCY = (corners.corner1Y + corners.corner2Y) * 0.5;
+            outW = std::abs(corners.corner2X - corners.corner1X);
+            outH = std::abs(corners.corner2Y - corners.corner1Y);
+        } else {
+            outCX = centerSize.centerX;
+            outCY = centerSize.centerY;
+            outW = centerSize.width;
+            outH = centerSize.height;
+        }
+    }
+
+    void SetFromCenterAndSize(double cx, double cy, double w, double h) noexcept {
+        if (controlPointType == 1) {
+            const double sx = (corners.corner2X < corners.corner1X) ? -0.5 : 0.5;
+            const double sy = (corners.corner2Y < corners.corner1Y) ? -0.5 : 0.5;
+            corners.corner1X = cx - sx * w;
+            corners.corner1Y = cy - sy * h;
+            corners.corner2X = cx + sx * w;
+            corners.corner2Y = cy + sy * h;
+        } else {
+            centerSize.centerX = cx;
+            centerSize.centerY = cy;
+            centerSize.width = w;
+            centerSize.height = h;
+        }
+    }
+
+    bool IsValidGeometry() const noexcept {
+        double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+        GetCenterAndSize(cx, cy, w, h);
+        return w > 0.0 && h > 0.0;
+    }
+
+    void ConvertControlPointType(uint8_t newType) noexcept {
+        if (newType > 1) newType = 0;
+        if (newType == controlPointType) return;
+        double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+        GetCenterAndSize(cx, cy, w, h);
+        controlPointType = newType;
+        if (newType == 1) {
+            corners.corner1X = cx - w * 0.5;
+            corners.corner1Y = cy - h * 0.5;
+            corners.corner2X = cx + w * 0.5;
+            corners.corner2Y = cy + h * 0.5;
+        } else {
+            centerSize.centerX = cx;
+            centerSize.centerY = cy;
+            centerSize.width = w;
+            centerSize.height = h;
+        }
+    }
 
     bool encode(std::vector<uint8_t>& payload, std::string* errorMessage = nullptr) const;
     bool decode(const std::vector<uint8_t>& payload);
@@ -1349,31 +1420,6 @@ struct NURBS {
 
 // DEAD, NO Part 1 replacement, no fields yet.
 struct TABLE {
-    META_DATA metaData;
-
-    //Mandatory Properties
-
-    uint16_t optionalFieldsFlags;  // Bit-mask for up to 16 Optional Fields - 8 Bytes.
-    uint16_t systemFlags;          // 32 booleans for internal use only. Not persisted.
-
-    //Optional Properties
-};
-
-// DEAD. Replaced by Cad2DAssetInsertRecordCPU (Part 1) - one placed instance of an asset, which
-// additionally carries the per-instance scale and rotation this struct never had.
-struct BLOCK {
-    META_DATA metaData;
-
-    //Mandatory Properties
-
-    uint16_t optionalFieldsFlags;  // Bit-mask for up to 16 Optional Fields - 8 Bytes.
-    uint16_t systemFlags;          // 32 booleans for internal use only. Not persisted.
-
-    //Optional Properties
-};
-
-// DEAD. Replaced by Cad2DAssetDefinitionRecordCPU (Part 1). Note the spelling - DEFINATION.
-struct BLOCK_DEFINATION {
     META_DATA metaData;
 
     //Mandatory Properties

@@ -73,6 +73,9 @@ struct PropertyFieldDescriptor {
     // Optional64 presence hooks (nullptr = always present / mandatory field).
     bool (*isSet)(const META_DATA*) = nullptr;
     void (*unset)(META_DATA*) = nullptr;
+    // Conditional visibility hook (nullptr = always visible). Used when an object's active
+    // geometry representation determines which fields apply (e.g. Rectangle2D controlPointType).
+    bool (*isVisible)(const META_DATA*) = nullptr;
 
     bool IsWritable() const { return set != nullptr || setString != nullptr; }
 };
