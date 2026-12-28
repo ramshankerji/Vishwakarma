@@ -4,7 +4,7 @@ title: "Apple Platform (macOS & iOS)"
 description: "Complete architectural blueprint and step-by-step refactoring plan for building Vishwakarma on macOS and iOS (Metal 3, AppKit, UIKit) with strict separation between engineering and rendering code."
 icon: "devices"
 date: "2026-04-20T00:00:00+05:30"
-lastmod: "2026-12-04T00:00:00+05:30"
+lastmod: "2026-12-27T00:00:00+05:30"
 draft: false
 toc: true
 ---
@@ -34,7 +34,7 @@ Every architectural guarantee established on Windows/DirectX 12 in [Graphics Eng
    - **Worker / Engineering threads** own all CPU domain models (in the `राम` arena, segregated by `ArenaPageType`: `Logical`, `World3D`, `World2D`, `DynamicBlob`, `IdList`), convert 3D and 2D objects into GPU-domain payloads (`CommandToCopyThread` / `CommandToCopyThread2D`), and publish 2D live tool previews lock-free via RCU (`std::atomic<Cad2DPreviewGpu*> activePreview`).
    - **Copy thread (`copyThreadGPU`)** is the **sole writer** of GPU page arenas (`GeometryPage`, `Cad2DPageGPU`), operating with **zero CPU-model mutexes** on both 3D and 2D paths, publishing immutable snapshots (`GeometryPageSnapshot`, `Cad2DPageSnapshot`) via `std::atomic<Snapshot*>` and retiring old pages behind monotonic GPU fence values (`copyFenceValue`, `gSafeRetireFence`).
    - **Render thread (`renderThreadGPU`, 1 per monitor on macOS; 1 primary + optional external display `UIWindowScene` on iOS)** is a **pure reader** of the published snapshots and `activePreview`, and never blocks on CPU locks.
-3. **Identical Binary GPU Struct Layouts**: All shared CPU/GPU structs (`PackedVertex16` = 16 B, `PackedVertex24` = 24 B, `InstanceData` = 64 B, `SceneCB` = 256 B, `CullConstants`, `Cad2DLineGPURecord` = 32 B, `Cad2DCurveGPURecord` = 64 B, `Cad2DTextVertex` = 24 B, `UIQuadInstance` = 64 B) retain byte-for-byte identical sizes, alignments, and field offsets across HLSL and Metal Shading Language (MSL).
+3. **Identical Binary GPU Struct Layouts**: All shared CPU/GPU structs (`PackedVertex16` = 16 B, `PackedVertex24` = 24 B, `InstanceData` = 64 B, `SceneCB` = 256 B, `CullConstants`, `Cad2DLineGPURecord` = 32 B, `Cad2DCurveGPURecord` = 64 B, `Cad2DFillGPURecord` = 64 B, `Cad2DTextVertex` = 24 B, `UIQuadInstance` = 64 B) retain byte-for-byte identical sizes, alignments, and field offsets across HLSL and Metal Shading Language (MSL).
 4. **Identical Left-Handed Coordinate System & `[0, 1]` NDC Depth**: Both D3D12 and Metal natively use a `[0, 1]` normalized device coordinate (NDC) Z range and top-left texture origin `(0, 0)`. All camera math (`XMMatrixLookAtLH`, `XMMatrixPerspectiveFovLH`) and shader projection math remain 100% identical without Y-flips or Z-remapping.
 5. **Selector-Header Dispatch (No Virtual Call Overhead)**: Platform dispatch continues to use `GPUPlatformSelector.h` (`VISHWAKARMA_GPU_D3D12`, `VISHWAKARMA_GPU_METAL`, `VISHWAKARMA_GPU_VULKAN`) to include `*-DirectX12.h` or `*-Metal.h` ONLY inside rendering translation units.
 
@@ -49,7 +49,7 @@ Every file in `code-core/` has been audited and classified into one of three cat
 | File(s) | Purpose | Why It Is Already Portable |
 |---|---|---|
 | `ID.h`, `CommonNamedNumbers.h`, `ConstantsApplication.h`, `ConstantsPhysics.h`, `ConstantsText.h`, `CrockfordBase32.h` | 64-bit entity IDs, compile-time constants, magic numbers | Pure `<cstdint>`, `<string_view>`, `<bit>`. |
-| `डेटा-सामान्य-2D.h`, `डेटा-पाइप.h`/`.cpp`, `डेटा-संरचना.h`/`.cpp`, `डेटा-बिजली.h`, `डेटा-उपकरण.h`, `डेटा-गतिशील-मशीन.h`, `डेटा-स्थिर-मशीन.h` | 2D & 3D engineering domain models (all 9 2D types now arena-resident & trivially destructible via `ArenaPoint2DArray`/`ArenaUtf8Text` in `DynamicBlob`) | Pure domain math, `META_DATA`, and `Optional64` / `DynamicBlob` containers once `डेटा.h` is cleaned. |
+| `डेटा-सामान्य-2D.h`/`.cpp`, `डेटा-पाइप.h`/`.cpp`, `डेटा-संरचना.h`/`.cpp`, `डेटा-बिजली.h`, `डेटा-उपकरण.h`, `डेटा-गतिशील-मशीन.h`, `डेटा-स्थिर-मशीन.h` | 2D & 3D engineering domain models (arena-resident & trivially destructible via `ArenaPoint2DArray`/`ArenaUtf8Text` in `DynamicBlob`, now covering `Dimension2D`, `Leader2D`, `Hatch2D`, `Array2D`, `Nurbs2D`, `Table2D`, `Grid2D`, `Paragraph2D`, `RevCloud2D`, `Layer2D`, `Rectangle2D`, `Polygon2D`, etc.) | Pure domain math, `META_DATA`, and `Optional64` / `DynamicBlob` containers once `डेटा.h` is cleaned. |
 | `DataStorageProtoHelpers.h`, `DataStorageCodec.h`/`.cpp` | Unified Protobuf ↔ CPU record serialization codecs (all 3D, 2D, Logical, Asset2D types) | Uses only `DataStorage_*.pb.h` and `डेटा*.h`. |
 | `TransactionLog.h` | Per-tab Option M2 Undo/Redo structs (`OBJECT_CHANGE_RECORD` = 64 B, `TRANSACTION_RECORD`, `TransactionLogState`) | Pure C++20 (`<cstddef>`, `<cstdint>`, `<vector>`, `<unordered_set>`). |
 | `PropertyPane.h`/`.cpp`, `DataTreeView.h`/`.cpp`, `Snap.h`/`.cpp` | Property inspector, hierarchy tree, 2D/3D object snap engine | Pure UI/CAD logic operating on `DATASETTAB` (`storageObjects3D`, `storageObjects2D`, `storageLogicalObjects`) and `UIContext`. |
@@ -63,20 +63,20 @@ These files represent portable engineering, UI, or storage logic, but currently 
 
 | File | Exact Lines & Leaking Symbols | Required Fix |
 |---|---|---|
-| `डेटा.h` | Lines 17, 23–34: `#include <wrl.h>`, `#include <d3d12.h>`, `#include <dxgi1_6.h>`, `#include <d3dcompiler.h>`, `#include "d3dx12.h"`, `using namespace Microsoft::WRL;` (note: line 22 explicitly says `// This file must not depend on GPU manager`!). | **Delete lines 17 and 23–34.** `डेटा.h` uses zero D3D12/DXGI/WRL symbols; it only uses `<DirectXMath.h>` and `<DirectXPackedVector.h>`. |
-| `डेटा-सामान्य-3D.h` | Line 8: `#include <d3d12.h>` | **Delete line 8.** `डेटा-सामान्य-3D.h`/`.cpp` uses only `<DirectXMath.h>`, `<DirectXPackedVector.h>`, and `डेटा.h`. |
-| `GlobalVariables.cpp` | Lines 19–24: `#include "MemoryManagerGPU.h"`, `#include "d3dx12.h"`, `#include <dxgi1_6.h>`, `#include <wrl.h>`, `#include <d3dcompiler.h>`, `#include <DirectXMath.h>` | **Delete lines 19–24.** `GlobalVariables.cpp` only instantiates `GlobalVariables globals` and `activeDataSetNo`. |
-| `OptionalProperties.h` | Bottom benchmark section (`#include <immintrin.h>` and `generateFlagsToByte_AVX2_Refined`, unused). | Guard `#include <immintrin.h>` to end of file with `#if defined(__AVX2__) ... #endif` so ARM64 (`arm64` macOS/iOS) builds cleanly. |
-| `विश्वकर्मा.h` | Line 11: `#include "RenderPage2D-DirectX12.h"`; `SingleUIWindow` holds `HWND hWnd`, `RECT tabBandRect`, `RECT viewBandRect`, `RECT contentRect`, `ApplyFramelessFrame()`; `DATASETTAB` holds `TabGeometryStorage geometry` (from `MemoryManagerGPU-DirectX12.h`), `SelectionState selection` (from `Selection3D-DirectX12.h`), and `std::unique_ptr<TabCad2DStorage> cad2d` (from `RenderPage2D-DirectX12.h`). | Replace `#include "RenderPage2D-DirectX12.h"` with `#include "RenderPage2D.h"` and `#include "Selection3D.h"` once `TabCad2DStorage`'s D3D12 buffers sit behind an opaque `TabCad2DGpuState*`. Replace `HWND` with opaque `void* nativeWindowHandle` and `RECT` with portable `IntRect { int32_t left, top, right, bottom; }`. Move `ApplyFramelessFrame()` to the windowing backend. |
-| `विश्वकर्मा.cpp` | Calls `GetTickCount64()`, checks Win32 `VK_*` (`VK_ESCAPE`, `VK_RETURN`, `VK_BACK`, `VK_DELETE`, `VK_F3`, `VK_F7`, `VK_F8`, `VK_SHIFT`, `VK_CONTROL`) and `WHEEL_DELTA`, and calls `MessageBoxA` / `MessageBoxW` in `ImportSYNCFileIntoTab` & `ImportDxfFileIntoTab`. | Replace `GetTickCount64()` with portable `SteadyClockMs()`; replace `VK_*` / `WHEEL_DELTA` with portable `MV_KEY_*` / `MV_WHEEL_DELTA` constants in `UserInputProcessing.h`; replace `MessageBoxA`/`W` with a platform dialog callback `PlatformShowAlert()`. |
-| `DataStorage.h` & `DataStorage.cpp` | `DataStorage.cpp` line 51: `#include "MemoryManagerGPU-DirectX12.h"`; `SaveTabToBha` / `LoadBhaIntoTab` pass `std::wstring::c_str()` to `sqlite3_open16()`. | Replace `#include "MemoryManagerGPU-DirectX12.h"` with `#include "RenderScene3D.h"` (which already declares `toCopyThreadMutex`, `commandToCopyThreadQueue`, `toCopyThreadCV`). Change `sqlite3_open16(wstring)` to `sqlite3_open_v2(utf8Path, ..., SQLITE_OPEN_READWRITE \| SQLITE_OPEN_CREATE, nullptr)` because `wchar_t` is 32-bit UTF-32 on macOS/iOS while `sqlite3_open16` requires 16-bit UTF-16! |
-| `TransactionLog.cpp` | Calls `GlobalMemoryStatusEx` (in `ComputeDefaultUndoRamBudgetBytes()`) and `GetTickCount64()` (for `commitTimeMs`); includes `विश्वकर्मा.h`. | Replace `GetTickCount64()` with `SteadyClockMs()` and add `#elif defined(__APPLE__)` physical RAM query (`sysctl` `HW_MEMSIZE`) matching `MemoryManagerCPU.h`. |
-| `RenderPage2D.cpp` | Includes `RenderPage2D-DirectX12.h` (for `TabCad2DStorage`'s tool/preview fields) and uses `GetTickCount64()`, `WHEEL_DELTA`, and `VK_*`. | Move the portable tool/selection/RCU-preview fields of `TabCad2DStorage` into `RenderPage2D.h` (keeping D3D12 buffers inside an opaque `TabCad2DGpuState`) so `RenderPage2D.cpp` includes only `RenderPage2D.h`. Replace `GetTickCount64()`, `WHEEL_DELTA`, and `VK_*` with `SteadyClockMs()`, `MV_WHEEL_DELTA`, and `MV_KEY_*`. |
-| `UserInterface.cpp` | Uses `GetTickCount64()` and `VK_BACK`, `VK_DELETE`, `VK_LEFT`, `VK_RIGHT`, `VK_HOME`, `VK_END`, `VK_RETURN`, `VK_ESCAPE`, `VK_PRIOR`, `VK_NEXT`, `VK_CONTROL`, `VK_SHIFT`. | Replace with `SteadyClockMs()` and `MV_KEY_*`. |
-| `ApplicationTab.cpp` | Lines 138–145: checks Win32 `DMDO_90`, `DMDO_180`, `DMDO_270` in `OrientationName()`. | Replace with portable `MonitorOrientation` enum (`Landscape`, `Portrait90`, `LandscapeFlipped180`, `Portrait270`) on `OneMonitorController`. |
-| `Input_UI_Network_File.h` | Line 29: `uint64_t time = GetTickCount64();` | Replace with `uint64_t time = SteadyClockMs();`. |
-| `VirtualMemory.h` & `MemoryManagerCPU.h` | `VirtualMemory.h` already has POSIX `mmap`/`mprotect`/`madvise`, and the new `ArenaPageType` / `DynamicBlobHeader` / `PrecommitPages` / lock-free `activeChunks[tab][type]` code is 100% standard C++20. However, `MemoryManagerCPU.h` hardcodes `TOTAL_VIRTUAL_MEMORY = 16 TB` (fails on iOS) and only implements `GlobalMemoryStatusEx` under `#ifdef _WIN32`. | Configure `TOTAL_VIRTUAL_MEMORY` per platform (`16 TB` on Win/macOS, `16 GB` on iOS) and implement `#elif defined(__APPLE__)` physical/available memory query (`sysctl` + `os_proc_available_memory()`). |
-| `FontManager.h` & `FontManager.cpp` | Line 11: `#include "preCompiledHeadersWindows.h"`, `<Windows.h>`, `LoadResource`/`FindResource` for `IDR_MAIN_FONT`, `GetModuleFileNameW`, and `C:\Windows\Fonts\...` paths. | Abstract font discovery into `ResolvePlatformFontPath()` / `LoadEmbeddedDefaultFont()`, supporting `.app/Contents/Resources/fonts/` on macOS/iOS and `/System/Library/Fonts/` fallbacks. |
+| `डेटा.h` | Lines 18, 24–27, 32: `#include <d3d12.h>`, `#include <d3dx12.h>`, `#include <dxgi1_6.h>`, `#include <wrl.h>`, `#include <d3dcompiler.h>`, `using namespace Microsoft::WRL;` (note: line 23 explicitly comments out `MemoryManagerGPU.h`: `// This file must not depend on GPU manager.`). | **Delete lines 18, 24–27, and 32.** `डेटा.h` uses zero D3D12/DXGI/WRL symbols; it only uses `<DirectXMath.h>` and `<DirectXPackedVector.h>`. |
+| `डेटा-सामान्य-3D.h` | Line 9: `#include <d3d12.h>` | **Delete line 9.** `डेटा-सामान्य-3D.h`/`.cpp` uses only `<DirectXMath.h>`, `<DirectXPackedVector.h>`, and `डेटा.h`. |
+| `GlobalVariables.cpp` | Lines 20–25: `#include "MemoryManagerGPU.h"`, `#include <d3dx12.h>`, `#include <dxgi1_6.h>`, `#include <wrl.h>`, `#include <d3dcompiler.h>`, `#include <DirectXMath.h>` | **Delete lines 20–25.** `GlobalVariables.cpp` only instantiates `GlobalVariables globals` and `activeDataSetNo`. |
+| `OptionalProperties.h` | Line 509: `#include <immintrin.h> // For AVX2 intrinsics` and bottom AVX2 benchmark section. | Guard `#include <immintrin.h>` to end of file with `#if defined(__AVX2__) ... #endif` so ARM64 (`arm64` macOS/iOS) builds cleanly. |
+| `विश्वकर्मा.h` | Line 12: `#include "RenderPage2D-DirectX12.h"`; `SingleUIWindow` holds `HWND hWnd`, `RECT tabBandRect`, `RECT viewBandRect`, `RECT contentRect`, `ApplyFramelessFrame()`; `DATASETTAB` holds `TabGeometryStorage geometry` (from `MemoryManagerGPU-DirectX12.h`), `SelectionState selection` (from `Selection3D-DirectX12.h`), and `std::unique_ptr<TabCad2DStorage> cad2d` (from `RenderPage2D-DirectX12.h`). | Replace `#include "RenderPage2D-DirectX12.h"` with `#include "RenderPage2D.h"` and `#include "Selection3D.h"` once `TabCad2DStorage`'s D3D12 buffers sit behind an opaque `TabCad2DGpuState*`. Replace `HWND` with opaque `void* nativeWindowHandle` and `RECT` with portable `IntRect { int32_t left, top, right, bottom; }`. Move `ApplyFramelessFrame()` to the windowing backend. |
+| `विश्वकर्मा.cpp` | Calls `GetTickCount64()`, checks Win32 `VK_*` (`VK_ESCAPE`, `VK_DELETE`, `VK_F3`, `VK_F7`, `VK_F8`, plus raw `16`/`17`/`18` for `VK_SHIFT`/`VK_CONTROL`/`VK_MENU`) and `WHEEL_DELTA`, and calls `MessageBoxA` in `ImportSYNCFileIntoTab` & `ImportDxfFileIntoTab`. | Replace `GetTickCount64()` with portable `SteadyClockMs()`; replace `VK_*` / `WHEEL_DELTA` with portable `MV_KEY_*` / `MV_WHEEL_DELTA` constants in `UserInputProcessing.h`; replace `MessageBoxA` with a platform dialog callback `PlatformShowAlert()`. |
+| `DataStorage.h` & `DataStorage.cpp` | `DataStorage.cpp` line 26: `#include "MemoryManagerGPU-DirectX12.h"`; lines 1369 & 1408: `SaveTabToBha` / `LoadBhaIntoTab` pass `std::wstring::c_str()` to `sqlite3_open16()`. | Replace `#include "MemoryManagerGPU-DirectX12.h"` with `#include "RenderScene3D.h"` (which already declares `toCopyThreadMutex`, `commandToCopyThreadQueue`, `toCopyThreadCV`). Change `sqlite3_open16(wstring)` to `sqlite3_open_v2(utf8Path, ..., SQLITE_OPEN_READWRITE \| SQLITE_OPEN_CREATE, nullptr)` because `wchar_t` is 32-bit UTF-32 on macOS/iOS while `sqlite3_open16` requires 16-bit UTF-16! |
+| `TransactionLog.cpp` | Line 327: calls `GlobalMemoryStatusEx` (in `ComputeDefaultUndoRamBudgetBytes()`); line 478: calls `GetTickCount64()` (for `commitTimeMs`); includes `विश्वकर्मा.h`. | Replace `GetTickCount64()` with `SteadyClockMs()` and add `#elif defined(__APPLE__)` physical RAM query (`sysctl` `HW_MEMSIZE`) matching `MemoryManagerCPU.h`. |
+| `RenderPage2D.cpp` | Uses `TabCad2DStorage`'s tool/preview fields, `GetTickCount64()` (line 12366), `WHEEL_DELTA` (line 12957), and `VK_*` (`VK_RETURN`, `VK_BACK`, `VK_ESCAPE`, `VK_TAB`, `VK_F3`, `VK_F7`, `VK_F8` across numeric input, polyline, array, hatch, NURBS, revcloud, leader). | Move the portable tool/selection/RCU-preview fields of `TabCad2DStorage` into `RenderPage2D.h` (keeping D3D12 buffers inside an opaque `TabCad2DGpuState`) so `RenderPage2D.cpp` includes only `RenderPage2D.h`. Replace `GetTickCount64()`, `WHEEL_DELTA`, and `VK_*` with `SteadyClockMs()`, `MV_WHEEL_DELTA`, and `MV_KEY_*`. |
+| `UserInterface.cpp` | Uses `GetTickCount64()` (lines 4097, 4465, 4619, 4703, 4962), `WHEEL_DELTA` (lines 1424, 2432, 3709), and `VK_*`. | Replace with `SteadyClockMs()`, `MV_WHEEL_DELTA`, and `MV_KEY_*`. |
+| `ApplicationTab.cpp` | Lines 149–151: checks Win32 `DMDO_90`, `DMDO_180`, `DMDO_270` in `OrientationName()`; line 295: uses `WHEEL_DELTA`. | Replace with portable `MonitorOrientation` enum (`Landscape`, `Portrait90`, `LandscapeFlipped180`, `Portrait270`) on `OneMonitorController` and `MV_WHEEL_DELTA`. |
+| `Input_UI_Network_File.h` | Lines 101 & 111: `timestamp = GetTickCount64();` | Replace with `timestamp = SteadyClockMs();`. |
+| `VirtualMemory.h` & `MemoryManagerCPU.h` | `VirtualMemory.h` already has POSIX `mmap`/`mprotect`/`madvise`, and the `ArenaPageType` / `DynamicBlobHeader` / `PrecommitPages` / lock-free `activeChunks[tab][type]` code is 100% standard C++20. However, `MemoryManagerCPU.h` line 115 hardcodes `TOTAL_RESERVED_SPACE = 16 TB` (fails on iOS). | Configure `TOTAL_RESERVED_SPACE` per platform (`16 TB` on Win/macOS, `16 GB` on iOS) and add `#elif defined(__APPLE__)` physical/available memory query (`sysctl` + `os_proc_available_memory()`) for `TransactionLog.cpp` and `MemoryManagerCPU.h`. |
+| `FontManager.h` & `FontManager.cpp` | `FontManager.cpp` line 4: `#include <windows.h>`, `CoreModuleHandle()`, `FindResourceW`/`LoadResource` for `IDR_MAIN_FONT`, `GetModuleFileNameW`, and `C:\Windows\Fonts\...` paths (plus `#include "SoftwareUpdate.h"`). | Abstract font discovery into `ResolvePlatformFontPath()` / `LoadEmbeddedDefaultFont()`, supporting `.app/Contents/Resources/fonts/` on macOS/iOS and `/System/Library/Fonts/` fallbacks. |
 
 ### 2.3 Category C — Intentionally Platform-Specific Subsystems Requiring Apple Implementations
 
@@ -89,9 +89,9 @@ These files represent portable engineering, UI, or storage logic, but currently 
 | **2D CAD GPU Backend** | `RenderPage2D-DirectX12.h`/`.cpp` | `RenderPage2D-Metal.h`/`.mm` (consumes `CommandToCopyThread2D` & `Cad2DPreviewGpu`) |
 | **Immediate-Mode UI GPU** | `UserInterface-DirectX12.h`/`.cpp` | `UserInterface-Metal.h`/`.mm` |
 | **Print & PDF Export** | `PrinterController.h`/`.cpp` (Win32 PrintDlgEx + GDI + DX12 tiles) | Split into `PrinterController.h`/`.cpp` + `PrinterController-DirectX12.cpp` + `PrinterController-Metal.mm` |
-| **Shaders (20 files)** | `Shader*.hlsl` (compiled via `fxc`/`dxc` to `.cso`) | `Shader*.metal` (or single unified `VishwakarmaShaders.metal` compiled via `xcrun metal` to `default.metallib`) |
+| **Shaders (23 active)** | `Shader*.hlsl` (compiled via `fxc`/`dxc` to `.cso`) | `Shader*.metal` (or single unified `VishwakarmaShaders.metal` compiled via `xcrun metal` to `default.metallib`) |
 | **App Entry, Windowing & Input** | `Main.cpp` (`wWinMain`, `WndProc`, Win32 file dialogs, DXGI monitor enum) | Split into portable coordinator `AppRuntime.cpp` + `Main-Windows.cpp` + `Main-Mac.mm` (AppKit) + `Main-iOS.mm` (UIKit) |
-| **Auth, Telemetry, Update, IPC** | `AccountManager.cpp`, `ImprovementData.cpp`, `SoftwareUpdate.cpp`, `ExtensionCommunications.cpp` | Isolate OS calls behind `PlatformServices-Windows.cpp` and `PlatformServices-Apple.mm` |
+| **Auth, Telemetry, Update, IPC** | `AccountManager.cpp`, `ImprovementData.cpp`, `SoftwareUpdate.cpp` (Jantar/Mantar v2/v3 launcher & wolfSSL Ed448 verifier), `ManifestSignTool.cpp`, `LauncherHostApi.h`, `ExtensionCommunications.cpp` | Isolate OS calls behind `PlatformServices-Windows.cpp` and `PlatformServices-Apple.mm` |
 
 ---
 
@@ -154,7 +154,7 @@ flowchart TD
 
 ### 3.2 `TabCad2DStorage` Header Split (`RenderPage2D.h` vs `RenderPage2D-<Platform>.h`)
 
-**Boundary Philosophy**: Engineering code (`RenderPage2D.cpp`) owns all 2D arena objects (`DATASETTAB::storageObjects2D`) and converts them into parametric GPU records (`Cad2DLineGPURecord` 32 B, `Cad2DCurveGPURecord` 64 B, `Cad2DTextVertex` 24 B) for `CommandToCopyThread2D` and lock-free RCU `Cad2DPreviewGpu`. The GPU backend (`RenderPage2D-DirectX12` / `RenderPage2D-Metal`) never includes `डेटा-सामान्य-2D.h` and takes zero CPU-model mutexes.
+**Boundary Philosophy**: Engineering code (`RenderPage2D.cpp`) owns all 2D arena objects (`DATASETTAB::storageObjects2D`) and converts them into parametric GPU records (`Cad2DLineGPURecord` 32 B, `Cad2DCurveGPURecord` 64 B, `Cad2DFillGPURecord` 64 B, `Cad2DTextVertex` 24 B) for `CommandToCopyThread2D` and lock-free RCU `Cad2DPreviewGpu`. The GPU backend (`RenderPage2D-DirectX12` / `RenderPage2D-Metal`) never includes `डेटा-सामान्य-2D.h` and takes zero CPU-model mutexes.
 
 **Remaining Header Split**:
 - Move the portable tool/selection/RCU-preview fields of `TabCad2DStorage` (`toolDraftMutex`, `selection2DMutex`, `selectedObjectIds`, tool creation/transform atomics, `activePreview`/`retiredPreviews`/`freePreviews`) out of `RenderPage2D-DirectX12.h` into `RenderPage2D.h`, hiding platform page buffers behind `struct TabCad2DGpuState; std::unique_ptr<TabCad2DGpuState> gpu;`. Then `विश्वकर्मा.h` and `RenderPage2D.cpp` include `RenderPage2D.h` only.
@@ -258,15 +258,17 @@ Each monitor's 3D viewport renders into off-screen render targets owned by `Rend
 Because all CPU record storage (`DATASETTAB::storageObjects2D` in `ArenaPageType::World2D`) and all CPU→GPU primitive conversion (`ToGpuLineRecord`, `AppendPolylineLineRecords`, `AppendPolygonLineRecords`, `ToGpuCircleRecord`, `ToGpuEllipseRecord`, `ToGpuArcRecord`, `AppendTextGeometry`) already live in `RenderPage2D.cpp`, `RenderPage2D-Metal.mm` is a pure, mutex-free GPU backend consuming the existing `CommandToCopyThread2D` queue and lock-free `Cad2DPreviewGpu` RCU pointer:
 
 1. **1 MB Per-(Container, Class) GPU Pages (`Cad2DPageGPU`)**:
-   - Mirrors `RenderPage2D-DirectX12.cpp`: fixed 1 MB `id<MTLBuffer>` pages per `(containerMemoryId, kind)` (`Line`: 32,768 × 32 B `Cad2DLineGPURecord`; `Curve`: 16,384 × 64 B `Cad2DCurveGPURecord`; `Text`: 24 B `Cad2DTextVertex` + `uint32_t` indices).
+   - Mirrors `RenderPage2D-DirectX12.cpp`: fixed 1 MB `id<MTLBuffer>` pages per `(containerMemoryId, kind)` (`Line`: 32,768 × 32 B `Cad2DLineGPURecord`; `Curve`: 16,384 × 64 B `Cad2DCurveGPURecord`; `Fill`: 16,384 × 64 B `Cad2DFillGPURecord`; `Text`: 24 B `Cad2DTextVertex` + `uint32_t` indices).
    - Appends write into the unpublished tail `[count, capacity)` and patch the indirect draw argument's `instanceCount`; modifies/deletes/selections patch the 4-byte `flags` word (`kCad2DHiddenFlag`, `kCad2DSelectedFlag`) in place; stale pages compact via GPU-to-GPU `MTLBlitCommandEncoder` copies (`copyFromBuffer:toBuffer:`) once holes reach 25% of capacity.
    - Live tool preview reads `activePreview.load(std::memory_order_acquire)` lock-free and `memcpy`s directly into a per-frame mapped `MTLResourceStorageModeShared` upload buffer (`4096` lines, `1024` curves, `1024` glyphs).
-2. **Three Instanced Draw Calls per Active Page + Preview**:
-   - **Pass 1 — Analytic Lines (`Shader2D_LineVertex` + `Shader2D_LinePixel`)**:
+2. **Four Instanced / Indexed Draw Calls per Active Page + Preview**:
+   - **Pass 1 — Analytic Fills / Hatches (`Shader2D_FillVertex` + `Shader2D_FillPixel`)**:
+     - Instanced draw of triangles per `Cad2DFillGPURecord` (64 B), evaluating solid fills and procedural hatch patterns (`patternAndMode`, `patternScale`, `patternAngleRad`, `originCU`) analytically in screen space.
+   - **Pass 2 — Analytic Lines (`Shader2D_LineVertex` + `Shader2D_LinePixel`)**:
      - Indirect or instanced draw of 6 vertices per `Cad2DLineGPURecord` (32 B). Vertex shader reads `[[instance_id]]`, collapses hidden records (`kCad2DHiddenFlag`) to zero area, tints selected records (`kCad2DSelectedFlag`), and expands each segment into a screen-space quad (`[[vertex_id]]` 0..5).
-   - **Pass 2 — Analytic Conics / Curves (`Shader2D_CurveVertex` + `Shader2D_CurvePixel`)**:
+   - **Pass 3 — Analytic Conics / Curves (`Shader2D_CurveVertex` + `Shader2D_CurvePixel`)**:
      - Instanced draw of 6 vertices per `Cad2DCurveGPURecord` (64 B), evaluating circles, ellipses, and arcs analytically in the pixel shader with screen-space derivative AA.
-   - **Pass 3 — World-Space MSDF Text (`Shader2D_TextVertex` + `Shader2D_TextPixel`)**:
+   - **Pass 4 — World-Space MSDF Text (`Shader2D_TextVertex` + `Shader2D_TextPixel`)**:
      - Indexed draw of `Cad2DTextVertex` (24 B) quads sampling the shared MSDF font atlas.
 
 ### 5.2 Print Engine & PDF Export (`PrinterController`)
@@ -294,7 +296,7 @@ Currently, `PrinterController.h`/`.cpp` combines:
 
 ## 6. Complete Shader Pipeline (HLSL → Metal Shading Language)
 
-### 6.1 Inventory of All 20 Shaders in `code-core/`
+### 6.1 Inventory of All 23 Active Shaders in `code-core/`
 
 | # | Existing HLSL File | Stage | Purpose | Target MSL Function Name (`VishwakarmaShaders.metal`) |
 |---|---|---|---|---|
@@ -310,14 +312,17 @@ Currently, `PrinterController.h`/`.cpp` combines:
 | 10 | `ShaderCubePixel.hlsl` | Pixel (`ps_5_1`) | Bevel lighting + 6-face MSDF text label sampling (`Texture2D faceTex[6]`) | `fragment float4 ShaderCubePixel(...)` |
 | 11 | `ShaderSkyGradientVertex.hlsl` | Vertex (`vs_5_1`) | Full-screen triangle (`SV_VertexID` 0..2) at `z = 1.0` | `vertex SkyVSOut ShaderSkyGradientVertex(...)` |
 | 12 | `ShaderSkyGradientPixel.hlsl` | Pixel (`ps_5_1`) | Vertical horizon-to-zenith gradient interpolation | `fragment float4 ShaderSkyGradientPixel(...)` |
-| 13 | `Shader2D_LineVertex.hlsl` | Vertex (`vs_6_0`) | Expands `Cad2DLineGPURecord` (32 B) into anti-aliased screen-space quad | `vertex Line2DVSOut Shader2D_LineVertex(...)` |
-| 14 | `Shader2D_LinePixel.hlsl` | Pixel (`ps_6_0`) | Signed distance to segment + AA coverage | `fragment float4 Shader2D_LinePixel(...)` |
-| 15 | `Shader2D_CurveVertex.hlsl` | Vertex (`vs_6_0`) | Expands `Cad2DCurveGPURecord` (64 B, circle/ellipse/arc) bounding quad | `vertex Curve2DVSOut Shader2D_CurveVertex(...)` |
-| 16 | `Shader2D_CurvePixel.hlsl` | Pixel (`ps_6_0`) | Analytic implicit conic distance + angular arc mask | `fragment float4 Shader2D_CurvePixel(...)` |
-| 17 | `Shader2D_TextVertex.hlsl` | Vertex (`vs_6_0`) | World-space oriented MSDF glyph quad (`Cad2DTextVertex`, 24 B) | `vertex Text2DVSOut Shader2D_TextVertex(...)` |
-| 18 | `Shader2D_TextPixel.hlsl` | Pixel (`ps_6_0`) | Median-of-3 MSDF reconstruction | `fragment float4 Shader2D_TextPixel(...)` |
-| 19 | `ShaderUIVertex.hlsl` | Vertex (`vs_6_0`) | Instanced UI quad (`UIQuadInstance` 64 B) with rounded corners & clip rect | `vertex UIVSOut ShaderUIVertex(...)` |
-| 20 | `ShaderUIPixel.hlsl` & `ShaderUIPixelMSDF.hlsl` | Pixel (`ps_6_0`) | SDF rounded box, border stroke, MSDF text, RGBA icon | `fragment float4 ShaderUIPixel(...)` |
+| 13 | `Shader2D_FillVertex.hlsl` | Vertex (`vs_6_0`) | Emits `Cad2DFillGPURecord` (64 B) hatch/solid fill triangle with pattern parameters | `vertex Fill2DVSOut Shader2D_FillVertex(...)` |
+| 14 | `Shader2D_FillPixel.hlsl` | Pixel (`ps_6_0`) | Analytic procedural hatch line coverage & solid fill shading | `fragment float4 Shader2D_FillPixel(...)` |
+| 15 | `Shader2D_LineVertex.hlsl` | Vertex (`vs_6_0`) | Expands `Cad2DLineGPURecord` (32 B) into anti-aliased screen-space quad | `vertex Line2DVSOut Shader2D_LineVertex(...)` |
+| 16 | `Shader2D_LinePixel.hlsl` | Pixel (`ps_6_0`) | Signed distance to segment + AA coverage | `fragment float4 Shader2D_LinePixel(...)` |
+| 17 | `Shader2D_CurveVertex.hlsl` | Vertex (`vs_6_0`) | Expands `Cad2DCurveGPURecord` (64 B, circle/ellipse/arc) bounding quad | `vertex Curve2DVSOut Shader2D_CurveVertex(...)` |
+| 18 | `Shader2D_CurvePixel.hlsl` | Pixel (`ps_6_0`) | Analytic implicit conic distance + angular arc mask | `fragment float4 Shader2D_CurvePixel(...)` |
+| 19 | `Shader2D_TextVertex.hlsl` | Vertex (`vs_6_0`) | World-space oriented MSDF glyph quad (`Cad2DTextVertex`, 24 B) | `vertex Text2DVSOut Shader2D_TextVertex(...)` |
+| 20 | `Shader2D_TextPixel.hlsl` | Pixel (`ps_6_0`) | Median-of-3 MSDF reconstruction | `fragment float4 Shader2D_TextPixel(...)` |
+| 21 | `ShaderUIVertex.hlsl` | Vertex (`vs_6_0`) | Instanced UI quad (`UIQuadInstance` 64 B) with rounded corners & clip rect | `vertex UIVSOut ShaderUIVertex(...)` |
+| 22 | `ShaderUIPixel.hlsl` | Pixel (`ps_6_0`) | SDF rounded box, border stroke, RGBA icon | `fragment float4 ShaderUIPixel(...)` |
+| 23 | `ShaderUIPixelMSDF.hlsl` | Pixel (`ps_6_0`) | MSDF UI text rendering | `fragment float4 ShaderUIPixelMSDF(...)` |
 
 *(Note: `VertexShader.hlsl` and `PixelShader.hlsl` are legacy unused files from initial bring-up and are not referenced by any code.)*
 
@@ -336,7 +341,7 @@ To keep all C++ structs and shader math 100% identical between HLSL and MSL:
 
 ### 7.1 Splitting `Main.cpp` into Portable Coordinator + Platform Host Files
 
-Currently, `Main.cpp` (1,622 lines) contains both portable application orchestration (initializing `MEMORY_MANAGER_CPU`, `FontManager`, `SVGIconRenderer`, `DATASETTAB`, routing mouse/keyboard into `UserInterface` / `RenderPage2D` / `Selection3D`) and Win32-specific `wWinMain`, `WndProc`, `WM_NCCALCSIZE` frameless window border hit-testing, and `IFileOpenDialog`.
+Currently, `Main.cpp` (2,065 lines) contains both portable application orchestration (initializing `MEMORY_MANAGER_CPU`, `FontManager`, `SVGIconRenderer`, `DATASETTAB`, routing mouse/keyboard into `UserInterface` / `RenderPage2D` / `Selection3D`) and Win32-specific `wWinMain`, `WndProc`, `WM_NCCALCSIZE` frameless window border hit-testing, and `IFileOpenDialog`.
 
 **Target Split**:
 1. **`AppRuntime.h` / `AppRuntime.cpp` (Portable C++)**:
@@ -396,8 +401,8 @@ Vishwakarma renders all text fields (`PropertyPane` numeric inputs, `Improvement
 
 `VirtualMemory.h` already implements POSIX `mmap`, `mprotect`, `madvise`, and `munmap`! However, three critical Apple/iOS behaviors must be handled:
 
-1. **iOS Virtual Address Space Limit (`16 TB` → `32 GB` on iOS)**:
-   - In `MemoryManagerCPU.h` line 213, `TOTAL_VIRTUAL_MEMORY` is hardcoded to `16ULL * 1024 * 1024 * 1024 * 1024` (16 TB).
+1. **iOS Virtual Address Space Limit (`16 TB` → `16 GB` on iOS)**:
+   - In `MemoryManagerCPU.h` line 115, `TOTAL_RESERVED_SPACE` is hardcoded to `16ULL * 1024 * 1024 * 1024 * 1024` (16 TB).
    - On **macOS (`TARGET_OS_OSX`)**, 64-bit processes have a 47-bit user VA space (128 TB), so reserving `4 TB` or `16 TB` via `mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)` succeeds immediately with zero physical pages used.
    - On **iOS / iPadOS (`TARGET_OS_IPHONE`)**, the Darwin `xnu` kernel enforces a strict per-process virtual address space ceiling (~64 GB total VA space), and a single `mmap` reservation above ~32 GB returns `MAP_FAILED` (`ENOMEM`).
    - **Fix in `MemoryManagerCPU.h`**:
@@ -406,12 +411,12 @@ Vishwakarma renders all text fields (`PropertyPane` numeric inputs, `Improvement
      #include <TargetConditionals.h>
      #endif
      #if defined(__APPLE__) && TARGET_OS_IPHONE
-         static constexpr size_t TOTAL_VIRTUAL_MEMORY = 16ULL * 1024 * 1024 * 1024; // 16 GB VA arena on iOS
+         constexpr uint64_t TOTAL_RESERVED_SPACE = 16ULL * 1024 * 1024 * 1024; // 16 GB VA arena on iOS
      #else
-         static constexpr size_t TOTAL_VIRTUAL_MEMORY = 16ULL * 1024 * 1024 * 1024 * 1024; // 16 TB VA arena on Desktop
+         constexpr uint64_t TOTAL_RESERVED_SPACE = 16ULL * 1024 * 1024 * 1024 * 1024; // 16 TB VA arena on Desktop
      #endif
      ```
-2. **Physical & Available Memory Query (`MemoryManagerCPU.h` line 592)**:
+2. **Physical & Available Memory Query (`TransactionLog.cpp` line 327)**:
    - Implement `#elif defined(__APPLE__)`:
      - On **macOS**: Query total RAM via `sysctlbyname("hw.memsize", &totalPhys, &len, nullptr, 0)` and available free/inactive/speculative pages via `host_statistics64(mach_host_self(), HOST_VM_INFO64, ...)`.
      - On **iOS / iPadOS**: Call `os_proc_available_memory()` (`#include <os/proc.h>`), which returns the exact remaining memory budget (in bytes) before the iOS Jetsam memory monitor terminates the process!
@@ -442,7 +447,7 @@ Currently, `FontManager.cpp` loads the primary UI font from a Win32 `.rc` resour
 |---|---|---|
 | **`AccountManager.cpp`** | WinHTTP (`WinHttpSendRequest`) to `mv.ramshanker.in`; DPAPI (`CryptProtectData`) stored in `%LOCALAPPDATA%\Vishwakarma\account.dat`; `GetVolumeInformationW` machine ID. | **HTTPS**: `NSURLSession` (`dataTaskWithRequest:completionHandler:`). **Credential Storage**: Apple **Keychain Services** (`SecItemAdd` / `SecItemCopyMatching` with `kSecClassGenericPassword`, hardware-encrypted by the Secure Enclave on both Mac and iOS!). **Device ID**: `IOPlatformUUID` (`IORegistryEntryCreateCFProperty`) on macOS; `[[UIDevice currentDevice].identifierForVendor UUIDString]` on iOS. |
 | **`ImprovementData.cpp`** | WinHTTP POST of `ImprovementReport` protobuf; DXGI adapter name + `GlobalMemoryStatusEx` + `GetSystemInfo` + Windows Registry CPU brand string. | **HTTPS**: Shares the same `NSURLSession` helper. **Hardware Info**: `sysctlbyname("machdep.cpu.brand_string", ...)` / `"hw.model"`, `[mtlDevice name]` (e.g., `"Apple M3 Max"`), `sysctlbyname("hw.memsize", ...)`, and `NSProcessInfo.processInfo.operatingSystemVersionString`. Local queue file stored in `~/Library/Application Support/Vishwakarma/improvement_queue.bin`. |
-| **`SoftwareUpdate.cpp`** | WinHTTP check against `https://mv.ramshanker.in/version.txt`, background `.exe` download to `%TEMP%`, `ShellExecuteW` installer launch. | **macOS**: Queries `https://mv.ramshanker.in/version-mac.txt`, downloads signed `.dmg` / `.pkg` to `~/Downloads` or `NSTemporaryDirectory()`, verifies SHA-256 + code signature (`codesign -v`), and mounts/opens via `NSWorkspace`. **iOS / iPadOS**: **Disabled at compile time (`#if !TARGET_OS_IPHONE`)** because App Store Review Guidelines strictly forbid self-updating code or downloading installable binaries outside the App Store. |
+| **`SoftwareUpdate.cpp`** | Chrome-style v2/v3 **Jantar / Mantar** dual-channel launcher + flat version folders (`Jantar.exe`/`Mantar.exe`, `JantarSetup.exe`/`MantarSetup.exe`, `JantarCore.dll`/`MantarCore.dll`, `LauncherHostApi.h`, `ManifestSignTool.cpp`). Fetches `Jantar_release_details.json` / `Mantar_release_details.json` + `.sig` verified with **wolfSSL Ed448** + SHA-256 over WinHTTP, installs updates in the background, and registers a scheduled upgrade task. | **macOS**: Reuses the same **wolfSSL Ed448** manifest verification logic (`Jantar_release_details.json` + `.sig`) over `NSURLSession`, downloads signed `.dmg` / `.pkg` to `~/Downloads` or `NSTemporaryDirectory()`, verifies SHA-256 + code signature (`codesign -v`), and mounts/opens via `NSWorkspace` (or updates the app bundle via a LaunchAgent). **iOS / iPadOS**: **Disabled at compile time (`#if !TARGET_OS_IPHONE`)** because App Store Review Guidelines strictly forbid self-updating code or downloading installable binaries outside the App Store. |
 
 ### 8.5 Extensions & the iOS Process-Spawning Restriction (`ExtensionCommunications.cpp`)
 
@@ -515,7 +520,7 @@ When implementation begins in future sessions, execute the work in the following
 1. **Step 0.1 — Clean `डेटा.h`, `डेटा-सामान्य-3D.h`, `GlobalVariables.cpp`, and `OptionalProperties.h`**:
    - Create `code-core/MathTypes.h` wrapping `<DirectXMath.h>` and `<DirectXPackedVector.h>` with non-MSVC SAL stubs.
    - Remove `<d3d12.h>`, `<dxgi1_6.h>`, `<wrl.h>`, `<d3dcompiler.h>`, and `"d3dx12.h"` from `डेटा.h`, `डेटा-सामान्य-3D.h`, and `GlobalVariables.cpp`.
-   - Guard `<immintrin.h>` in `OptionalProperties.h` (line 501) with `#if defined(__AVX2__)`.
+   - Guard `<immintrin.h>` in `OptionalProperties.h` (line 509) with `#if defined(__AVX2__)`.
 2. **Step 0.2 — Portable Keycodes, Clock, and Window Types**:
    - Add `MV_KEY_*`, `MV_WHEEL_DELTA`, `IntRect`, `MonitorOrientation`, and `SteadyClockMs()` to `UserInputProcessing.h`.
    - Replace `VK_*`, `WHEEL_DELTA`, `GetTickCount64()`, `DMDO_*`, `HWND`, and `RECT` in `विश्वकर्मा.h`/`.cpp`, `RenderPage2D.cpp`, `UserInterface.cpp`, `ApplicationTab.cpp`, and `Input_UI_Network_File.h`.
@@ -553,7 +558,7 @@ When implementation begins in future sessions, execute the work in the following
 *Goal: Bring up full 2D CAD sheet rendering, interactive 2D drafting tools, object snapping, and PDF/printer output on macOS.*
 
 1. **Step 3.1 — Translate 2D Shaders & Implement `RenderPage2D-Metal.h`/`.mm`**:
-   - Translate `Shader2D_Line*`, `Shader2D_Curve*`, and `Shader2D_Text*` to MSL.
+   - Translate `Shader2D_Fill*`, `Shader2D_Line*`, `Shader2D_Curve*`, and `Shader2D_Text*` to MSL.
    - Implement `RenderPage2D-Metal.mm` consuming `CommandToCopyThread2D` and `Cad2DPreviewGpu` (`activePreview`) on `copyThreadGPU` / render threads.
 2. **Step 3.2 — Implement `PrinterController-Metal.mm`**:
    - Implement off-screen `4096 × 4096` Metal tile rendering + `NSPrintOperation` / `CGPDFContext` export.
