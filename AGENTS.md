@@ -1,14 +1,14 @@
 # Repository Specific Instructions
 Windows (Linux/Mac in future) Desktop C++ DirectX12 (Vulkan/Metal in future) application.  
-GNU AGPLv3 licensed software for CAD / CAM / Engineering application.  
-Encode all source file as UTF-8 byte. Line endings are LF, enforced by `.gitattributes` - see section 6.  
+GNU AGPLv3 licensed software for CAD / CAM / Engineering application. Conceptualized and led by Ram Shanker.  
 All codes in code-core are our own source file. All codes in code-external are external library dependencies.  
-VishwakarmaExternal project is Static Library Building for all our external dependencies. It needs to be compiled ONLY when external dependencies change. Not when only our project files changes.  
+VishwakarmaExternal builds all external dependencies as a static library; recompile it ONLY when external dependencies change, not when only our project files change.  
 Our website / documentation in .\website is hugo based, written like a book. Deployed at https://mv.ramshanker.in  
+Next improvements details and planned developments are stored in `website/content/start/Roadmap.md` (single source of truth).  
 Architecture notes and domain memory are in `.agents/memory/` (see `.agents/memory/MEMORY.md`).  
 Workflow skills (e.g. ribbon command pipeline, .bha test harness) are in `.agents/skills/`.  
 
-# CLAUDE.md
+# Engineering Guidelines
 
 ## 1. Think Before Coding
 **Don't assume. Don't hide confusion. Surface tradeoffs.**  
@@ -38,7 +38,6 @@ When editing existing code:
 
 When your changes create orphans:
 - Remove imports/variables/functions that YOUR changes made unused.
-- Don't remove pre-existing dead code unless asked.
 
 The test: Every changed line should trace directly to the user's request.
 
@@ -73,10 +72,9 @@ Excluded paths:
 - Three deliberate exceptions, do not "tidy" them away:
   - `*.bat` / `*.cmd` stay CRLF — cmd.exe mis-parses LF-only labels and multi-line `goto`.
   - `code-core/Vishwakarma.rc` is UTF-16LE and pinned `-text`. Marking it, or `*.rc` as a class,
-    as `text` corrupts it. The other two `.rc` files are ASCII and normalize normally.
+    as `text` corrupts it. The other three `.rc` files are ASCII and normalize normally.
   - `*.ttf`, `*.png`, `*.ico` are binary.
 - Devanagari filenames and content are unaffected by any of this: EOL conversion substitutes only
   the bytes `0D`/`0A`, and no byte of a multi-byte UTF-8 sequence is ever below `0x80`.
-- `python3` is a non-functional Microsoft Store stub on this machine. Use `python` or `py`.
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
