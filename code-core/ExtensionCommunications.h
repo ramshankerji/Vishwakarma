@@ -41,10 +41,35 @@ struct ImportedStructuralModel {
     std::vector<ImportedMember> members;
 };
 
+// Optional visual style on any imported 2D element (when hasStyle == false, host
+// falls back to black, layer 0, ScreenPixel 1.0, Solid, ByUser).
+struct ImportedPage2DStyle {
+    bool hasStyle = false;
+    bool hasColor = false;
+    uint32_t colorABGR = 0xFF000000u;
+    uint32_t layerKey = 0;            // References ImportedPage2DLayer::key (0 = default layer 0).
+    uint32_t propertyMode = 0;        // Packed Cad2DPropertySource bits.
+    uint8_t lineType = 0;             // Cad2DLineType (0..6).
+    float printThickness = 1.0f;
+    uint8_t printThicknessMode = 1;   // Cad2DPrintThicknessMode (1 = ScreenPixel).
+};
+
+struct ImportedPage2DLayer {
+    uint32_t key = 0;                 // Worker-local non-zero key.
+    std::string nameUtf8;
+    uint32_t colorABGR = 0xFF000000u;
+    uint8_t lineType = 0;
+    float printThickness = 0.25f;
+    uint8_t printThicknessMode = 2;   // PaperMM
+    bool isVisible = true;
+    bool isLocked = false;
+};
+
 // 2D elements produced by the DXF importer, destined for the currently open
 // Page2D container. Coordinates/sizes are Page2D ComputerUnits.
 struct ImportedPage2DLine {
     double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    ImportedPage2DStyle style;
 };
 
 struct ImportedPage2DText {
@@ -53,12 +78,14 @@ struct ImportedPage2DText {
     float rotationRadians = 0.0f;
     uint32_t justification = 4; // Cad2DTextJustification numeric value (0..8).
     std::string textUtf8;
+    ImportedPage2DStyle style;
 };
 
 struct ImportedPage2DPolygon {
     double centerX = 0, centerY = 0, radius = 0;
     uint32_t segmentCount = 4;
     double rotationDegrees = 0.0;
+    ImportedPage2DStyle style;
 };
 
 struct ImportedPage2DPoint {
@@ -68,6 +95,63 @@ struct ImportedPage2DPoint {
 struct ImportedPage2DPolyline {
     std::vector<ImportedPage2DPoint> points;
     bool isClosed = false;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DCircle {
+    double centerX = 0, centerY = 0, radius = 0;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DArc {
+    double centerX = 0, centerY = 0;
+    double radiusX = 0, radiusY = 0;
+    double rotationRadians = 0;
+    double startX = 0, startY = 0;
+    double endX = 0, endY = 0;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DEllipse {
+    double centerX = 0, centerY = 0;
+    double radiusX = 0, radiusY = 0;
+    double rotationRadians = 0;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DPointEntity {
+    double x = 0, y = 0;
+    float sizePx = 5.0f;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DLeader {
+    std::vector<ImportedPage2DPoint> points;
+    std::string textUtf8;
+    float textHeightCU = 3.5f;
+    float arrowSizeCU = 2.5f;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DHatch {
+    std::vector<std::vector<ImportedPage2DPoint>> loops;
+    double originX = 0, originY = 0;
+    uint16_t pattern = 0;
+    float patternScale = 1.0f;
+    float patternAngleDeg = 0.0f;
+    ImportedPage2DStyle style;
+};
+
+struct ImportedPage2DNurbsControlPoint {
+    double x = 0, y = 0, weight = 1.0;
+};
+
+struct ImportedPage2DNurbs {
+    std::vector<ImportedPage2DNurbsControlPoint> controlPoints;
+    std::vector<double> knots;
+    uint8_t degree = 3;
+    bool isClosed = false;
+    ImportedPage2DStyle style;
 };
 
 // A 2D asset (DXF "block") definition and its hidden master geometry, in the block's own frame.
@@ -78,6 +162,13 @@ struct ImportedAsset2DDefinition {
     std::vector<ImportedPage2DText> texts;
     std::vector<ImportedPage2DPolygon> polygons;
     std::vector<ImportedPage2DPolyline> polylines;
+    std::vector<ImportedPage2DCircle> circles;
+    std::vector<ImportedPage2DArc> arcs;
+    std::vector<ImportedPage2DEllipse> ellipses;
+    std::vector<ImportedPage2DPointEntity> points;
+    std::vector<ImportedPage2DLeader> leaders;
+    std::vector<ImportedPage2DHatch> hatches;
+    std::vector<ImportedPage2DNurbs> nurbs;
 };
 
 struct ImportedAsset2DInsert {
@@ -90,10 +181,20 @@ struct ImportedAsset2DInsert {
 
 struct ImportedPage2DContent {
     std::wstring sourceFile;
+    double recenterX = 0.0;
+    double recenterY = 0.0;
+    std::vector<ImportedPage2DLayer> layers;
     std::vector<ImportedPage2DLine> lines;
     std::vector<ImportedPage2DText> texts;
     std::vector<ImportedPage2DPolygon> polygons;
     std::vector<ImportedPage2DPolyline> polylines;
+    std::vector<ImportedPage2DCircle> circles;
+    std::vector<ImportedPage2DArc> arcs;
+    std::vector<ImportedPage2DEllipse> ellipses;
+    std::vector<ImportedPage2DPointEntity> points;
+    std::vector<ImportedPage2DLeader> leaders;
+    std::vector<ImportedPage2DHatch> hatches;
+    std::vector<ImportedPage2DNurbs> nurbs;
     std::vector<ImportedAsset2DDefinition> assetDefinitions;
     std::vector<ImportedAsset2DInsert> assetInserts;
 };

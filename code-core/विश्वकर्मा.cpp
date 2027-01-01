@@ -2480,39 +2480,139 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
 #ifdef _DEBUG
     std::cout << "[dxf-import][dbg] received total="
               << (content->lines.size() + content->texts.size() + content->polygons.size() +
-                  content->polylines.size() +
+                  content->polylines.size() + content->circles.size() + content->arcs.size() +
+                  content->ellipses.size() + content->points.size() + content->leaders.size() +
+                  content->hatches.size() + content->nurbs.size() +
                   content->assetDefinitions.size() + content->assetInserts.size())
-              << " (lines=" << content->lines.size() << ", texts=" << content->texts.size()
+              << " (layers=" << content->layers.size()
+              << ", lines=" << content->lines.size() << ", texts=" << content->texts.size()
               << ", polygons=" << content->polygons.size()
               << ", polylines=" << content->polylines.size()
+              << ", circles=" << content->circles.size()
+              << ", arcs=" << content->arcs.size()
+              << ", ellipses=" << content->ellipses.size()
+              << ", points=" << content->points.size()
+              << ", leaders=" << content->leaders.size()
+              << ", hatches=" << content->hatches.size()
+              << ", nurbs=" << content->nurbs.size()
               << ", assetDefs=" << content->assetDefinitions.size()
               << ", assetInserts=" << content->assetInserts.size()
               << ") -> container " << pageMemoryId << std::endl;
 #endif
 
     const uint64_t approx2DBytes =
+        content->layers.size() * sizeof(Cad2DLayerRecordCPU) +
         content->lines.size() * sizeof(Cad2DLineRecordCPU) +
         content->texts.size() * sizeof(Cad2DTextRecordCPU) +
         content->polygons.size() * sizeof(Cad2DPolygonRecordCPU) +
-        content->polylines.size() * sizeof(Cad2DPolylineRecordCPU);
+        content->polylines.size() * sizeof(Cad2DPolylineRecordCPU) +
+        content->circles.size() * sizeof(Cad2DCircleRecordCPU) +
+        content->arcs.size() * sizeof(Cad2DArcRecordCPU) +
+        content->ellipses.size() * sizeof(Cad2DEllipseRecordCPU) +
+        content->points.size() * sizeof(Cad2DPointRecordCPU) +
+        content->leaders.size() * sizeof(Cad2DLeaderRecordCPU) +
+        content->hatches.size() * sizeof(Cad2DHatchRecordCPU) +
+        content->nurbs.size() * sizeof(Cad2DNurbsRecordCPU);
     if (approx2DBytes > 0) {
         cpu.PrecommitPages(myTab->tabNo, ArenaPageType::World2D, approx2DBytes);
     }
 
+    TransactionBegin(*myTab, Commands::IMPORT_DXF, TransactionKind::Import);
+
+    // Materialize imported DXF layers FIRST so geometry GPU conversion & asset instantiation
+    // resolve ByLayer color/linetype/visibility immediately.
+    if (!myTab->storageObjectsMutex) myTab->storageObjectsMutex = std::make_unique<std::mutex>();
+    std::unordered_map<uint32_t, uint16_t> layerKeyToIndex;
+    layerKeyToIndex.reserve(content->layers.size());
+    std::vector<Cad2DLayerRecordCPU*> createdLayers;
+    createdLayers.reserve(content->layers.size());
+    {
+        std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
+        uint16_t nextLayerIdx = 0;
+        std::unordered_map<std::string, uint16_t> existingByName;
+        for (const Cad2DLayerRecordCPU* existing : myTab->layers2D) {
+            if (!existing || existing->isDeleted || existing->memoryIDContainer != pageMemoryId) continue;
+            existingByName[std::string(existing->name)] = existing->layerIndex;
+            if (existing->layerIndex >= nextLayerIdx) {
+                nextLayerIdx = static_cast<uint16_t>(existing->layerIndex + 1);
+            }
+        }
+        for (const auto& srcLayer : content->layers) {
+            auto exIt = existingByName.find(srcLayer.nameUtf8);
+            if (exIt != existingByName.end()) {
+                layerKeyToIndex[srcLayer.key] = exIt->second;
+                continue;
+            }
+            if (nextLayerIdx == UINT16_MAX) {
+                layerKeyToIndex[srcLayer.key] = 0;
+                continue;
+            }
+            auto* rec = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLayerRecordCPU();
+            rec->memoryIDContainer = pageMemoryId;
+            rec->layerIndex = nextLayerIdx++;
+            std::snprintf(rec->name, sizeof(rec->name), "%s", srcLayer.nameUtf8.c_str());
+            rec->colorRGBA12 = Cad2DColorFromABGR8(srcLayer.colorABGR);
+            rec->lineType = static_cast<Cad2DLineType>(srcLayer.lineType);
+            rec->printThickness = srcLayer.printThickness;
+            rec->printThicknessMode = static_cast<Cad2DPrintThicknessMode>(srcLayer.printThicknessMode);
+            rec->isVisible = srcLayer.isVisible ? 1u : 0u;
+            rec->isLocked = srcLayer.isLocked ? 1u : 0u;
+            rec->schemaVersion = VishwakarmaStorage::kLayer2DSchemaVersion;
+            myTab->storageObjects2D.push_back({ VishwakarmaStorage::ObjectType::Layer2D, rec->memoryID, rec });
+            myTab->layers2D.push_back(rec);
+            existingByName[std::string(rec->name)] = rec->layerIndex;
+            layerKeyToIndex[srcLayer.key] = rec->layerIndex;
+            createdLayers.push_back(rec);
+        }
+    }
+    for (Cad2DLayerRecordCPU* rec : createdLayers) {
+        myTab->allIDsInThisTab.push_back(rec->memoryID);
+        RecordObjectChange(*myTab, rec->memoryID, TransactionOpType::Insert, VishwakarmaStorage::ObjectType::Layer2D);
+    }
+
+    auto resolveLayerIndex = [&](uint32_t layerKey) -> uint16_t {
+        if (layerKey == 0) return 0;
+        auto it = layerKeyToIndex.find(layerKey);
+        return (it != layerKeyToIndex.end()) ? it->second : 0;
+    };
+
+    auto applyStrokeStyle = [&](auto* rec, const ExtensionCommunications::ImportedPage2DStyle& st) {
+        if (!st.hasStyle) {
+            rec->printThickness = 1.0f;
+            rec->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
+            rec->colorRGBA12 = kCad2DDefaultColorRGBA12;
+            rec->layerIndex = 0;
+            rec->propertyMode = 0;
+            return;
+        }
+        rec->colorRGBA12 = st.hasColor ? Cad2DColorFromABGR8(st.colorABGR) : kCad2DDefaultColorRGBA12;
+        rec->layerIndex = resolveLayerIndex(st.layerKey);
+        rec->propertyMode = st.propertyMode;
+        rec->printThickness = st.printThickness;
+        rec->printThicknessMode = static_cast<Cad2DPrintThicknessMode>(st.printThicknessMode);
+        if constexpr (requires { rec->lineType; }) {
+            rec->lineType = static_cast<Cad2DLineType>(st.lineType);
+        }
+    };
+
+    const double dx = content->recenterX;
+    const double dy = content->recenterY;
+
     std::vector<StoredObject2D> importedObjects;
     importedObjects.reserve(content->lines.size() + content->texts.size() +
-        content->polygons.size() + content->polylines.size());
+        content->polygons.size() + content->polylines.size() +
+        content->circles.size() + content->arcs.size() + content->ellipses.size() +
+        content->points.size() + content->leaders.size() +
+        content->hatches.size() + content->nurbs.size());
 
     for (const auto& line : content->lines) {
         auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
         record->memoryIDContainer = pageMemoryId;
-        record->x1 = line.x1;
-        record->y1 = line.y1;
-        record->x2 = line.x2;
-        record->y2 = line.y2;
-        record->printThickness = 1.0f;
-        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
-        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        record->x1 = line.x1 + dx;
+        record->y1 = line.y1 + dy;
+        record->x2 = line.x2 + dx;
+        record->y2 = line.y2 + dy;
+        applyStrokeStyle(record, line.style);
         record->schemaVersion = VishwakarmaStorage::kGeometry2DLineSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Line2D, record->memoryID, record });
     }
@@ -2520,11 +2620,14 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     for (const auto& text : content->texts) {
         auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DTextRecordCPU();
         record->memoryIDContainer = pageMemoryId;
-        record->x = text.x;
-        record->y = text.y;
+        record->x = text.x + dx;
+        record->y = text.y + dy;
         record->textHeightCU = text.heightCU;
         record->rotationRadians = text.rotationRadians;
-        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        record->colorRGBA12 = (text.style.hasStyle && text.style.hasColor)
+            ? Cad2DColorFromABGR8(text.style.colorABGR) : kCad2DDefaultColorRGBA12;
+        record->layerIndex = text.style.hasStyle ? resolveLayerIndex(text.style.layerKey) : 0;
+        record->propertyMode = text.style.hasStyle ? text.style.propertyMode : 0;
         record->font = 0; // Imported text always renders with the embedded MSDF font.
         record->justification = static_cast<Cad2DTextJustification>(text.justification);
         record->setText(text.textUtf8);
@@ -2536,13 +2639,11 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DPolygonRecordCPU();
         record->memoryIDContainer = pageMemoryId;
         record->lineSegmentCount = polygon.segmentCount;
-        record->centerX = polygon.centerX;
-        record->centerY = polygon.centerY;
+        record->centerX = polygon.centerX + dx;
+        record->centerY = polygon.centerY + dy;
         record->radius = polygon.radius;
         record->rotationDegrees = polygon.rotationDegrees;
-        record->printThickness = 1.0f;
-        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
-        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        applyStrokeStyle(record, polygon.style);
         record->schemaVersion = VishwakarmaStorage::kGeometry2DPolygonSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polygon2D, record->memoryID, record });
     }
@@ -2553,20 +2654,125 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         record->memoryIDContainer = pageMemoryId;
         std::vector<Cad2DPoint2D> pts;
         pts.reserve(polyline.points.size());
-        for (const auto& pt : polyline.points) pts.push_back({ pt.x, pt.y });
+        for (const auto& pt : polyline.points) pts.push_back({ pt.x + dx, pt.y + dy });
         record->setPoints(pts);
         record->isClosed = (polyline.isClosed && pts.size() >= 3) ? 1u : 0u;
-        record->printThickness = 1.0f;
-        record->printThicknessMode = Cad2DPrintThicknessMode::ScreenPixel;
-        record->colorRGBA12 = kCad2DDefaultColorRGBA12;
+        applyStrokeStyle(record, polyline.style);
         record->schemaVersion = VishwakarmaStorage::kGeometry2DPolylineSchemaVersion;
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Polyline2D, record->memoryID, record });
     }
 
-    TransactionBegin(*myTab, Commands::IMPORT_DXF, TransactionKind::Import);
+    for (const auto& circle : content->circles) {
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DCircleRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->centerX = circle.centerX + dx;
+        record->centerY = circle.centerY + dy;
+        record->radius = circle.radius;
+        applyStrokeStyle(record, circle.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DCircleSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Circle2D, record->memoryID, record });
+    }
+
+    for (const auto& arc : content->arcs) {
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DArcRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->centerX = arc.centerX + dx;
+        record->centerY = arc.centerY + dy;
+        record->radiusX = arc.radiusX;
+        record->radiusY = arc.radiusY;
+        record->rotationRadians = arc.rotationRadians;
+        record->startX = arc.startX + dx;
+        record->startY = arc.startY + dy;
+        record->endX = arc.endX + dx;
+        record->endY = arc.endY + dy;
+        applyStrokeStyle(record, arc.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DArcSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Arc2D, record->memoryID, record });
+    }
+
+    for (const auto& ellipse : content->ellipses) {
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DEllipseRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->centerX = ellipse.centerX + dx;
+        record->centerY = ellipse.centerY + dy;
+        record->radiusX = ellipse.radiusX;
+        record->radiusY = ellipse.radiusY;
+        record->rotationRadians = ellipse.rotationRadians;
+        applyStrokeStyle(record, ellipse.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DEllipseSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Ellipse2D, record->memoryID, record });
+    }
+
+    for (const auto& pt : content->points) {
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DPointRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->x = pt.x + dx;
+        record->y = pt.y + dy;
+        record->sizePx = pt.sizePx;
+        record->colorRGBA12 = (pt.style.hasStyle && pt.style.hasColor)
+            ? Cad2DColorFromABGR8(pt.style.colorABGR) : kCad2DDefaultColorRGBA12;
+        record->layerIndex = pt.style.hasStyle ? resolveLayerIndex(pt.style.layerKey) : 0;
+        record->propertyMode = pt.style.hasStyle ? pt.style.propertyMode : 0;
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DPointSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Point2D, record->memoryID, record });
+    }
+
+    for (const auto& leader : content->leaders) {
+        if (leader.points.size() < 2) continue;
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLeaderRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        std::vector<Cad2DPoint2D> pts;
+        pts.reserve(leader.points.size());
+        for (const auto& p : leader.points) pts.push_back({ p.x + dx, p.y + dy });
+        record->setPoints(pts);
+        if (!leader.textUtf8.empty()) record->setText(leader.textUtf8);
+        record->textHeightCU = leader.textHeightCU;
+        record->arrowSizeCU = leader.arrowSizeCU;
+        applyStrokeStyle(record, leader.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DLeaderSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Leader2D, record->memoryID, record });
+    }
+
+    for (const auto& hatch : content->hatches) {
+        if (hatch.loops.empty()) continue;
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        std::vector<std::vector<Cad2DPoint2D>> loops;
+        loops.reserve(hatch.loops.size());
+        for (const auto& lp : hatch.loops) {
+            std::vector<Cad2DPoint2D> pts;
+            pts.reserve(lp.size());
+            for (const auto& p : lp) pts.push_back({ p.x + dx, p.y + dy });
+            loops.push_back(std::move(pts));
+        }
+        record->setLoops(loops);
+        record->originX = hatch.originX + dx;
+        record->originY = hatch.originY + dy;
+        record->pattern = static_cast<Cad2DHatchPattern>(hatch.pattern <= 7u ? hatch.pattern : 1u);
+        record->patternScale = hatch.patternScale;
+        record->patternAngleDeg = hatch.patternAngleDeg;
+        applyStrokeStyle(record, hatch.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DHatchSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Hatch2D, record->memoryID, record });
+    }
+
+    for (const auto& nurbs : content->nurbs) {
+        if (nurbs.controlPoints.size() < 2) continue;
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DNurbsRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        std::vector<Cad2DNurbsControlPoint> cps;
+        cps.reserve(nurbs.controlPoints.size());
+        for (const auto& cp : nurbs.controlPoints) cps.push_back({ cp.x + dx, cp.y + dy, cp.weight });
+        record->setControlPoints(cps);
+        if (!nurbs.knots.empty()) record->setKnots(nurbs.knots);
+        record->degree = nurbs.degree;
+        record->isClosed = nurbs.isClosed ? 1u : 0u;
+        applyStrokeStyle(record, nurbs.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DNurbsSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Nurbs2D, record->memoryID, record });
+    }
 
     if (!importedObjects.empty()) {
-        if (!myTab->storageObjectsMutex) myTab->storageObjectsMutex = std::make_unique<std::mutex>();
         {
             std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
             myTab->storageObjects2D.reserve(myTab->storageObjects2D.size() + importedObjects.size());
@@ -2591,7 +2797,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     std::unordered_map<uint32_t, uint64_t> definitionByKey;
     definitionByKey.reserve(content->assetDefinitions.size());
     for (const auto& definition : content->assetDefinitions) {
-        const uint64_t definitionId = Cad2DCreateAssetDefinitionFromImported(*myTab, definition);
+        const uint64_t definitionId = Cad2DCreateAssetDefinitionFromImported(*myTab, definition, layerKeyToIndex);
         if (definitionId != 0) definitionByKey[definition.key] = definitionId;
     }
 
@@ -2599,7 +2805,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
     for (const auto& insert : content->assetInserts) {
         auto it = definitionByKey.find(insert.key);
         if (it == definitionByKey.end()) continue;
-        if (Cad2DInstantiateAsset(*myTab, pageMemoryId, it->second, insert.x, insert.y,
+        if (Cad2DInstantiateAsset(*myTab, pageMemoryId, it->second, insert.x + dx, insert.y + dy,
                 insert.scaleX, insert.scaleY, insert.rotationDegrees)) {
             ++placedInserts;
         }
@@ -2607,9 +2813,14 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
 
     TransactionCommit(*myTab);
 
-    std::cout << "[dxf-importer] Created " << content->lines.size() << " lines, "
+    std::cout << "[dxf-importer] Created " << createdLayers.size() << " layers, "
+              << content->lines.size() << " lines, "
               << content->texts.size() << " texts, " << content->polygons.size()
               << " polygons, " << content->polylines.size() << " polylines, "
+              << content->circles.size() << " circles, " << content->arcs.size() << " arcs, "
+              << content->ellipses.size() << " ellipses, " << content->points.size() << " points, "
+              << content->leaders.size() << " leaders, " << content->hatches.size() << " hatches, "
+              << content->nurbs.size() << " nurbs, "
               << definitionByKey.size() << " asset definitions and "
               << placedInserts << " inserts in the open Page2D." << std::endl; // Flush: rare event, aids diagnosis.
 

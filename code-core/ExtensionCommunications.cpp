@@ -9,17 +9,21 @@
 #include "preCompiledHeadersWindows.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
 #include "विश्वकर्मा.h"
+#include "ExtensionBinaryIPC.h"
 #include "ExtensionCommunications.h"
 #include "ExtensionIPC.pb.h"
 #include "RenderPage2D.h" // Cad2DIsActivePage2D: DXF imports need an open Page2D.
@@ -37,22 +41,35 @@ namespace ExtensionCommunications {
 namespace {
 
 // Validation limits: a worker violating any of these is terminated.
-constexpr uint64_t  kMaxStdFileBytes   = 512ull * 1024 * 1024; // Host refuses larger input files.
-constexpr uint32_t  kMaxMessageBytes   = 64u * 1024 * 1024;    // Per worker->host message.
+constexpr uint64_t  kMaxStdFileBytes   = 512ull * 1024 * 1024;          // Legacy single-message limit (STD).
+constexpr uint64_t  kMaxDxfFileBytes   = 4ull * 1024 * 1024 * 1024;     // Chunked streaming limit (DXF).
+constexpr size_t    kStreamChunkBytes  = 4u * 1024 * 1024;              // 4 MiB host->worker stream chunk.
+constexpr uint32_t  kMaxMessageBytes   = 64u * 1024 * 1024;             // Per worker->host message.
 constexpr size_t    kMaxImportedNodes  = 2'000'000;
 constexpr size_t    kMaxImportedMembers= 4'000'000;
 constexpr size_t    kMaxProfileDesignationBytes = 64; // Longest catalog designation is ~20 bytes.
-constexpr size_t    kMaxImported2DLines    = 4'000'000;
-constexpr size_t    kMaxImported2DTexts    = 500'000;
-constexpr size_t    kMaxImported2DPolygons = 500'000;
-constexpr size_t    kMaxImported2DPolylines = 500'000;
+constexpr size_t    kMaxImported2DLines    = 10'000'000;
+constexpr size_t    kMaxImported2DTexts    = 2'000'000;
+constexpr size_t    kMaxImported2DPolygons = 2'000'000;
+constexpr size_t    kMaxImported2DPolylines = 2'000'000;
+constexpr size_t    kMaxImported2DCircles  = 2'000'000;
+constexpr size_t    kMaxImported2DArcs     = 2'000'000;
+constexpr size_t    kMaxImported2DEllipses = 500'000;
+constexpr size_t    kMaxImported2DPoints   = 1'000'000;
+constexpr size_t    kMaxImported2DLeaders  = 500'000;
+constexpr size_t    kMaxImported2DHatches  = 500'000;
+constexpr size_t    kMaxImported2DHatchLoops = 10'000;
+constexpr size_t    kMaxImported2DNurbs    = 500'000;
+constexpr size_t    kMaxImported2DNurbsControlPoints = 100'000;
+constexpr size_t    kMaxImported2DLayers   = 16'384;
 constexpr size_t    kMaxImported2DPolylinePoints = 200'000;
 constexpr size_t    kMaxImported2DTextBytes = 4096;            // Per text element.
 constexpr uint32_t  kMaxPolygonSegments = 512;
-constexpr size_t    kMaxImported2DAssetDefinitions = 8'192;
-constexpr size_t    kMaxImported2DAssetInserts     = 1'000'000;
+constexpr size_t    kMaxImported2DAssetDefinitions = 32'768;
+constexpr size_t    kMaxImported2DAssetInserts     = 2'000'000;
 constexpr size_t    kMaxImported2DAssetMasters     = 200'000;  // Master elements per definition.
-constexpr ULONGLONG kImportTimeoutMs   = 180'000;              // Whole import, wall clock.
+constexpr ULONGLONG kImportTimeoutMs   = 180'000;              // Base wall-clock timeout.
+constexpr ULONGLONG kMaxImportTimeoutMs = 1'800'000;           // 30-min cap for multi-hundred-MB files.
 
 HWND FirstWindowHandleForDialogs() {
     uint16_t* windowList = publishedWindowIndexes.load(std::memory_order_acquire);
@@ -343,7 +360,7 @@ bool ReadExact(const WorkerProcess& worker, uint8_t* buffer, uint32_t size,
                     return false;
                 }
             } else {
-                Sleep(5);
+                Sleep(1);
                 continue;
             }
         }
@@ -383,8 +400,13 @@ bool SendImportRequest(const WorkerProcess& worker, const std::wstring& stdFileP
         error = "Failed to serialize the import request";
         return false;
     }
-    const uint32_t length = (uint32_t)payload.size();
-    uint8_t prefix[4] = { (uint8_t)(length), (uint8_t)(length >> 8), (uint8_t)(length >> 16), (uint8_t)(length >> 24) };
+    const uint32_t length = static_cast<uint32_t>(payload.size());
+    uint8_t prefix[4] = {
+        static_cast<uint8_t>(length),
+        static_cast<uint8_t>(length >> 8),
+        static_cast<uint8_t>(length >> 16),
+        static_cast<uint8_t>(length >> 24)
+    };
     return WriteAll(worker.stdinWrite, prefix, sizeof(prefix), error) &&
            WriteAll(worker.stdinWrite, payload.data(), payload.size(), error);
 }
@@ -425,157 +447,454 @@ bool AppendValidatedBatch(const vishwakarma::extension::v1::CreateGeometryBatch&
     return true;
 }
 
-// Per-element validators shared by the plain Page2D batch and the asset master geometry: each
-// checks one worker-supplied element and appends the converted host struct, or returns false.
-bool ConvertValidated2DLine(const vishwakarma::extension::v1::Page2DLine& line,
-    std::vector<ImportedPage2DLine>& out, std::string& error) {
-    if (!std::isfinite(line.x1()) || !std::isfinite(line.y1()) ||
-        !std::isfinite(line.x2()) || !std::isfinite(line.y2())) {
-        error = "Worker sent a 2D line with non-finite coordinates";
-        return false;
-    }
-    out.push_back({ line.x1(), line.y1(), line.x2(), line.y2() });
+// ---------- High-performance Binary POD decoder for 2D importers ----------
+
+ImportedPage2DStyle UnpackBinaryStyle(const ExtensionBinaryIPC::WireStyle& src) {
+    ImportedPage2DStyle out{};
+    if ((src.flags & ExtensionBinaryIPC::kStyleFlagHasStyle) == 0u) return out;
+    out.hasStyle = true;
+    out.hasColor = (src.flags & ExtensionBinaryIPC::kStyleFlagHasColor) != 0u;
+    out.colorABGR = out.hasColor ? (src.colorABGR | 0xFF000000u) : 0xFF000000u;
+    out.layerKey = src.layerKey;
+    out.propertyMode = src.flags & 0x1FFu;
+    const uint32_t lt = (src.flags >> 9) & 0x7u;
+    out.lineType = static_cast<uint8_t>(lt <= 6u ? lt : 0u);
+    const uint32_t tm = (src.flags >> 12) & 0x3u;
+    out.printThicknessMode = static_cast<uint8_t>(tm <= 2u ? tm : 1u);
+    out.printThickness = (std::isfinite(src.printThickness) && src.printThickness > 0.0f &&
+                          src.printThickness <= 1000.0f) ? src.printThickness : 1.0f;
+    return out;
+}
+
+template <typename T>
+bool ReadPodFromBuffer(const uint8_t* data, size_t size, size_t& offset, T& out) {
+    if (offset + sizeof(T) > size) return false;
+    std::memcpy(&out, data + offset, sizeof(T));
+    offset += sizeof(T);
     return true;
 }
 
-bool ConvertValidated2DText(const vishwakarma::extension::v1::Page2DText& text,
-    std::vector<ImportedPage2DText>& out, std::string& error) {
-    if (!std::isfinite(text.x()) || !std::isfinite(text.y()) ||
-        !std::isfinite(text.height()) || !std::isfinite(text.rotation_radians()) ||
-        text.height() <= 0.0 || text.justification() > 8 ||
-        text.text().empty() || text.text().size() > kMaxImported2DTextBytes) {
-        error = "Worker sent an invalid 2D text element";
-        return false;
+template <typename Vec>
+void ReserveGeometrically(Vec& vec, size_t add) {
+    const size_t needed = vec.size() + add;
+    if (vec.capacity() < needed) {
+        vec.reserve((std::max)(needed, vec.capacity() * 2));
     }
-    out.push_back({ text.x(), text.y(), (float)text.height(),
-        (float)text.rotation_radians(), text.justification(), text.text() });
-    return true;
 }
 
-bool ConvertValidated2DPolygon(const vishwakarma::extension::v1::Page2DPolygon& polygon,
-    std::vector<ImportedPage2DPolygon>& out, std::string& error) {
-    if (!std::isfinite(polygon.center_x()) || !std::isfinite(polygon.center_y()) ||
-        !std::isfinite(polygon.radius()) || !std::isfinite(polygon.rotation_degrees()) ||
-        polygon.radius() <= 0.0 ||
-        polygon.segment_count() < 3 || polygon.segment_count() > kMaxPolygonSegments) {
-        error = "Worker sent an invalid 2D polygon";
-        return false;
-    }
-    out.push_back({ polygon.center_x(), polygon.center_y(),
-        polygon.radius(), polygon.segment_count(), polygon.rotation_degrees() });
-    return true;
-}
+template <typename TargetContainer>
+bool DecodeBinaryGeometryFrame(ExtensionBinaryIPC::MsgType type, uint32_t count,
+    const uint8_t* data, size_t size, bool isAssetMaster, TargetContainer& dst, std::string& error) {
+    using namespace ExtensionBinaryIPC;
 
-bool ConvertValidated2DPolyline(const vishwakarma::extension::v1::Page2DPolyline& polyline,
-    std::vector<ImportedPage2DPolyline>& out, std::string& error) {
-    const int count = polyline.points_size();
-    if (count < 2 || static_cast<size_t>(count) > kMaxImported2DPolylinePoints) {
-        error = "Worker sent a 2D polyline with invalid point count";
-        return false;
-    }
-    ImportedPage2DPolyline converted;
-    converted.points.reserve(static_cast<size_t>(count));
-    for (int i = 0; i < count; ++i) {
-        const auto& pt = polyline.points(i);
-        if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
-            error = "Worker sent a 2D polyline with non-finite coordinates";
+    const auto checkCap = [&](size_t current, size_t add, size_t cap, const char* what) -> bool {
+        if (current + add > cap) {
+            error = std::string("Worker exceeded the 2D ") + what + " cap";
             return false;
         }
-        converted.points.push_back({ pt.x(), pt.y() });
+        return true;
+    };
+
+    switch (type) {
+    case MsgType::Lines: {
+        if (static_cast<size_t>(count) * sizeof(WireLine) != size) {
+            error = "Malformed binary 2D lines frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.lines.size(), count, kMaxImported2DLines, "line")) return false;
+        ReserveGeometrically(dst.lines, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireLine w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.x1) || !std::isfinite(w.y1) ||
+                !std::isfinite(w.x2) || !std::isfinite(w.y2)) {
+                error = "Worker sent a 2D line with non-finite coordinates";
+                return false;
+            }
+            dst.lines.push_back({ w.x1, w.y1, w.x2, w.y2, UnpackBinaryStyle(w.style) });
+        }
+        return true;
     }
-    converted.isClosed = polyline.is_closed() && converted.points.size() >= 3;
-    out.push_back(std::move(converted));
-    return true;
+    case MsgType::Circles: {
+        if (static_cast<size_t>(count) * sizeof(WireCircle) != size) {
+            error = "Malformed binary 2D circles frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.circles.size(), count, kMaxImported2DCircles, "circle")) return false;
+        ReserveGeometrically(dst.circles, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireCircle w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.centerX) || !std::isfinite(w.centerY) ||
+                !std::isfinite(w.radius) || w.radius <= 0.0) {
+                error = "Worker sent an invalid 2D circle";
+                return false;
+            }
+            dst.circles.push_back({ w.centerX, w.centerY, w.radius, UnpackBinaryStyle(w.style) });
+        }
+        return true;
+    }
+    case MsgType::Arcs: {
+        if (static_cast<size_t>(count) * sizeof(WireArc) != size) {
+            error = "Malformed binary 2D arcs frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.arcs.size(), count, kMaxImported2DArcs, "arc")) return false;
+        ReserveGeometrically(dst.arcs, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireArc w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.centerX) || !std::isfinite(w.centerY) ||
+                !std::isfinite(w.radiusX) || !std::isfinite(w.radiusY) ||
+                !std::isfinite(w.rotationRadians) ||
+                !std::isfinite(w.startX) || !std::isfinite(w.startY) ||
+                !std::isfinite(w.endX) || !std::isfinite(w.endY) ||
+                w.radiusX <= 0.0 || w.radiusY <= 0.0) {
+                error = "Worker sent an invalid 2D arc";
+                return false;
+            }
+            dst.arcs.push_back({ w.centerX, w.centerY, w.radiusX, w.radiusY, w.rotationRadians,
+                w.startX, w.startY, w.endX, w.endY, UnpackBinaryStyle(w.style) });
+        }
+        return true;
+    }
+    case MsgType::Ellipses: {
+        if (static_cast<size_t>(count) * sizeof(WireEllipse) != size) {
+            error = "Malformed binary 2D ellipses frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.ellipses.size(), count, kMaxImported2DEllipses, "ellipse")) return false;
+        ReserveGeometrically(dst.ellipses, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireEllipse w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.centerX) || !std::isfinite(w.centerY) ||
+                !std::isfinite(w.radiusX) || !std::isfinite(w.radiusY) ||
+                !std::isfinite(w.rotationRadians) || w.radiusX <= 0.0 || w.radiusY <= 0.0) {
+                error = "Worker sent an invalid 2D ellipse";
+                return false;
+            }
+            dst.ellipses.push_back({ w.centerX, w.centerY, w.radiusX, w.radiusY,
+                w.rotationRadians, UnpackBinaryStyle(w.style) });
+        }
+        return true;
+    }
+    case MsgType::Polygons: {
+        if (static_cast<size_t>(count) * sizeof(WirePolygon) != size) {
+            error = "Malformed binary 2D polygons frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.polygons.size(), count, kMaxImported2DPolygons, "polygon")) return false;
+        ReserveGeometrically(dst.polygons, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WirePolygon w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.centerX) || !std::isfinite(w.centerY) ||
+                !std::isfinite(w.radius) || !std::isfinite(w.rotationDegrees) ||
+                w.radius <= 0.0 || w.segmentCount < 3 || w.segmentCount > kMaxPolygonSegments) {
+                error = "Worker sent an invalid 2D polygon";
+                return false;
+            }
+            dst.polygons.push_back({ w.centerX, w.centerY, w.radius, w.segmentCount,
+                w.rotationDegrees, UnpackBinaryStyle(w.style) });
+        }
+        return true;
+    }
+    case MsgType::Points: {
+        if (static_cast<size_t>(count) * sizeof(WirePoint) != size) {
+            error = "Malformed binary 2D points frame";
+            return false;
+        }
+        if (!isAssetMaster && !checkCap(dst.points.size(), count, kMaxImported2DPoints, "point")) return false;
+        ReserveGeometrically(dst.points, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WirePoint w{};
+            std::memcpy(&w, data + off, sizeof(w));
+            off += sizeof(w);
+            if (!std::isfinite(w.x) || !std::isfinite(w.y)) {
+                error = "Worker sent a 2D point with non-finite coordinates";
+                return false;
+            }
+            const float sz = (std::isfinite(w.sizePx) && w.sizePx > 0.0f && w.sizePx <= 200.0f) ? w.sizePx : 5.0f;
+            dst.points.push_back({ w.x, w.y, sz, UnpackBinaryStyle(w.style) });
+        }
+        return true;
+    }
+    case MsgType::Polylines: {
+        if (!isAssetMaster && !checkCap(dst.polylines.size(), count, kMaxImported2DPolylines, "polyline")) return false;
+        ReserveGeometrically(dst.polylines, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WirePolylineHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                h.pointCount < 2 || h.pointCount > kMaxImported2DPolylinePoints) {
+                error = "Worker sent an invalid binary 2D polyline";
+                return false;
+            }
+            const size_t ptBytes = static_cast<size_t>(h.pointCount) * 2 * sizeof(double);
+            if (off + ptBytes > size) {
+                error = "Truncated binary 2D polyline payload";
+                return false;
+            }
+            ImportedPage2DPolyline pl{};
+            pl.points.resize(h.pointCount);
+            std::memcpy(pl.points.data(), data + off, ptBytes);
+            off += ptBytes;
+            for (const auto& pt : pl.points) {
+                if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) {
+                    error = "Worker sent a 2D polyline with non-finite coordinates";
+                    return false;
+                }
+            }
+            pl.isClosed = (h.isClosed != 0u) && pl.points.size() >= 3;
+            pl.style = UnpackBinaryStyle(h.style);
+            dst.polylines.push_back(std::move(pl));
+        }
+        return off == size;
+    }
+    case MsgType::Texts: {
+        if (!isAssetMaster && !checkCap(dst.texts.size(), count, kMaxImported2DTexts, "text")) return false;
+        ReserveGeometrically(dst.texts, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireTextHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                !std::isfinite(h.x) || !std::isfinite(h.y) ||
+                !std::isfinite(h.heightCU) || !std::isfinite(h.rotationRadians) ||
+                h.heightCU <= 0.0f || h.justification > 8u ||
+                h.textBytes == 0u || h.textBytes > kMaxImported2DTextBytes ||
+                off + h.textBytes > size) {
+                error = "Worker sent an invalid binary 2D text";
+                return false;
+            }
+            std::string utf8(reinterpret_cast<const char*>(data + off), h.textBytes);
+            off += h.textBytes;
+            dst.texts.push_back({ h.x, h.y, h.heightCU, h.rotationRadians, h.justification,
+                std::move(utf8), UnpackBinaryStyle(h.style) });
+        }
+        return off == size;
+    }
+    case MsgType::Leaders: {
+        if (!isAssetMaster && !checkCap(dst.leaders.size(), count, kMaxImported2DLeaders, "leader")) return false;
+        ReserveGeometrically(dst.leaders, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireLeaderHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                h.pointCount < 2 || h.pointCount > kMaxImported2DPolylinePoints ||
+                h.textBytes > kMaxImported2DTextBytes) {
+                error = "Worker sent an invalid binary 2D leader";
+                return false;
+            }
+            const size_t ptBytes = static_cast<size_t>(h.pointCount) * 2 * sizeof(double);
+            if (off + ptBytes + h.textBytes > size) {
+                error = "Truncated binary 2D leader payload";
+                return false;
+            }
+            ImportedPage2DLeader ld{};
+            ld.points.resize(h.pointCount);
+            std::memcpy(ld.points.data(), data + off, ptBytes);
+            off += ptBytes;
+            for (const auto& pt : ld.points) {
+                if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) {
+                    error = "Worker sent a 2D leader with non-finite coordinates";
+                    return false;
+                }
+            }
+            if (h.textBytes > 0) {
+                ld.textUtf8.assign(reinterpret_cast<const char*>(data + off), h.textBytes);
+                off += h.textBytes;
+            }
+            ld.textHeightCU = (std::isfinite(h.textHeightCU) && h.textHeightCU > 0.0f) ? h.textHeightCU : 3.5f;
+            ld.arrowSizeCU = (std::isfinite(h.arrowSizeCU) && h.arrowSizeCU > 0.0f) ? h.arrowSizeCU : 2.5f;
+            ld.style = UnpackBinaryStyle(h.style);
+            dst.leaders.push_back(std::move(ld));
+        }
+        return off == size;
+    }
+    case MsgType::Hatches: {
+        if (!isAssetMaster && !checkCap(dst.hatches.size(), count, kMaxImported2DHatches, "hatch")) return false;
+        ReserveGeometrically(dst.hatches, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireHatchHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                h.loopCount == 0 || h.loopCount > kMaxImported2DHatchLoops ||
+                !std::isfinite(h.originX) || !std::isfinite(h.originY)) {
+                error = "Worker sent an invalid binary 2D hatch";
+                return false;
+            }
+            ImportedPage2DHatch hatch{};
+            hatch.loops.reserve(h.loopCount);
+            size_t totalPts = 0;
+            for (uint32_t li = 0; li < h.loopCount; ++li) {
+                uint32_t ptCount = 0;
+                if (!ReadPodFromBuffer(data, size, off, ptCount)) {
+                    error = "Truncated binary 2D hatch loop";
+                    return false;
+                }
+                totalPts += ptCount;
+                const size_t ptBytes = static_cast<size_t>(ptCount) * 2 * sizeof(double);
+                if (totalPts > kMaxImported2DPolylinePoints || off + ptBytes > size) {
+                    error = "Binary 2D hatch exceeds point cap or truncated";
+                    return false;
+                }
+                std::vector<ImportedPage2DPoint> pts(ptCount);
+                if (ptCount > 0) std::memcpy(pts.data(), data + off, ptBytes);
+                off += ptBytes;
+                for (const auto& pt : pts) {
+                    if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) {
+                        error = "Worker sent a 2D hatch with non-finite coordinates";
+                        return false;
+                    }
+                }
+                if (ptCount >= 3) hatch.loops.push_back(std::move(pts));
+            }
+            if (hatch.loops.empty()) continue;
+            hatch.originX = h.originX;
+            hatch.originY = h.originY;
+            hatch.pattern = static_cast<uint16_t>(h.pattern <= 7u ? h.pattern : 1u);
+            hatch.patternScale = (std::isfinite(h.patternScale) && h.patternScale > 1.0e-5f) ? h.patternScale : 1.0f;
+            hatch.patternAngleDeg = std::isfinite(h.patternAngleDeg) ? h.patternAngleDeg : 0.0f;
+            hatch.style = UnpackBinaryStyle(h.style);
+            dst.hatches.push_back(std::move(hatch));
+        }
+        return off == size;
+    }
+    case MsgType::Nurbs: {
+        if (!isAssetMaster && !checkCap(dst.nurbs.size(), count, kMaxImported2DNurbs, "NURBS")) return false;
+        ReserveGeometrically(dst.nurbs, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireNurbsHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                h.cpCount < 2 || h.cpCount > kMaxImported2DNurbsControlPoints ||
+                h.knotCount > kMaxImported2DNurbsControlPoints + 32) {
+                error = "Worker sent an invalid binary 2D NURBS";
+                return false;
+            }
+            const size_t cpBytes = static_cast<size_t>(h.cpCount) * 3 * sizeof(double);
+            const size_t kBytes = static_cast<size_t>(h.knotCount) * sizeof(double);
+            if (off + cpBytes + kBytes > size) {
+                error = "Truncated binary 2D NURBS payload";
+                return false;
+            }
+            ImportedPage2DNurbs curve{};
+            curve.controlPoints.resize(h.cpCount);
+            std::memcpy(curve.controlPoints.data(), data + off, cpBytes);
+            off += cpBytes;
+            for (auto& cp : curve.controlPoints) {
+                if (!std::isfinite(cp.x) || !std::isfinite(cp.y) || !std::isfinite(cp.weight)) {
+                    error = "Worker sent a 2D NURBS with non-finite control point";
+                    return false;
+                }
+                if (cp.weight <= 0.0) cp.weight = 1.0;
+            }
+            if (h.knotCount > 0) {
+                curve.knots.resize(h.knotCount);
+                std::memcpy(curve.knots.data(), data + off, kBytes);
+                off += kBytes;
+                for (double k : curve.knots) {
+                    if (!std::isfinite(k)) {
+                        error = "Worker sent a 2D NURBS with non-finite knot";
+                        return false;
+                    }
+                }
+            }
+            curve.degree = static_cast<uint8_t>((h.degree >= 1u && h.degree <= 7u) ? h.degree : 3u);
+            curve.isClosed = h.isClosed != 0u;
+            curve.style = UnpackBinaryStyle(h.style);
+            dst.nurbs.push_back(std::move(curve));
+        }
+        return off == size;
+    }
+    default:
+        error = "Worker sent an unknown binary 2D geometry frame type";
+        return false;
+    }
 }
 
-bool AppendValidatedPage2DBatch(const vishwakarma::extension::v1::CreatePage2DBatch& batch,
+bool DecodeBinaryLayersFrame(uint32_t count, const uint8_t* data, size_t size,
     ImportedPage2DContent& content, std::string& error) {
-    if (content.lines.size() + batch.lines_size() > kMaxImported2DLines) {
-        error = "Worker exceeded the 2D line cap";
+    using namespace ExtensionBinaryIPC;
+    if (content.layers.size() + count > kMaxImported2DLayers) {
+        error = "Worker exceeded the 2D layer cap";
         return false;
     }
-    if (content.texts.size() + batch.texts_size() > kMaxImported2DTexts) {
-        error = "Worker exceeded the 2D text cap";
-        return false;
+    ReserveGeometrically(content.layers, count);
+    size_t off = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        WireLayerHeader h{};
+        if (!ReadPodFromBuffer(data, size, off, h) ||
+            h.layerKey == 0u || h.nameBytes == 0u || h.nameBytes > 256u ||
+            off + h.nameBytes > size) {
+            error = "Worker sent an invalid binary 2D layer";
+            return false;
+        }
+        ImportedPage2DLayer layer{};
+        layer.key = h.layerKey;
+        const size_t clampedName = (std::min<size_t>)(h.nameBytes, 63u);
+        layer.nameUtf8.assign(reinterpret_cast<const char*>(data + off), clampedName);
+        off += h.nameBytes;
+        layer.colorABGR = h.colorABGR | 0xFF000000u;
+        layer.isVisible = (h.flags & 1u) != 0u;
+        layer.isLocked = (h.flags & 2u) != 0u;
+        const uint32_t lt = (h.flags >> 8) & 0x7u;
+        layer.lineType = static_cast<uint8_t>(lt <= 6u ? lt : 0u);
+        const uint32_t tm = (h.flags >> 12) & 0x3u;
+        layer.printThicknessMode = static_cast<uint8_t>(tm <= 2u ? tm : 2u);
+        layer.printThickness = (std::isfinite(h.printThickness) && h.printThickness > 0.0f &&
+                                h.printThickness <= 1000.0f) ? h.printThickness : 0.25f;
+        content.layers.push_back(std::move(layer));
     }
-    if (content.polygons.size() + batch.polygons_size() > kMaxImported2DPolygons) {
-        error = "Worker exceeded the 2D polygon cap";
-        return false;
-    }
-    if (content.polylines.size() + batch.polylines_size() > kMaxImported2DPolylines) {
-        error = "Worker exceeded the 2D polyline cap";
-        return false;
-    }
-    for (const auto& line : batch.lines()) {
-        if (!ConvertValidated2DLine(line, content.lines, error)) return false;
-    }
-    for (const auto& text : batch.texts()) {
-        if (!ConvertValidated2DText(text, content.texts, error)) return false;
-    }
-    for (const auto& polygon : batch.polygons()) {
-        if (!ConvertValidated2DPolygon(polygon, content.polygons, error)) return false;
-    }
-    for (const auto& polyline : batch.polylines()) {
-        if (!ConvertValidated2DPolyline(polyline, content.polylines, error)) return false;
-    }
-    return true;
+    return off == size;
 }
 
-bool AppendValidatedAsset2DBatch(const vishwakarma::extension::v1::CreateAsset2DBatch& batch,
+bool DecodeBinaryAssetInsertsFrame(uint32_t count, const uint8_t* data, size_t size,
     ImportedPage2DContent& content, std::string& error) {
-    if (content.assetDefinitions.size() + batch.definitions_size() > kMaxImported2DAssetDefinitions) {
-        error = "Worker exceeded the 2D asset definition cap";
+    using namespace ExtensionBinaryIPC;
+    if (static_cast<size_t>(count) * sizeof(WireAssetInsert) != size) {
+        error = "Malformed binary 2D asset inserts frame";
         return false;
     }
-    if (content.assetInserts.size() + batch.inserts_size() > kMaxImported2DAssetInserts) {
+    if (content.assetInserts.size() + count > kMaxImported2DAssetInserts) {
         error = "Worker exceeded the 2D asset insert cap";
         return false;
     }
-    for (const auto& definition : batch.definitions()) {
-        const size_t masterCount = (size_t)definition.lines_size() +
-            definition.texts_size() + definition.polygons_size() + definition.polylines_size();
-        if (masterCount == 0 || masterCount > kMaxImported2DAssetMasters) {
-            error = "Worker sent an asset definition with no / too many master elements";
+    ReserveGeometrically(content.assetInserts, count);
+    size_t off = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        WireAssetInsert w{};
+        std::memcpy(&w, data + off, sizeof(w));
+        off += sizeof(w);
+        if (!std::isfinite(w.x) || !std::isfinite(w.y) ||
+            !std::isfinite(w.scaleX) || !std::isfinite(w.scaleY) ||
+            !std::isfinite(w.rotationDegrees) ||
+            std::abs(w.scaleX) < 1.0e-9 || std::abs(w.scaleX) > 1.0e9 ||
+            std::abs(w.scaleY) < 1.0e-9 || std::abs(w.scaleY) > 1.0e9) {
+            error = "Worker sent an asset insert with invalid coords / scale / rotation";
             return false;
         }
-        if (!std::isfinite(definition.base_x()) || !std::isfinite(definition.base_y())) {
-            error = "Worker sent an asset definition with a non-finite base point";
-            return false;
-        }
-        ImportedAsset2DDefinition out;
-        out.key = definition.asset_key();
-        out.baseX = definition.base_x();
-        out.baseY = definition.base_y();
-        for (const auto& line : definition.lines()) {
-            if (!ConvertValidated2DLine(line, out.lines, error)) return false;
-        }
-        for (const auto& text : definition.texts()) {
-            if (!ConvertValidated2DText(text, out.texts, error)) return false;
-        }
-        for (const auto& polygon : definition.polygons()) {
-            if (!ConvertValidated2DPolygon(polygon, out.polygons, error)) return false;
-        }
-        for (const auto& polyline : definition.polylines()) {
-            if (!ConvertValidated2DPolyline(polyline, out.polylines, error)) return false;
-        }
-        content.assetDefinitions.push_back(std::move(out));
-    }
-    for (const auto& insert : batch.inserts()) {
-        if (!std::isfinite(insert.x()) || !std::isfinite(insert.y())) {
-            error = "Worker sent an asset insert with a non-finite point";
-            return false;
-        }
-        if (!std::isfinite(insert.scale_x()) || !std::isfinite(insert.scale_y()) ||
-            !std::isfinite(insert.rotation_degrees()) ||
-            std::abs(insert.scale_x()) < 1.0e-9 || std::abs(insert.scale_x()) > 1.0e9 ||
-            std::abs(insert.scale_y()) < 1.0e-9 || std::abs(insert.scale_y()) > 1.0e9) {
-            error = "Worker sent an asset insert with an invalid scale / rotation";
-            return false;
-        }
-        content.assetInserts.push_back({ insert.asset_key(), insert.x(), insert.y(),
-            insert.scale_x(), insert.scale_y(), insert.rotation_degrees() });
+        content.assetInserts.push_back({ w.assetKey, w.x, w.y, w.scaleX, w.scaleY, w.rotationDegrees });
     }
     return true;
+}
+
+size_t CountAssetMasters(const ImportedAsset2DDefinition& def) {
+    return def.lines.size() + def.texts.size() + def.polygons.size() + def.polylines.size() +
+           def.circles.size() + def.arcs.size() + def.ellipses.size() + def.points.size() +
+           def.leaders.size() + def.hatches.size() + def.nurbs.size();
 }
 
 } // anonymous namespace
@@ -730,6 +1049,8 @@ ImportedStructuralModel* RunQueuedStdImport(uint64_t payloadId, std::string& err
 }
 
 ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error) {
+    using namespace ExtensionBinaryIPC;
+
     std::unique_ptr<std::wstring> path(reinterpret_cast<std::wstring*>(payloadId));
     if (!path || path->empty()) {
         error = "Import request carried no file path";
@@ -737,82 +1058,230 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
         return nullptr;
     }
 
-    WorkerProcess worker;
-    if (!SpawnImportWorker(worker, kDxfImporter, error)) {
+    HANDLE fileHandle = CreateFileW(path->c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (fileHandle == INVALID_HANDLE_VALUE) {
+        error = "Could not open file: " + Utf8FromWide(*path);
         WriteImportResultMarker(kDxfImporter, "FAILED: " + error.substr(0, 500));
         return nullptr;
     }
-    if (!SendImportRequest(worker, *path, error)) {
+    LARGE_INTEGER fileSizeLi{};
+    if (!GetFileSizeEx(fileHandle, &fileSizeLi) || fileSizeLi.QuadPart < 0 ||
+        static_cast<uint64_t>(fileSizeLi.QuadPart) > kMaxDxfFileBytes) {
+        CloseHandle(fileHandle);
+        error = "File exceeds the " + std::to_string(kMaxDxfFileBytes >> 20) + " MiB import limit";
+        WriteImportResultMarker(kDxfImporter, "FAILED: " + error.substr(0, 500));
+        return nullptr;
+    }
+    const uint64_t totalFileBytes = static_cast<uint64_t>(fileSizeLi.QuadPart);
+
+    WorkerProcess worker;
+    if (!SpawnImportWorker(worker, kDxfImporter, error)) {
+        CloseHandle(fileHandle);
         WriteImportResultMarker(kDxfImporter, "FAILED: " + error.substr(0, 500));
         return nullptr;
     }
 
+    // Full-duplex concurrent streaming: sender thread feeds raw 4 MiB file reads straight
+    // into worker stdin (zero protobuf wrapping) while this thread concurrently reads and
+    // validates packed binary POD geometry frames from worker stdout.
+    const std::string fileNameUtf8 = Utf8FromWide(std::filesystem::path(*path).filename().wstring());
+    HANDLE stdinPipe = worker.stdinWrite;
+    worker.stdinWrite = nullptr; // Ownership transferred to senderThread (closes on EOF).
+    std::atomic<bool> stopSender{ false };
+    std::string senderError;
+
+    std::thread senderThread([fileHandle, stdinPipe, fileNameUtf8, totalFileBytes, &stopSender, &senderError]() {
+        auto writeBuf = [&](const void* ptr, size_t len) -> bool {
+            const uint8_t* p = static_cast<const uint8_t*>(ptr);
+            size_t rem = len;
+            while (rem > 0 && !stopSender.load(std::memory_order_relaxed)) {
+                DWORD written = 0;
+                const DWORD chunk = static_cast<DWORD>((std::min<size_t>)(rem, 4 * 1024 * 1024));
+                if (!WriteFile(stdinPipe, p, chunk, &written, nullptr) || written == 0) {
+                    senderError = "Worker closed stdin pipe while receiving file stream";
+                    return false;
+                }
+                p += written;
+                rem -= written;
+            }
+            return rem == 0;
+        };
+
+        HostStreamHeader hdr{ kHostStreamMagic, kProtocolVersion, static_cast<uint32_t>(fileNameUtf8.size()) };
+        bool ok = writeBuf(&hdr, sizeof(hdr)) &&
+                  (fileNameUtf8.empty() || writeBuf(fileNameUtf8.data(), fileNameUtf8.size())) &&
+                  writeBuf(&totalFileBytes, sizeof(totalFileBytes));
+
+        if (ok) {
+            std::vector<uint8_t> ioBuf(kStreamChunkBytes);
+            while (!stopSender.load(std::memory_order_relaxed)) {
+                DWORD got = 0;
+                if (!ReadFile(fileHandle, ioBuf.data(), static_cast<DWORD>(ioBuf.size()), &got, nullptr)) {
+                    senderError = "ReadFile failed while streaming DXF to worker";
+                    ok = false;
+                    break;
+                }
+                if (got == 0) break; // Clean EOF.
+                if (!writeBuf(ioBuf.data(), got)) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        CloseHandle(fileHandle);
+        CloseHandle(stdinPipe); // Signals EOF on worker stdin.
+    });
+
     auto content = std::make_unique<ImportedPage2DContent>();
     content->sourceFile = *path;
-    const ULONGLONG deadlineTick = GetTickCount64() + kImportTimeoutMs;
+    const ULONGLONG extraTimeoutMs = (totalFileBytes >> 20) * 500ull; // +0.5s per MiB
+    const ULONGLONG timeoutMs = (std::min<ULONGLONG>)(kImportTimeoutMs + extraTimeoutMs, kMaxImportTimeoutMs);
+    const ULONGLONG deadlineTick = GetTickCount64() + timeoutMs;
 
     bool resultReceived = false;
     std::vector<uint8_t> payload;
     while (!resultReceived) {
-        uint8_t prefix[4] = {};
-        if (!ReadExact(worker, prefix, sizeof(prefix), deadlineTick, error)) break;
-        const uint32_t length = (uint32_t)prefix[0] | ((uint32_t)prefix[1] << 8) |
-                                ((uint32_t)prefix[2] << 16) | ((uint32_t)prefix[3] << 24);
-        if (length == 0 || length > kMaxMessageBytes) {
-            error = "Worker sent an out-of-range message length";
+        BinaryFrameHeader frame{};
+        if (!ReadExact(worker, reinterpret_cast<uint8_t*>(&frame), sizeof(frame), deadlineTick, error)) break;
+        if (frame.payloadBytes > kMaxFramePayload) {
+            error = "Worker sent an out-of-range binary frame size";
             break;
         }
-        payload.resize(length);
-        if (!ReadExact(worker, payload.data(), length, deadlineTick, error)) break;
-
-        vishwakarma::extension::v1::WorkerToHost message;
-        if (!message.ParseFromArray(payload.data(), (int)length)) {
-            error = "Worker sent an unparseable message";
+        payload.resize(frame.payloadBytes);
+        if (frame.payloadBytes > 0 &&
+            !ReadExact(worker, payload.data(), frame.payloadBytes, deadlineTick, error)) {
             break;
         }
 
-        switch (message.msg_case()) {
-        case vishwakarma::extension::v1::WorkerToHost::kCreatePage2DBatch:
-            if (AppendValidatedPage2DBatch(message.create_page2d_batch(), *content, error)) {
-                continue;
+        const bool isAssetMaster = (frame.msgType & kAssetMasterFlag) != 0u;
+        const auto msgType = static_cast<MsgType>(frame.msgType & ~kAssetMasterFlag);
+
+        if (isAssetMaster) {
+            if (content->assetDefinitions.empty()) {
+                error = "Worker sent asset master geometry before AssetDefinitionBegin";
+                break;
             }
-            break;
-        case vishwakarma::extension::v1::WorkerToHost::kCreateAsset2DBatch:
-            if (AppendValidatedAsset2DBatch(message.create_asset2d_batch(), *content, error)) {
-                continue;
+            auto& activeDef = content->assetDefinitions.back();
+            if (!DecodeBinaryGeometryFrame(msgType, frame.recordCount, payload.data(), payload.size(),
+                    true, activeDef, error)) {
+                break;
             }
-            break;
-        case vishwakarma::extension::v1::WorkerToHost::kLog:
-            std::cout << kDxfImporter.logTag << " "
-                      << message.log().text().substr(0, 2000) << "\n";
+            if (CountAssetMasters(activeDef) > kMaxImported2DAssetMasters) {
+                error = "Worker exceeded the per-definition asset master cap";
+                break;
+            }
             continue;
-        case vishwakarma::extension::v1::WorkerToHost::kResult:
-            if (!message.result().success()) {
-                error = "Import failed: " + message.result().error().substr(0, 2000);
+        }
+
+        switch (msgType) {
+        case MsgType::Layers:
+            if (!DecodeBinaryLayersFrame(frame.recordCount, payload.data(), payload.size(), *content, error)) break;
+            continue;
+        case MsgType::Lines:
+        case MsgType::Circles:
+        case MsgType::Arcs:
+        case MsgType::Ellipses:
+        case MsgType::Polygons:
+        case MsgType::Points:
+        case MsgType::Polylines:
+        case MsgType::Texts:
+        case MsgType::Leaders:
+        case MsgType::Hatches:
+        case MsgType::Nurbs:
+            if (!DecodeBinaryGeometryFrame(msgType, frame.recordCount, payload.data(), payload.size(),
+                    false, *content, error)) break;
+            continue;
+        case MsgType::AssetDefinitionBegin: {
+            if (payload.size() != sizeof(WireAssetDefBegin)) {
+                error = "Malformed AssetDefinitionBegin frame";
+                break;
+            }
+            if (content->assetDefinitions.size() >= kMaxImported2DAssetDefinitions) {
+                error = "Worker exceeded the 2D asset definition cap";
+                break;
+            }
+            WireAssetDefBegin defHdr{};
+            std::memcpy(&defHdr, payload.data(), sizeof(defHdr));
+            if (!std::isfinite(defHdr.baseX) || !std::isfinite(defHdr.baseY)) {
+                error = "Worker sent an asset definition with a non-finite base point";
+                break;
+            }
+            ImportedAsset2DDefinition def{};
+            def.key = defHdr.assetKey;
+            def.baseX = defHdr.baseX;
+            def.baseY = defHdr.baseY;
+            content->assetDefinitions.push_back(std::move(def));
+            continue;
+        }
+        case MsgType::AssetInserts:
+            if (!DecodeBinaryAssetInsertsFrame(frame.recordCount, payload.data(), payload.size(), *content, error)) break;
+            continue;
+        case MsgType::RecenterOffset: {
+            if (payload.size() != sizeof(WireRecenterOffset)) {
+                error = "Malformed RecenterOffset frame";
+                break;
+            }
+            WireRecenterOffset off{};
+            std::memcpy(&off, payload.data(), sizeof(off));
+            if (!std::isfinite(off.dx) || !std::isfinite(off.dy)) {
+                error = "Worker sent a non-finite recenter offset";
+                break;
+            }
+            content->recenterX = off.dx;
+            content->recenterY = off.dy;
+            continue;
+        }
+        case MsgType::Log: {
+            const size_t logLen = (std::min<size_t>)(payload.size(), 2000u);
+            std::cout << kDxfImporter.logTag << " "
+                      << std::string_view(reinterpret_cast<const char*>(payload.data()), logLen) << "\n";
+            continue;
+        }
+        case MsgType::Result: {
+            if (payload.size() < sizeof(WireResultHeader)) {
+                error = "Malformed binary Result frame";
+                break;
+            }
+            WireResultHeader rh{};
+            std::memcpy(&rh, payload.data(), sizeof(rh));
+            if (rh.success == 0u) {
+                const size_t errLen = (std::min<size_t>)(rh.errorBytes, payload.size() - sizeof(rh));
+                const std::string msg(reinterpret_cast<const char*>(payload.data() + sizeof(rh)),
+                    (std::min<size_t>)(errLen, 2000u));
+                error = "Import failed: " + msg;
             } else {
                 resultReceived = true;
             }
             break;
+        }
         default:
-            error = "Worker sent an unknown message type";
+            error = "Worker sent an unknown binary message type";
             break;
         }
-        if (!resultReceived) break; // Any validation failure or worker-reported error.
+        if (!resultReceived) break;
     }
 
+    stopSender.store(true, std::memory_order_relaxed);
+    if (!resultReceived && worker.process.hProcess) {
+        // Terminate worker first so senderThread's WriteFile unblocks immediately on error.
+        TerminateProcess(worker.process.hProcess, 1);
+    }
+    if (senderThread.joinable()) senderThread.join();
+
     if (!resultReceived) {
+        if (error.empty() && !senderError.empty()) error = senderError;
         const std::string stderrTail = TailOfStderrLog(kDxfImporter);
         if (!stderrTail.empty()) error += "\n\nWorker stderr:\n" + stderrTail;
         WriteImportResultMarker(kDxfImporter, "FAILED: " + error.substr(0, 500));
-        return nullptr; // WorkerProcess destructor terminates the worker.
+        return nullptr;
     }
 
-    // Sandbox boundary: an insert may only reference a definition that actually arrived. Drop the
-    // rest instead of trusting the worker (same policy as std members referencing missing nodes).
+    // Drop any empty definitions and enforce the sandbox boundary on insert keys.
     std::unordered_set<uint32_t> definedKeys;
     definedKeys.reserve(content->assetDefinitions.size());
     for (const ImportedAsset2DDefinition& definition : content->assetDefinitions) {
-        definedKeys.insert(definition.key);
+        if (CountAssetMasters(definition) > 0) definedKeys.insert(definition.key);
     }
     std::vector<ImportedAsset2DInsert> validInserts;
     validInserts.reserve(content->assetInserts.size());
@@ -822,15 +1291,28 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
     content->assetInserts = std::move(validInserts);
 
     const size_t total = content->lines.size() + content->texts.size() +
-                         content->polygons.size() + content->polylines.size();
-    WriteImportResultMarker(kDxfImporter, "OK: " + std::to_string(content->lines.size()) + " lines, " +
+                         content->polygons.size() + content->polylines.size() +
+                         content->circles.size() + content->arcs.size() +
+                         content->ellipses.size() + content->points.size() +
+                         content->leaders.size() + content->hatches.size() +
+                         content->nurbs.size();
+    WriteImportResultMarker(kDxfImporter, "OK: " + std::to_string(content->layers.size()) + " layers, " +
+                            std::to_string(content->lines.size()) + " lines, " +
                             std::to_string(content->texts.size()) + " texts, " +
                             std::to_string(content->polygons.size()) + " polygons, " +
                             std::to_string(content->polylines.size()) + " polylines, " +
+                            std::to_string(content->circles.size()) + " circles, " +
+                            std::to_string(content->arcs.size()) + " arcs, " +
+                            std::to_string(content->ellipses.size()) + " ellipses, " +
+                            std::to_string(content->points.size()) + " points, " +
+                            std::to_string(content->leaders.size()) + " leaders, " +
+                            std::to_string(content->hatches.size()) + " hatches, " +
+                            std::to_string(content->nurbs.size()) + " nurbs, " +
                             std::to_string(content->assetDefinitions.size()) + " assets (" +
                             std::to_string(content->assetInserts.size()) + " inserts) from " +
                             Utf8FromWide(*path));
     std::cout << kDxfImporter.logTag << " Validated " << total << " Page2D elements, "
+              << content->layers.size() << " layers, "
               << content->assetDefinitions.size() << " asset definitions and "
               << content->assetInserts.size() << " inserts from "
               << Utf8FromWide(*path) << std::endl;

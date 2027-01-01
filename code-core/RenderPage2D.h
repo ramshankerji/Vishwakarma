@@ -7,6 +7,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -240,7 +241,8 @@ void Cad2DSetActiveLayer(DATASETTAB& tab, uint64_t layerMemoryId);
 void Cad2DPublishActiveLayerStatus(DATASETTAB& tab);
 uint16_t Cad2DGetActiveLayerIndex(DATASETTAB& tab, uint64_t pageMemoryId);
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
-    const ExtensionCommunications::ImportedAsset2DDefinition& definition);
+    const ExtensionCommunications::ImportedAsset2DDefinition& definition,
+    const std::unordered_map<uint32_t, uint16_t>& layerKeyToIndex);
 
 uint64_t Cad2DFindTargetPage2DMemoryId(DATASETTAB& tab);
 bool Cad2DIsActivePage2D(DATASETTAB& tab);
