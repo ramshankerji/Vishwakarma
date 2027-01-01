@@ -993,7 +993,10 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
             if (verts.empty() || inds.empty()) return;
             const uint32_t baseVertex = static_cast<uint32_t>(out.textVertices.size());
             out.textVertices.insert(out.textVertices.end(), verts.begin(), verts.end());
-            out.textIndices.reserve(out.textIndices.size() + inds.size());
+            const size_t needInds = out.textIndices.size() + inds.size();
+            if (out.textIndices.capacity() < needInds) {
+                out.textIndices.reserve((std::max)(needInds, out.textIndices.capacity() * 2));
+            }
             for (uint32_t idx : inds) out.textIndices.push_back(baseVertex + idx);
         };
 
@@ -1019,7 +1022,10 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
                 Cad2DContainerGpu& out = appendWork[container];
                 const size_t before = out.lines.size();
                 const bool isSel = effectiveSelection.count(cmd->id) != 0;
-                out.lines.reserve(out.lines.size() + cmd->multiLines.size());
+                const size_t needLines = out.lines.size() + cmd->multiLines.size();
+                if (out.lines.capacity() < needLines) {
+                    out.lines.reserve((std::max)(needLines, out.lines.capacity() * 2));
+                }
                 for (Cad2DLineGPURecord rec : cmd->multiLines) {
                     if (isSel) rec.flags |= kCad2DSelectedFlag;
                     out.lines.push_back(rec);
@@ -1046,7 +1052,10 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
                 Cad2DContainerGpu& out = appendWork[container];
                 const size_t before = out.curves.size();
                 const bool isSel = effectiveSelection.count(cmd->id) != 0;
-                out.curves.reserve(out.curves.size() + cmd->multiCurves.size());
+                const size_t needCurves = out.curves.size() + cmd->multiCurves.size();
+                if (out.curves.capacity() < needCurves) {
+                    out.curves.reserve((std::max)(needCurves, out.curves.capacity() * 2));
+                }
                 for (Cad2DCurveGPURecord rec : cmd->multiCurves) {
                     if (isSel) rec.flags |= kCad2DSelectedFlag;
                     out.curves.push_back(rec);
@@ -1062,7 +1071,10 @@ void ProcessCad2DCopyBatch(const std::vector<CommandToCopyThread2D>& batch,
                 Cad2DContainerGpu& out = appendWork[container];
                 const size_t before = out.fills.size();
                 const bool isSel = effectiveSelection.count(cmd->id) != 0;
-                out.fills.reserve(out.fills.size() + cmd->fills.size());
+                const size_t needFills = out.fills.size() + cmd->fills.size();
+                if (out.fills.capacity() < needFills) {
+                    out.fills.reserve((std::max)(needFills, out.fills.capacity() * 2));
+                }
                 for (Cad2DFillGPURecord rec : cmd->fills) {
                     if (isSel) rec.flags |= kCad2DSelectedFlag;
                     out.fills.push_back(rec);

@@ -301,6 +301,20 @@ void Cad2DBeginAssetInsert(DATASETTAB& tab);
 // tab's storageObjectsMutex internally.
 bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t definitionObjectId,
     double xCU, double yCU, double scaleX = 1.0, double scaleY = 1.0, double rotationDegrees = 0.0);
+
+struct Cad2DAssetInstanceRequest {
+    uint64_t definitionObjectId = 0;
+    double xCU = 0.0;
+    double yCU = 0.0;
+    double scaleX = 1.0;
+    double scaleY = 1.0;
+    double rotationDegrees = 0.0;
+};
+// High-throughput batch asset instantiation for importers (DXF): indexes master geometry once,
+// precommits World2D arena pages, creates all inserts/members under one lock, and issues a single
+// GPU command batch + single text rebuild. Returns the number of placed instances.
+size_t Cad2DInstantiateAssetsBatch(DATASETTAB& tab, uint64_t containerMemoryId,
+    const std::vector<Cad2DAssetInstanceRequest>& requests);
 // Creates an asset definition from imported master geometry (DXF BLOCK) - declared above as
 // Cad2DCreateAssetDefinitionFromImported so RenderPage2D.h stays decoupled from डेटा-सामान्य-2D.h.
 bool Cad2DHandleInput(DATASETTAB& tab, const ACTION_DETAILS& input);

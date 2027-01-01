@@ -2801,15 +2801,15 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         if (definitionId != 0) definitionByKey[definition.key] = definitionId;
     }
 
-    size_t placedInserts = 0;
+    std::vector<Cad2DAssetInstanceRequest> instanceRequests;
+    instanceRequests.reserve(content->assetInserts.size());
     for (const auto& insert : content->assetInserts) {
         auto it = definitionByKey.find(insert.key);
         if (it == definitionByKey.end()) continue;
-        if (Cad2DInstantiateAsset(*myTab, pageMemoryId, it->second, insert.x + dx, insert.y + dy,
-                insert.scaleX, insert.scaleY, insert.rotationDegrees)) {
-            ++placedInserts;
-        }
+        instanceRequests.push_back({ it->second, insert.x + dx, insert.y + dy,
+            insert.scaleX, insert.scaleY, insert.rotationDegrees });
     }
+    const size_t placedInserts = Cad2DInstantiateAssetsBatch(*myTab, pageMemoryId, instanceRequests);
 
     TransactionCommit(*myTab);
 

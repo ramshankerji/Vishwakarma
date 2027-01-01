@@ -42,6 +42,9 @@ _CTRL_CHARS_RE = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _CTRL_STRIP_TABLE = {c: None for c in (*range(0x00, 0x09), 0x0b, 0x0c,
                                        *range(0x0e, 0x20), 0x7f)}
 _RAW_SEC_END_RE = re.compile(rb'(?:^|\n)[ \t]*0[ \t]*\r?\n[ \t]*(ENDSEC|SECTION)[ \t]*(?:\r?\n|$)')
+_RAW_BLK_MARKER_RE = re.compile(rb'(?:^|\n)[ \t]*0[ \t]*\r?\n[ \t]*(BLOCK|ENDBLK|ENDSEC|SECTION)[ \t]*(?:\r?\n|$)')
+_RAW_CODE0_RE = re.compile(rb'(?:^|\n)[ \t]*0[ \t]*\r?\n')
+_RAW_CODE2_RE = re.compile(rb'(?:^|\n)[ \t]*2[ \t]*\r?\n([^\r\n]+)')
 
 _isfinite = math.isfinite
 
@@ -318,6 +321,7 @@ class DxfDocument:
     dim_styles: Dict[str, DimStyle] = field(default_factory=dict)
     entities: List[Entity] = field(default_factory=list)
     blocks: Dict[str, Block] = field(default_factory=dict)
+    _raw_blocks: Dict[str, Tuple[Point3, int, bytes]] = field(default_factory=dict)
     read_counts: Counter = field(default_factory=Counter)
     discarded_counts: Counter = field(default_factory=Counter)
     paper_space_counts: Counter = field(default_factory=Counter)
@@ -325,6 +329,26 @@ class DxfDocument:
     @property
     def acadver(self) -> str:
         return str(self.header.get('$ACADVER', ''))
+
+    def has_block(self, name: str) -> bool:
+        return name in self.blocks or name in self._raw_blocks
+
+    def get_block(self, name: str) -> Optional[Block]:
+        """Return parsed Block, lazily parsing raw BLOCK bytes on first reference."""
+        blk = self.blocks.get(name)
+        if blk is not None:
+            return blk
+        raw = self._raw_blocks.pop(name, None)
+        if raw is None:
+            return None
+        base, flags, body_bytes = raw
+        blk = Block(name=name, base=base, flags=flags)
+        if body_bytes:
+            bcur = _ChunkCursor((body_bytes,))
+            bcur._checked_header = True
+            _parse_entity_run(bcur, self, blk.entities, ('ENDBLK', 'ENDSEC', 'SECTION'), count_read=False)
+        self.blocks[name] = blk
+        return blk
 
 
 # ---------------------------------------------------------------------------
@@ -2014,6 +2038,173 @@ def _parse_one_block(cur: _ChunkCursor, doc: DxfDocument) -> None:
         doc.blocks[block.name] = block
 
 
+def _store_lazy_block(raw: bytes, doc: DxfDocument) -> None:
+    """Parse only the tiny BLOCK header record (bytes before the first 0-code tag)
+    and store the unparsed entity body bytes for on-demand parsing."""
+    if not raw:
+        return
+    hdr_end = len(raw)
+    for m in _RAW_CODE0_RE.finditer(raw):
+        cstart = m.start() + 1 if raw[m.start():m.start() + 1] == b'\n' else m.start()
+        if (raw.count(b'\n', 0, cstart) & 1) == 0:
+            hdr_end = cstart
+            break
+
+    hcur = _ChunkCursor((raw[:hdr_end],))
+    hcur._checked_header = True
+    rec, has_meta, _, _ = hcur.read_record()
+    if has_meta:
+        rec = _strip_record_metadata(rec)
+
+    name = ''
+    bx = by = bz = 0.0
+    flags = 0
+    for code, value in rec:
+        if code == 2:
+            name = value.strip()
+        elif code == 10:
+            bx = _f(value)
+        elif code == 20:
+            by = _f(value)
+        elif code == 30:
+            bz = _f(value)
+        elif code == 70:
+            flags = _i(value)
+    if not name:
+        return
+    lname = name.lower()
+    if lname.startswith('*model_space') or lname.startswith('*paper_space'):
+        return
+    body = raw[hdr_end:]
+    if body:
+        doc._raw_blocks[name] = ((bx, by, bz), flags, body)
+    else:
+        doc.blocks[name] = Block(name=name, base=(bx, by, bz), flags=flags)
+
+
+def _parse_blocks_lazy(cur: _ChunkCursor, doc: DxfDocument) -> None:
+    """Raw-byte C-speed scanner for the BLOCKS section: drops *Model_Space/*Paper_Space*
+    immediately and stores non-layout block bodies as raw bytes so unreferenced blocks
+    (often 80%+ of jumbo AutoCAD plant drawings) are never parsed into Python objects."""
+    # Reconstruct unread bytes from cur._lines starting on an even (group-code) line.
+    prefix_parts: List[bytes] = []
+    if cur._has_peek:
+        prefix_parts.append(f'{cur._peek_code}\n{cur._peek_val}\n'.encode('utf-8'))
+        cur._has_peek = False
+    if cur._idx < cur._n:
+        prefix_parts.append(('\n'.join(cur._lines[cur._idx:cur._n]) + '\n').encode('utf-8'))
+    if cur._remainder:
+        prefix_parts.append(cur._remainder)
+    buf = b''.join(prefix_parts)
+    cur._lines = []
+    cur._idx = 0
+    cur._n = 0
+    cur._remainder = b''
+
+    parity = 0  # Line parity at byte 0 of `buf` (0 = even / group-code line).
+    in_block = False
+    skip_block = False
+    blk_parts: List[bytes] = []
+    find_markers = _RAW_BLK_MARKER_RE.finditer
+    chunks_it = cur._chunks_it
+
+    while True:
+        eof = cur._eof_chunks
+        pos = 0
+        if b'BLOCK' in buf or b'ENDBLK' in buf or b'ENDSEC' in buf or b'SECTION' in buf:
+            for m in find_markers(buf):
+                if not eof and m.end() == len(buf) and not buf.endswith(b'\n'):
+                    break
+                code_start = m.start() + 1 if buf[m.start():m.start() + 1] == b'\n' else m.start()
+                nl_before = buf.count(b'\n', 0, code_start)
+                if ((parity + nl_before) & 1) != 0:
+                    continue
+                kw = m.group(1)
+                if kw == b'ENDSEC' or kw == b'SECTION':
+                    if in_block and not skip_block:
+                        blk_parts.append(buf[pos:code_start])
+                        _store_lazy_block(b''.join(blk_parts), doc)
+                        blk_parts.clear()
+                    nl_to_end = buf.count(b'\n', 0, m.end())
+                    cur._line_no += nl_to_end
+                    cur._total_tags += (nl_to_end + 1) >> 1
+                    if cur._total_tags > MAX_TAGS:
+                        raise DxfError(f'File exceeds the {MAX_TAGS} tag limit.')
+                    cur._remainder = buf[m.end():] if kw == b'ENDSEC' else buf[code_start:]
+                    return
+                if kw == b'BLOCK':
+                    if in_block and not skip_block:
+                        blk_parts.append(buf[pos:code_start])
+                        _store_lazy_block(b''.join(blk_parts), doc)
+                        blk_parts.clear()
+                    in_block = True
+                    skip_block = False
+                    # Fast-check layout block names (*Model_Space / *Paper_Space*) to drop immediately.
+                    nm = _RAW_CODE2_RE.search(buf, m.end(), min(len(buf), m.end() + 2048))
+                    if nm is not None:
+                        low_nm = nm.group(1).strip().lower()
+                        if low_nm.startswith(b'*model_space') or low_nm.startswith(b'*paper_space'):
+                            skip_block = True
+                    pos = m.end()
+                elif kw == b'ENDBLK':
+                    if in_block and not skip_block:
+                        blk_parts.append(buf[pos:code_start])
+                        _store_lazy_block(b''.join(blk_parts), doc)
+                        blk_parts.clear()
+                    in_block = False
+                    skip_block = False
+                    pos = m.end()
+
+        if eof:
+            if in_block and not skip_block:
+                blk_parts.append(buf[pos:])
+                _store_lazy_block(b''.join(blk_parts), doc)
+                blk_parts.clear()
+            return
+
+        # Flush processed prefix while keeping a 64-byte overlap for chunk-boundary markers.
+        if len(buf) - pos > 128:
+            cut = buf.rfind(b'\n', pos, len(buf) - 64)
+            if cut >= pos:
+                if in_block and not skip_block:
+                    blk_parts.append(buf[pos:cut + 1])
+                nl_drop = buf.count(b'\n', 0, cut + 1)
+                parity = (parity + nl_drop) & 1
+                cur._line_no += nl_drop
+                cur._total_tags += nl_drop >> 1
+                if cur._total_tags > MAX_TAGS:
+                    raise DxfError(f'File exceeds the {MAX_TAGS} tag limit.')
+                buf = buf[cut + 1:]
+            elif pos > 0:
+                nl_drop = buf.count(b'\n', 0, pos)
+                parity = (parity + nl_drop) & 1
+                cur._line_no += nl_drop
+                cur._total_tags += nl_drop >> 1
+                buf = buf[pos:]
+            elif len(buf) > 256:
+                if in_block and not skip_block:
+                    blk_parts.append(buf[:-64])
+                buf = buf[-64:]
+        elif pos > 0:
+            nl_drop = buf.count(b'\n', 0, pos)
+            parity = (parity + nl_drop) & 1
+            cur._line_no += nl_drop
+            cur._total_tags += nl_drop >> 1
+            buf = buf[pos:]
+
+        try:
+            chunk = next(chunks_it)
+        except StopIteration:
+            cur._eof_chunks = True
+            continue
+        if not chunk:
+            continue
+        cur._total_bytes += len(chunk)
+        if cur._total_bytes > MAX_FILE_BYTES:
+            raise DxfError(f'File exceeds the {MAX_FILE_BYTES} byte limit.')
+        buf = buf + chunk if buf else chunk
+
+
 def _parse_blocks(cur: _ChunkCursor, doc: DxfDocument) -> None:
     while True:
         tag = cur.next_tag()
@@ -2040,10 +2231,13 @@ def _parse_blocks(cur: _ChunkCursor, doc: DxfDocument) -> None:
 def read_dxf_chunks(chunks: Iterable[bytes], name: str = '<stream>',
                     on_entity: Optional[Callable[[DxfDocument, Entity], None]] = None,
                     on_tables_done: Optional[Callable[[DxfDocument], None]] = None,
-                    on_entity_direct: Optional[Callable[[Entity], None]] = None) -> DxfDocument:
+                    on_entity_direct: Optional[Callable[[Entity], None]] = None,
+                    lazy_blocks: bool = False) -> DxfDocument:
     """Stream-parse an ASCII DXF from byte chunks. When `on_entity` (or zero-wrapper
     `on_entity_direct`) is supplied, model-space entities are delivered directly to
-    the callback instead of being retained in `doc.entities` (O(1) RAM)."""
+    the callback instead of being retained in `doc.entities` (O(1) RAM). When
+    `lazy_blocks=True`, non-layout blocks are stored as raw bytes and parsed on demand
+    via `doc.get_block(name)`, skipping unreferenced blocks completely."""
     cur = _ChunkCursor(chunks)
     doc = DxfDocument(name=name)
     if on_entity_direct is not None:
@@ -2070,7 +2264,10 @@ def read_dxf_chunks(chunks: Iterable[bytes], name: str = '<stream>',
                     if on_tables_done is not None:
                         on_tables_done(doc)
                 elif section == 'BLOCKS':
-                    _parse_blocks(cur, doc)
+                    if lazy_blocks:
+                        _parse_blocks_lazy(cur, doc)
+                    else:
+                        _parse_blocks(cur, doc)
                 elif section == 'ENTITIES':
                     if on_tables_done is not None:
                         on_tables_done(doc)

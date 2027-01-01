@@ -987,15 +987,15 @@ class Converter:
             self.skipped['MTEXT (empty)'] += 1
 
     def add_dimension(self, e: dxf.Dimension):
-        if e.block_name and e.block_name in self.doc.blocks and self.depth < MAX_BLOCK_RECURSION_DEPTH:
+        if e.block_name and self.doc.has_block(e.block_name) and self.depth < MAX_BLOCK_RECURSION_DEPTH:
             eff_layer = self.inherited_layer if (e.layer == '0' and self.inherited_layer) else (e.layer or '0')
             eff_byblock = self.layers.explicit_insert_color(e, self.byblock_color)
             dim_geom = resolve_block_geometry(
                 self.doc, self.layers, e.block_name, self.block_cache,
                 inherited_layer=eff_layer, byblock_color=eff_byblock, depth=self.depth + 1)
             if not dim_geom.empty():
-                blk = self.doc.blocks[e.block_name]
-                if blk.base[0] != 0.0 or blk.base[1] != 0.0:
+                blk = self.doc.get_block(e.block_name)
+                if blk is not None and (blk.base[0] != 0.0 or blk.base[1] != 0.0):
                     dim_geom = transform_geometry(dim_geom, 0.0, 0.0, blk.base[0], blk.base[1], 1.0, 1.0, 0.0)
                 self.sink.extend_bag(dim_geom)
                 self.imported['DIMENSION'] += 1
@@ -1182,7 +1182,7 @@ def _block_inheritance_flags(doc: dxf.DxfDocument, name: str,
         return memo[name]
     if visiting is None:
         visiting = set()
-    block = doc.blocks.get(name)
+    block = doc.get_block(name)
     if block is None or name in visiting:
         return (False, False)
     visiting.add(name)
@@ -1218,7 +1218,7 @@ def resolve_block_geometry(doc: dxf.DxfDocument, layers: LayerRegistry,
         return cache[cache_key]
     if visiting is None:
         visiting = set()
-    block = doc.blocks.get(name)
+    block = doc.get_block(name)
     if block is None or name in visiting or depth > MAX_BLOCK_RECURSION_DEPTH:
         return GeometryBag()
 
@@ -1233,7 +1233,7 @@ def resolve_block_geometry(doc: dxf.DxfDocument, layers: LayerRegistry,
     for insert in (e for e in block.entities if type(e) is dxf.Insert):
         if not insert.name or _is_layout_block(insert.name):
             continue
-        child_block = doc.blocks.get(insert.name)
+        child_block = doc.get_block(insert.name)
         if child_block is None:
             continue
         child_layer = inherited_layer if (insert.layer == '0' and inherited_layer) else (insert.layer or '0')
@@ -1313,7 +1313,7 @@ def run() -> None:
         if not name or _is_layout_block(name):
             converter.skipped['INSERT (layout block)'] += 1
             return
-        if name not in doc.blocks:
+        if not doc.has_block(name):
             if allow_defer:
                 deferred.append(insert)
                 return
@@ -1338,7 +1338,8 @@ def run() -> None:
             if bb is None:
                 converter.skipped['INSERT (empty block)'] += 1
                 return
-            base = doc.blocks[name].base
+            blk = doc.get_block(name)
+            base = blk.base if blk is not None else (0.0, 0.0, 0.0)
             key = next_asset_key
             next_asset_key += 1
             channel.send_asset_definition(key, base[0], base[1], geometry)
@@ -1414,7 +1415,7 @@ def run() -> None:
             return
         if et is _Insert:
             process_insert(active_doc, entity, allow_defer=True)  # type: ignore[arg-type]
-        elif et is _Dimension and entity.block_name and entity.block_name not in active_doc.blocks:  # type: ignore[union-attr]
+        elif et is _Dimension and entity.block_name and not active_doc.has_block(entity.block_name):  # type: ignore[union-attr]
             deferred.append(entity)
         else:
             converter.convert_one(entity)  # type: ignore[union-attr]
@@ -1422,7 +1423,8 @@ def run() -> None:
     try:
         doc = dxf.read_dxf_chunks(chunk_iter, file_name,
                                   on_tables_done=on_tables_done,
-                                  on_entity_direct=on_entity_direct)
+                                  on_entity_direct=on_entity_direct,
+                                  lazy_blocks=True)
     except Exception as exc:
         channel.send_result(False, f"Failed to parse '{file_name}': {exc}")
         return
@@ -1440,6 +1442,8 @@ def run() -> None:
             process_insert(doc, ent, allow_defer=False)
         else:
             converter.convert_one(ent)
+    # Release unreferenced raw block bytes immediately once ENTITIES + deferred inserts finish.
+    doc._raw_blocks.clear()
 
     # Flush all geometry staging buffers, then send layers + single 16-byte recenter offset.
     channel.flush_all()

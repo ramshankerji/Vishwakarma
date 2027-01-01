@@ -395,57 +395,96 @@ class HostChannel:
         self._out.flush()
 
     # -- Asset2D definition batch sender (reuses the same POD layouts with ASSET_MASTER_FLAG) --
+    # Every primitive list is chunked to stay well under ExtensionBinaryIPC::kMaxFramePayload (32 MiB)
+    # even for jumbo 100k+-entity XREF blocks.
 
     def send_asset_definition(self, asset_key: int, base_x: float, base_y: float, bag) -> None:
         self._write_frame(MSG_ASSET_DEF_BEGIN, 1, _S_ASSET_DEF.pack(asset_key, 0, base_x, base_y))
         if bag.lines:
-            n = len(bag.lines)
-            buf = bytearray(n * 48)
             pack = _S_LINE.pack_into
-            for i, (x1, y1, x2, y2, st) in enumerate(bag.lines):
-                pack(buf, i * 48, x1, y1, x2, y2, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_LINES | ASSET_MASTER_FLAG, n, buf)
+            items = bag.lines
+            total = len(items)
+            buf = bytearray(min(total, _CAP_LINES) * 48)
+            for start in range(0, total, _CAP_LINES):
+                end = min(start + _CAP_LINES, total)
+                n = end - start
+                for i in range(n):
+                    x1, y1, x2, y2, st = items[start + i]
+                    pack(buf, i * 48, x1, y1, x2, y2, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_LINES | ASSET_MASTER_FLAG, n, buf, n * 48)
         if bag.circles:
-            n = len(bag.circles)
-            buf = bytearray(n * 40)
             pack = _S_CIRCLE.pack_into
-            for i, (cx, cy, r, st) in enumerate(bag.circles):
-                pack(buf, i * 40, cx, cy, r, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_CIRCLES | ASSET_MASTER_FLAG, n, buf)
+            items = bag.circles
+            total = len(items)
+            buf = bytearray(min(total, _CAP_CIRCLES) * 40)
+            for start in range(0, total, _CAP_CIRCLES):
+                end = min(start + _CAP_CIRCLES, total)
+                n = end - start
+                for i in range(n):
+                    cx, cy, r, st = items[start + i]
+                    pack(buf, i * 40, cx, cy, r, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_CIRCLES | ASSET_MASTER_FLAG, n, buf, n * 40)
         if bag.arcs:
-            n = len(bag.arcs)
-            buf = bytearray(n * 88)
             pack = _S_ARC.pack_into
-            for i, (cx, cy, rx, ry, rot, sx, sy, ex, ey, st) in enumerate(bag.arcs):
-                pack(buf, i * 88, cx, cy, rx, ry, rot, sx, sy, ex, ey, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_ARCS | ASSET_MASTER_FLAG, n, buf)
+            items = bag.arcs
+            total = len(items)
+            buf = bytearray(min(total, _CAP_ARCS) * 88)
+            for start in range(0, total, _CAP_ARCS):
+                end = min(start + _CAP_ARCS, total)
+                n = end - start
+                for i in range(n):
+                    cx, cy, rx, ry, rot, sx, sy, ex, ey, st = items[start + i]
+                    pack(buf, i * 88, cx, cy, rx, ry, rot, sx, sy, ex, ey, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_ARCS | ASSET_MASTER_FLAG, n, buf, n * 88)
         if bag.ellipses:
-            n = len(bag.ellipses)
-            buf = bytearray(n * 56)
             pack = _S_ELLIPSE.pack_into
-            for i, (cx, cy, rx, ry, rot, st) in enumerate(bag.ellipses):
-                pack(buf, i * 56, cx, cy, rx, ry, rot, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_ELLIPSES | ASSET_MASTER_FLAG, n, buf)
+            items = bag.ellipses
+            total = len(items)
+            buf = bytearray(min(total, _CAP_ELLIPSES) * 56)
+            for start in range(0, total, _CAP_ELLIPSES):
+                end = min(start + _CAP_ELLIPSES, total)
+                n = end - start
+                for i in range(n):
+                    cx, cy, rx, ry, rot, st = items[start + i]
+                    pack(buf, i * 56, cx, cy, rx, ry, rot, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_ELLIPSES | ASSET_MASTER_FLAG, n, buf, n * 56)
         if bag.polygons:
-            n = len(bag.polygons)
-            buf = bytearray(n * 56)
             pack = _S_POLYGON.pack_into
-            for i, (cx, cy, r, cnt, rot, st) in enumerate(bag.polygons):
-                pack(buf, i * 56, cx, cy, r, rot, cnt, 0, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_POLYGONS | ASSET_MASTER_FLAG, n, buf)
+            items = bag.polygons
+            total = len(items)
+            buf = bytearray(min(total, _CAP_POLYGONS) * 56)
+            for start in range(0, total, _CAP_POLYGONS):
+                end = min(start + _CAP_POLYGONS, total)
+                n = end - start
+                for i in range(n):
+                    cx, cy, r, cnt, rot, st = items[start + i]
+                    pack(buf, i * 56, cx, cy, r, rot, cnt, 0, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_POLYGONS | ASSET_MASTER_FLAG, n, buf, n * 56)
         if bag.points:
-            n = len(bag.points)
-            buf = bytearray(n * 40)
             pack = _S_POINT.pack_into
-            for i, (x, y, sz, st) in enumerate(bag.points):
-                pack(buf, i * 40, x, y, sz, 0, st[0], st[1], st[2], st[3])
-            self._write_frame(MSG_POINTS | ASSET_MASTER_FLAG, n, buf)
+            items = bag.points
+            total = len(items)
+            buf = bytearray(min(total, _CAP_POINTS) * 40)
+            for start in range(0, total, _CAP_POINTS):
+                end = min(start + _CAP_POINTS, total)
+                n = end - start
+                for i in range(n):
+                    x, y, sz, st = items[start + i]
+                    pack(buf, i * 40, x, y, sz, 0, st[0], st[1], st[2], st[3])
+                self._write_frame_slice(MSG_POINTS | ASSET_MASTER_FLAG, n, buf, n * 40)
         if bag.polylines:
             buf = bytearray()
+            cnt = 0
             for pts_xy, is_closed, st in bag.polylines:
                 buf += _S_POLYLINE_HDR.pack(len(pts_xy), 1 if is_closed else 0, st[0], st[1], st[2], st[3])
                 buf += _pack_points_xy(pts_xy)
-            self._write_frame(MSG_POLYLINES | ASSET_MASTER_FLAG, len(bag.polylines), buf)
+                cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_POLYLINES | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
+            if cnt:
+                self._write_frame(MSG_POLYLINES | ASSET_MASTER_FLAG, cnt, buf)
         if bag.texts:
             buf = bytearray()
             cnt = 0
@@ -456,33 +495,58 @@ class HostChannel:
                 buf += _S_TEXT_HDR.pack(x, y, h, rot, just, len(raw), st[0], st[1], st[2], st[3])
                 buf += raw
                 cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_TEXTS | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
             if cnt:
                 self._write_frame(MSG_TEXTS | ASSET_MASTER_FLAG, cnt, buf)
         if bag.leaders:
             buf = bytearray()
+            cnt = 0
             for pts_xy, txt, th, asz, st in bag.leaders:
                 raw = txt.encode("utf-8")[:4096] if txt else b""
                 buf += _S_LEADER_HDR.pack(len(pts_xy), len(raw), th, asz, st[0], st[1], st[2], st[3])
                 buf += _pack_points_xy(pts_xy)
                 if raw:
                     buf += raw
-            self._write_frame(MSG_LEADERS | ASSET_MASTER_FLAG, len(bag.leaders), buf)
+                cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_LEADERS | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
+            if cnt:
+                self._write_frame(MSG_LEADERS | ASSET_MASTER_FLAG, cnt, buf)
         if bag.hatches:
             buf = bytearray()
+            cnt = 0
             for loops_xy, ox, oy, pat, ps, pa, st in bag.hatches:
                 buf += _S_HATCH_HDR.pack(ox, oy, len(loops_xy), pat, ps, pa, st[0], st[1], st[2], st[3])
                 for lp in loops_xy:
                     buf += _S_U32.pack(len(lp))
                     buf += _pack_points_xy(lp)
-            self._write_frame(MSG_HATCHES | ASSET_MASTER_FLAG, len(bag.hatches), buf)
+                cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_HATCHES | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
+            if cnt:
+                self._write_frame(MSG_HATCHES | ASSET_MASTER_FLAG, cnt, buf)
         if bag.nurbs:
             buf = bytearray()
+            cnt = 0
             for cps, knots, deg, cl, st in bag.nurbs:
                 buf += _S_NURBS_HDR.pack(len(cps), len(knots), deg, 1 if cl else 0, st[0], st[1], st[2], st[3])
                 buf += _pack_points_xyw(cps)
                 if knots:
                     buf += array("d", knots).tobytes()
-            self._write_frame(MSG_NURBS | ASSET_MASTER_FLAG, len(bag.nurbs), buf)
+                cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_NURBS | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
+            if cnt:
+                self._write_frame(MSG_NURBS | ASSET_MASTER_FLAG, cnt, buf)
 
     # -- Control & metadata frames -----------------------------------------
 

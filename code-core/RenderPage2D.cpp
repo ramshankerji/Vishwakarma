@@ -66,6 +66,13 @@ struct ResolvedCad2DStyle {
 
 const Cad2DLayerRecordCPU* FindLayer2DLocked(const DATASETTAB& tab,
     uint64_t containerMemoryId, uint16_t layerIndex) {
+    if (layerIndex < tab.layers2D.size()) {
+        const Cad2DLayerRecordCPU* direct = tab.layers2D[layerIndex];
+        if (direct && !direct->isDeleted &&
+            direct->memoryIDContainer == containerMemoryId && direct->layerIndex == layerIndex) {
+            return direct;
+        }
+    }
     for (const Cad2DLayerRecordCPU* layer : tab.layers2D) {
         if (!layer || layer->isDeleted) continue;
         if (layer->memoryIDContainer == containerMemoryId && layer->layerIndex == layerIndex) {
@@ -12380,104 +12387,80 @@ void Cad2DPublishHoverAndPreview(DATASETTAB& tab, const ACTION_DETAILS& input) {
     tab.snapHover.valid.store(true, std::memory_order_release);
 }
 
-bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t definitionObjectId,
-    double xCU, double yCU, double scaleX, double scaleY, double rotationDegrees) {
-    if (!tab.cad2d || !tab.storageObjectsMutex || containerMemoryId == 0 || definitionObjectId == 0) return false;
+static bool Cad2DInstantiateAssetLocked(DATASETTAB& tab, uint64_t containerMemoryId,
+    const Cad2DAssetDefinitionRecordCPU& def, const std::vector<StoredObject2D>& masters,
+    double xCU, double yCU, double scaleX, double scaleY, double rotationDegrees,
+    std::vector<CommandToCopyThread2D>& gpuCmds, bool& needTextRebuild) {
     if (!std::isfinite(scaleX) || !std::isfinite(scaleY) || !std::isfinite(rotationDegrees) ||
         std::abs(scaleX) < 1.0e-9 || std::abs(scaleY) < 1.0e-9) {
         return false;
     }
 
-    std::vector<CommandToCopyThread2D> gpuCmds;
-    bool needTextRebuild = false;
-    {
-        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
-        ResolvedObject defRes = FindGeometryObject2D(tab, definitionObjectId);
-        if (!defRes || defRes.object->isDeleted ||
-            defRes.objectType != VishwakarmaStorage::ObjectType::Asset2DDefinition) {
-            return false;
+    const uint64_t definitionObjectId = def.memoryID;
+    const double baseX = def.baseX;
+    const double baseY = def.baseY;
+
+    auto appendLocked = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
+        tab.storageObjects2D.push_back({ type, obj->memoryID, obj });
+        if (type == VishwakarmaStorage::ObjectType::Text2D) {
+            tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
         }
-        const auto& def = *static_cast<const Cad2DAssetDefinitionRecordCPU*>(defRes.object);
-        const double baseX = def.baseX;
-        const double baseY = def.baseY;
-
-        // Collect master geometry entries first before mutating tab.storageObjects2D.
-        std::vector<StoredObject2D> masters;
-        for (const StoredObject2D& entry : tab.storageObjects2D) {
-            if (!entry.object || entry.object->isDeleted) continue;
-            if (VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType) &&
-                entry.object->memoryIDGenerator == definitionObjectId) {
-                masters.push_back(entry);
-            }
+        tab.allIDsInThisTab.push_back(obj->memoryID);
+        if (tab.undoLog.openTx.active) {
+            RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
         }
+    };
 
-        const bool ownsTx = !tab.undoLog.openTx.active;
-        if (ownsTx) {
-            TransactionBegin(tab, Commands::INSERT_ASSET2D, TransactionKind::UserEdit);
+    auto* insert = new (tab.tabNo, ArenaPageType::World2D) Cad2DAssetInsertRecordCPU();
+    insert->memoryIDContainer = containerMemoryId;
+    insert->definitionObjectId = definitionObjectId;
+    insert->x = xCU;
+    insert->y = yCU;
+    insert->scaleX = scaleX;
+    insert->scaleY = scaleY;
+    insert->rotationDegrees = rotationDegrees;
+    insert->schemaVersion = VishwakarmaStorage::kAsset2DInsertSchemaVersion;
+    appendLocked(VishwakarmaStorage::ObjectType::Asset2DInsert, insert);
+
+    const double theta = rotationDegrees * kPi2D / 180.0;
+    const double cosT = std::cos(theta), sinT = std::sin(theta);
+    const double m00 = cosT * scaleX, m01 = -sinT * scaleY;
+    const double m10 = sinT * scaleX, m11 = cosT * scaleY;
+    auto mapPoint = [&](double px, double py) -> Cad2DPoint2D {
+        const double vx = px - baseX, vy = py - baseY;
+        return { xCU + m00 * vx + m01 * vy, yCU + m10 * vx + m11 * vy };
+    };
+
+    const bool negX = scaleX < 0.0, negY = scaleY < 0.0;
+    const bool mirrored = negX != negY;
+    const double thetaEff = (negX && negY) ? theta + kPi2D : theta;
+    const double mirrorPhi = negX ? kPi2D / 2.0 : 0.0;
+    auto mapRotationRadians = [&](double rot) {
+        return mirrored ? (2.0 * mirrorPhi - rot) + thetaEff : rot + thetaEff;
+    };
+    auto mapPolygonDegrees = [&](double a) {
+        const double thetaEffDeg = thetaEff * 180.0 / kPi2D;
+        return mirrored ? (180.0 - 2.0 * mirrorPhi * 180.0 / kPi2D - a) - thetaEffDeg
+                        : a - thetaEffDeg;
+    };
+    const double absX = std::abs(scaleX), absY = std::abs(scaleY);
+    const double radiusScale = (std::max)(absX, absY);
+
+    for (const StoredObject2D& src : masters) {
+        META_DATA* member = nullptr;
+        switch (src.objectType) {
+        case VishwakarmaStorage::ObjectType::Line2D: {
+            const auto& r = *static_cast<const Cad2DLineRecordCPU*>(src.object);
+            auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
+            const Cad2DPoint2D a = mapPoint(r.x1, r.y1);
+            const Cad2DPoint2D b = mapPoint(r.x2, r.y2);
+            m->x1 = a.x; m->y1 = a.y; m->x2 = b.x; m->y2 = b.y;
+            m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+            m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+            m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
+            member = m;
+            break;
         }
-
-        auto appendLocked = [&](VishwakarmaStorage::ObjectType type, META_DATA* obj) {
-            tab.storageObjects2D.push_back({ type, obj->memoryID, obj });
-            if (type == VishwakarmaStorage::ObjectType::Text2D) {
-                tab.textObjects2D.push_back(static_cast<Cad2DTextRecordCPU*>(obj));
-            }
-            tab.allIDsInThisTab.push_back(obj->memoryID);
-            if (tab.undoLog.openTx.active) {
-                RecordObjectChange(tab, obj->memoryID, TransactionOpType::Insert, type);
-            }
-        };
-
-        auto* insert = new (tab.tabNo, ArenaPageType::World2D) Cad2DAssetInsertRecordCPU();
-        insert->memoryIDContainer = containerMemoryId;
-        insert->definitionObjectId = definitionObjectId;
-        insert->x = xCU;
-        insert->y = yCU;
-        insert->scaleX = scaleX;
-        insert->scaleY = scaleY;
-        insert->rotationDegrees = rotationDegrees;
-        insert->schemaVersion = VishwakarmaStorage::kAsset2DInsertSchemaVersion;
-        appendLocked(VishwakarmaStorage::ObjectType::Asset2DInsert, insert);
-
-        const double theta = rotationDegrees * kPi2D / 180.0;
-        const double cosT = std::cos(theta), sinT = std::sin(theta);
-        const double m00 = cosT * scaleX, m01 = -sinT * scaleY;
-        const double m10 = sinT * scaleX, m11 = cosT * scaleY;
-        auto mapPoint = [&](double px, double py) -> Cad2DPoint2D {
-            const double vx = px - baseX, vy = py - baseY;
-            return { xCU + m00 * vx + m01 * vy, yCU + m10 * vx + m11 * vy };
-        };
-
-        const bool negX = scaleX < 0.0, negY = scaleY < 0.0;
-        const bool mirrored = negX != negY;
-        const double thetaEff = (negX && negY) ? theta + kPi2D : theta;
-        const double mirrorPhi = negX ? kPi2D / 2.0 : 0.0;
-        auto mapRotationRadians = [&](double rot) {
-            return mirrored ? (2.0 * mirrorPhi - rot) + thetaEff : rot + thetaEff;
-        };
-        auto mapPolygonDegrees = [&](double a) {
-            const double thetaEffDeg = thetaEff * 180.0 / kPi2D;
-            return mirrored ? (180.0 - 2.0 * mirrorPhi * 180.0 / kPi2D - a) - thetaEffDeg
-                            : a - thetaEffDeg;
-        };
-        const double absX = std::abs(scaleX), absY = std::abs(scaleY);
-        const double radiusScale = (std::max)(absX, absY);
-
-        gpuCmds.reserve(masters.size());
-        for (const StoredObject2D& src : masters) {
-            META_DATA* member = nullptr;
-            switch (src.objectType) {
-            case VishwakarmaStorage::ObjectType::Line2D: {
-                const auto& r = *static_cast<const Cad2DLineRecordCPU*>(src.object);
-                auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
-                const Cad2DPoint2D a = mapPoint(r.x1, r.y1);
-                const Cad2DPoint2D b = mapPoint(r.x2, r.y2);
-                m->x1 = a.x; m->y1 = a.y; m->x2 = b.x; m->y2 = b.y;
-                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
-                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
-                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
-                member = m;
-                break;
-            }
             case VishwakarmaStorage::ObjectType::Polyline2D: {
                 const auto& r = *static_cast<const Cad2DPolylineRecordCPU*>(src.object);
                 auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DPolylineRecordCPU();
@@ -12654,15 +12637,53 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
             default:
                 continue;
             }
-            member->memoryIDGenerator = insert->memoryID;
-            member->memoryIDContainer = containerMemoryId;
-            appendLocked(src.objectType, member);
+        member->memoryIDGenerator = insert->memoryID;
+        member->memoryIDContainer = containerMemoryId;
+        appendLocked(src.objectType, member);
 
-            CommandToCopyThread2D cmd{};
-            if (BuildGpuCommandFor2DObject(tab, src.objectType, member, false, cmd)) {
-                gpuCmds.push_back(std::move(cmd));
+        CommandToCopyThread2D cmd{};
+        if (BuildGpuCommandFor2DObject(tab, src.objectType, member, false, cmd)) {
+            gpuCmds.push_back(std::move(cmd));
+        }
+    }
+    return true;
+}
+
+bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t definitionObjectId,
+    double xCU, double yCU, double scaleX, double scaleY, double rotationDegrees) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || containerMemoryId == 0 || definitionObjectId == 0) return false;
+    if (!std::isfinite(scaleX) || !std::isfinite(scaleY) || !std::isfinite(rotationDegrees) ||
+        std::abs(scaleX) < 1.0e-9 || std::abs(scaleY) < 1.0e-9) {
+        return false;
+    }
+
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    bool needTextRebuild = false;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+        ResolvedObject defRes = FindGeometryObject2D(tab, definitionObjectId);
+        if (!defRes || defRes.object->isDeleted ||
+            defRes.objectType != VishwakarmaStorage::ObjectType::Asset2DDefinition) {
+            return false;
+        }
+        const auto& def = *static_cast<const Cad2DAssetDefinitionRecordCPU*>(defRes.object);
+
+        std::vector<StoredObject2D> masters;
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted) continue;
+            if (VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType) &&
+                entry.object->memoryIDGenerator == definitionObjectId) {
+                masters.push_back(entry);
             }
         }
+
+        const bool ownsTx = !tab.undoLog.openTx.active;
+        if (ownsTx) {
+            TransactionBegin(tab, Commands::INSERT_ASSET2D, TransactionKind::UserEdit);
+        }
+        gpuCmds.reserve(masters.size());
+        Cad2DInstantiateAssetLocked(tab, containerMemoryId, def, masters,
+            xCU, yCU, scaleX, scaleY, rotationDegrees, gpuCmds, needTextRebuild);
         if (ownsTx) {
             TransactionCommit(tab);
         }
@@ -12673,6 +12694,72 @@ bool Cad2DInstantiateAsset(DATASETTAB& tab, uint64_t containerMemoryId, uint64_t
         Cad2DRebuildContainerTextForGpu(tab, containerMemoryId);
     }
     return true;
+}
+
+size_t Cad2DInstantiateAssetsBatch(DATASETTAB& tab, uint64_t containerMemoryId,
+    const std::vector<Cad2DAssetInstanceRequest>& requests) {
+    if (!tab.cad2d || !tab.storageObjectsMutex || containerMemoryId == 0 || requests.empty()) return 0;
+
+    std::vector<CommandToCopyThread2D> gpuCmds;
+    bool needTextRebuild = false;
+    size_t placed = 0;
+    {
+        std::lock_guard<std::mutex> lock(*tab.storageObjectsMutex);
+
+        // Single linear pass over storageObjects2D to index all requested definitions + masters.
+        std::unordered_map<uint64_t, const Cad2DAssetDefinitionRecordCPU*> defById;
+        std::unordered_map<uint64_t, std::vector<StoredObject2D>> mastersByDef;
+        defById.reserve(requests.size());
+        mastersByDef.reserve(requests.size());
+        for (const auto& req : requests) {
+            if (req.definitionObjectId != 0) mastersByDef.try_emplace(req.definitionObjectId);
+        }
+        for (const StoredObject2D& entry : tab.storageObjects2D) {
+            if (!entry.object || entry.object->isDeleted) continue;
+            if (entry.objectType == VishwakarmaStorage::ObjectType::Asset2DDefinition) {
+                if (mastersByDef.find(entry.memoryId) != mastersByDef.end()) {
+                    defById[entry.memoryId] = static_cast<const Cad2DAssetDefinitionRecordCPU*>(entry.object);
+                }
+            } else if (VishwakarmaStorage::IsGeometry2DObjectType(entry.objectType)) {
+                auto it = mastersByDef.find(entry.object->memoryIDGenerator);
+                if (it != mastersByDef.end()) it->second.push_back(entry);
+            }
+        }
+
+        size_t totalMembers = 0;
+        for (const auto& req : requests) {
+            auto dit = defById.find(req.definitionObjectId);
+            if (dit == defById.end()) continue;
+            auto mit = mastersByDef.find(req.definitionObjectId);
+            if (mit != mastersByDef.end()) totalMembers += mit->second.size() + 1;
+        }
+        if (totalMembers > 0) {
+            cpu.PrecommitPages(tab.tabNo, ArenaPageType::World2D,
+                totalMembers * sizeof(Cad2DLineRecordCPU));
+            tab.storageObjects2D.reserve(tab.storageObjects2D.size() + totalMembers);
+            tab.allIDsInThisTab.reserve(tab.allIDsInThisTab.size() + totalMembers);
+            gpuCmds.reserve(totalMembers);
+        }
+
+        for (const auto& req : requests) {
+            auto dit = defById.find(req.definitionObjectId);
+            if (dit == defById.end() || !dit->second) continue;
+            const auto& masters = mastersByDef[req.definitionObjectId];
+            if (Cad2DInstantiateAssetLocked(tab, containerMemoryId, *dit->second, masters,
+                    req.xCU, req.yCU, req.scaleX, req.scaleY, req.rotationDegrees,
+                    gpuCmds, needTextRebuild)) {
+                ++placed;
+            }
+        }
+    }
+
+    if (!gpuCmds.empty()) {
+        EnqueueCad2DGpuCommandBatch(gpuCmds);
+    }
+    if (needTextRebuild) {
+        Cad2DRebuildContainerTextForGpu(tab, containerMemoryId);
+    }
+    return placed;
 }
 
 uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,

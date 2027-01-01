@@ -67,7 +67,7 @@ constexpr size_t    kMaxImported2DTextBytes = 4096;            // Per text eleme
 constexpr uint32_t  kMaxPolygonSegments = 512;
 constexpr size_t    kMaxImported2DAssetDefinitions = 32'768;
 constexpr size_t    kMaxImported2DAssetInserts     = 2'000'000;
-constexpr size_t    kMaxImported2DAssetMasters     = 200'000;  // Master elements per definition.
+constexpr size_t    kMaxImported2DAssetMasters     = 1'000'000; // Master elements per definition (covers jumbo XREF blocks).
 constexpr ULONGLONG kImportTimeoutMs   = 180'000;              // Base wall-clock timeout.
 constexpr ULONGLONG kMaxImportTimeoutMs = 1'800'000;           // 30-min cap for multi-hundred-MB files.
 
