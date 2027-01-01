@@ -60,6 +60,11 @@ HATCH_HORIZONTAL = 5
 HATCH_VERTICAL = 6
 HATCH_DOTS = 7
 
+DIM_LINEAR_HORIZONTAL = 0
+DIM_LINEAR_VERTICAL = 1
+DIM_ALIGNED = 2
+DIM_RADIUS = 3
+
 COLOR_BLACK_ABGR = 0xFF000000
 
 Style4 = vk.Style4
@@ -465,7 +470,7 @@ class GeometryBag:
     __slots__ = (
         'lines', 'texts', 'polygons', 'polylines',
         'circles', 'arcs', 'ellipses', 'points',
-        'leaders', 'hatches', 'nurbs',
+        'leaders', 'hatches', 'nurbs', 'dimensions',
     )
 
     def __init__(self):
@@ -480,6 +485,7 @@ class GeometryBag:
         self.leaders = []
         self.hatches = []
         self.nurbs = []
+        self.dimensions = []
 
     def extend(self, other: "GeometryBag") -> None:
         self.lines += other.lines
@@ -493,12 +499,13 @@ class GeometryBag:
         self.leaders += other.leaders
         self.hatches += other.hatches
         self.nurbs += other.nurbs
+        self.dimensions += other.dimensions
 
     def count(self) -> int:
         return (len(self.lines) + len(self.texts) + len(self.polygons) +
                 len(self.polylines) + len(self.circles) + len(self.arcs) +
                 len(self.ellipses) + len(self.points) + len(self.leaders) +
-                len(self.hatches) + len(self.nurbs))
+                len(self.hatches) + len(self.nurbs) + len(self.dimensions))
 
     def empty(self) -> bool:
         return self.count() == 0
@@ -540,6 +547,8 @@ class GeometryBag:
                 for px, py in lp: inc(px, py)
         for cps, _, _, _, _ in self.nurbs:
             for px, py, _ in cps: inc(px, py)
+        for p1x, p1y, p2x, p2y, dlx, dly, _, _, _, _, _ in self.dimensions:
+            inc(p1x, p1y); inc(p2x, p2y); inc(dlx, dly)
         if min_x == math.inf:
             return None
         return min_x, min_y, max_x, max_y
@@ -610,6 +619,26 @@ def transform_geometry(geom: GeometryBag, tx: float, ty: float,
     for cps, ks, deg, cl, st in geom.nurbs:
         ncps = [(*xf(x, y), w) for x, y, w in cps]
         out.nurbs.append((ncps, list(ks), deg, cl, st))
+    rot_deg_mod = abs(math.degrees(rotation_rad)) % 180.0
+    near0 = (rot_deg_mod < 0.01 or abs(rot_deg_mod - 180.0) < 0.01)
+    near90 = abs(rot_deg_mod - 90.0) < 0.01
+    for p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st in geom.dimensions:
+        lp1x, lp1y, lp2x, lp2y = p1x, p1y, p2x, p2y
+        out_kind = kind
+        if kind in (DIM_LINEAR_HORIZONTAL, DIM_LINEAR_VERTICAL):
+            if near90:
+                out_kind = DIM_LINEAR_VERTICAL if kind == DIM_LINEAR_HORIZONTAL else DIM_LINEAR_HORIZONTAL
+            elif not near0:
+                if kind == DIM_LINEAR_HORIZONTAL:
+                    lp2y = lp1y
+                else:
+                    lp2x = lp1x
+                out_kind = DIM_ALIGNED
+        np1x, np1y = xf(lp1x, lp1y)
+        np2x, np2y = xf(lp2x, lp2y)
+        ndlx, ndly = xf(dlx, dly)
+        out.dimensions.append((np1x, np1y, np2x, np2y, ndlx, ndly,
+                               th * height_scale, asz * radius_scale, out_kind, txt, st))
     return out
 
 
@@ -657,6 +686,9 @@ class BagSink:
     def nurbs(self, cps, ks, deg, cl, st):
         self.bag.nurbs.append((cps, ks, deg, cl, st))
 
+    def dimension(self, p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st):
+        self.bag.dimensions.append((p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st))
+
     def extend_bag(self, other: GeometryBag):
         self.bag.extend(other)
 
@@ -668,7 +700,7 @@ class StreamSink:
         'ch', 'min_x', 'min_y', 'max_x', 'max_y',
         'n_lines', 'n_texts', 'n_polygons', 'n_polylines',
         'n_circles', 'n_arcs', 'n_ellipses', 'n_points',
-        'n_leaders', 'n_hatches', 'n_nurbs',
+        'n_leaders', 'n_hatches', 'n_nurbs', 'n_dimensions',
     )
 
     def __init__(self, channel: vk.HostChannel):
@@ -677,7 +709,7 @@ class StreamSink:
         self.max_x = self.max_y = -math.inf
         self.n_lines = self.n_texts = self.n_polygons = self.n_polylines = 0
         self.n_circles = self.n_arcs = self.n_ellipses = self.n_points = 0
-        self.n_leaders = self.n_hatches = self.n_nurbs = 0
+        self.n_leaders = self.n_hatches = self.n_nurbs = self.n_dimensions = 0
 
     def include_point(self, x: float, y: float) -> None:
         if x < self.min_x: self.min_x = x
@@ -767,6 +799,13 @@ class StreamSink:
         self.ch.emit_nurbs(cps, ks, deg, cl, st)
         self.n_nurbs += 1
 
+    def dimension(self, p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st):
+        self.include_point(p1x, p1y)
+        self.include_point(p2x, p2y)
+        self.include_point(dlx, dly)
+        self.ch.emit_dimension(p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st)
+        self.n_dimensions += 1
+
     def extend_bag(self, bag: GeometryBag) -> None:
         for x1, y1, x2, y2, st in bag.lines:
             self.line(x1, y1, x2, y2, st)
@@ -790,11 +829,13 @@ class StreamSink:
             self.hatch(loops, ox, oy, pat, ps, pa, st)
         for cps, ks, deg, cl, st in bag.nurbs:
             self.nurbs(cps, ks, deg, cl, st)
+        for p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st in bag.dimensions:
+            self.dimension(p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st)
 
     def total_plain(self) -> int:
         return (self.n_lines + self.n_texts + self.n_polygons + self.n_polylines +
                 self.n_circles + self.n_arcs + self.n_ellipses + self.n_points +
-                self.n_leaders + self.n_hatches + self.n_nurbs)
+                self.n_leaders + self.n_hatches + self.n_nurbs + self.n_dimensions)
 
 
 # ---------------------------------------------------------------------------
@@ -986,70 +1027,119 @@ class Converter:
         else:
             self.skipped['MTEXT (empty)'] += 1
 
-    def add_dimension(self, e: dxf.Dimension):
-        if e.block_name and self.doc.has_block(e.block_name) and self.depth < MAX_BLOCK_RECURSION_DEPTH:
-            eff_layer = self.inherited_layer if (e.layer == '0' and self.inherited_layer) else (e.layer or '0')
-            eff_byblock = self.layers.explicit_insert_color(e, self.byblock_color)
-            dim_geom = resolve_block_geometry(
-                self.doc, self.layers, e.block_name, self.block_cache,
-                inherited_layer=eff_layer, byblock_color=eff_byblock, depth=self.depth + 1)
-            if not dim_geom.empty():
-                blk = self.doc.get_block(e.block_name)
-                if blk is not None and (blk.base[0] != 0.0 or blk.base[1] != 0.0):
-                    dim_geom = transform_geometry(dim_geom, 0.0, 0.0, blk.base[0], blk.base[1], 1.0, 1.0, 0.0)
-                self.sink.extend_bag(dim_geom)
-                self.imported['DIMENSION'] += 1
-                return
+    def _dim_sizes(self, dim_style_name: str) -> Tuple[float, float]:
+        ds = self.doc.dim_styles.get(dim_style_name)
+        hdr = self.doc.header
+        hdr_scale = hdr.get('$DIMSCALE', 1.0)
+        hdr_scale_f = float(hdr_scale) if isinstance(hdr_scale, (int, float)) and hdr_scale > 0.0 else 1.0
+        dimscale = _style_float(ds, 40, hdr_scale_f)
+        if dimscale <= 0.0:
+            dimscale = hdr_scale_f
+        hdr_txt = hdr.get('$DIMTXT', FALLBACK_TEXT_HEIGHT)
+        hdr_txt_f = float(hdr_txt) if isinstance(hdr_txt, (int, float)) and hdr_txt > 0.0 else FALLBACK_TEXT_HEIGHT
+        hdr_asz = hdr.get('$DIMASZ', 2.5)
+        hdr_asz_f = float(hdr_asz) if isinstance(hdr_asz, (int, float)) and hdr_asz > 0.0 else 2.5
+        text_height = max(1e-3, _style_float(ds, 140, hdr_txt_f) * dimscale)
+        arrow_size = max(1e-3, _style_float(ds, 41, hdr_asz_f) * dimscale)
+        return text_height, arrow_size
 
-        produced = False
-        st = self._style(e)
-        text = self._dimension_text(e)
-        if text:
-            style = self.doc.dim_styles.get(e.dim_style)
-            height = (_style_float(style, 140, FALLBACK_TEXT_HEIGHT) * _style_float(style, 40, 1.0))
-            self.sink.text(e.text_midpoint[0], e.text_midpoint[1], height, 0.0, 4, text, st)
-            produced = True
-        if (e.dim_type & 15) in (0, 1):
-            produced |= self._linear_dimension_lines(e, st)
-        if produced:
-            self.imported['DIMENSION'] += 1
-        else:
-            self.skipped['DIMENSION (no drawable parts)'] += 1
-
-    def _dimension_text(self, e: dxf.Dimension) -> str:
-        if e.text == ' ':
+    def _dimension_text_override(self, e: dxf.Dimension) -> str:
+        raw = e.text
+        if not raw:
             return ''
-        measured = format_measurement(e.measurement)
-        if not e.text.strip():
-            return measured
-        return mtext_plain_text(e.text).replace('<>', measured).strip()
+        if not raw.strip():
+            return ' '  # Explicit AutoCAD text suppression.
+        cleaned = re.sub(r'\\[Xx]', ' ', raw)
+        plain = mtext_plain_text(cleaned).strip()
+        if not plain or plain == '<>':
+            return ''  # Let native Dimension2D compute live distance.
+        if '<>' in plain:
+            measured = format_measurement(e.measurement) if e.measurement > 0.0 else ''
+            plain = plain.replace('<>', measured).strip()
+        return plain
 
-    def _linear_dimension_lines(self, e: dxf.Dimension, st: Style4) -> bool:
-        d10 = (e.defpoint[0], e.defpoint[1])
-        p13 = (e.defpoint2[0], e.defpoint2[1])
-        p14 = (e.defpoint3[0], e.defpoint3[1])
-        if (e.dim_type & 15) == 1:
-            ux, uy = p14[0] - p13[0], p14[1] - p13[1]
-            length = math.hypot(ux, uy)
-            if length < MIN_SEGMENT_LENGTH:
-                return False
-            ux, uy = ux / length, uy / length
-        else:
-            angle = math.radians(e.angle)
-            ux, uy = math.cos(angle), math.sin(angle)
+    def add_dimension(self, e: dxf.Dimension):
+        # Always map DXF DIMENSION natively to Cad2DDimensionRecordCPU (best match per kind).
+        dtype = e.dim_type & 15
+        text_height, arrow_size = self._dim_sizes(e.dim_style)
+        text_override = self._dimension_text_override(e)
+        st = self._style(e)
 
-        def project(p):
-            t = (p[0] - d10[0]) * ux + (p[1] - d10[1]) * uy
-            return (d10[0] + t * ux, d10[1] + t * uy)
+        d10x, d10y = e.defpoint[0], e.defpoint[1]
+        d11x, d11y = e.text_midpoint[0], e.text_midpoint[1]
+        d13x, d13y = e.defpoint2[0], e.defpoint2[1]
+        d14x, d14y = e.defpoint3[0], e.defpoint3[1]
+        d15x, d15y = e.defpoint4[0], e.defpoint4[1]
 
-        e1 = project(p13)
-        e2 = project(p14)
-        added = False
-        for a, b in ((p13, e1), (p14, e2), (e1, e2)):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) >= MIN_SEGMENT_LENGTH:
-                self.sink.line(a[0], a[1], b[0], b[1], st)
-                added = True
-        return added
+        kind = DIM_ALIGNED
+        p1x, p1y, p2x, p2y, dlx, dly = d13x, d13y, d14x, d14y, d10x, d10y
+
+        if dtype == 0:  # Rotated / Linear
+            ang = e.angle % 180.0
+            if ang < 0.01 or ang > 179.99:
+                kind = DIM_LINEAR_HORIZONTAL
+                if abs(p2x - p1x) < MIN_SEGMENT_LENGTH:
+                    self.skipped['DIMENSION (degenerate)'] += 1
+                    return
+            elif abs(ang - 90.0) < 0.01:
+                kind = DIM_LINEAR_VERTICAL
+                if abs(p2y - p1y) < MIN_SEGMENT_LENGTH:
+                    self.skipped['DIMENSION (degenerate)'] += 1
+                    return
+            else:
+                rad = math.radians(e.angle)
+                ux, uy = math.cos(rad), math.sin(rad)
+                proj = (d14x - d13x) * ux + (d14y - d13y) * uy
+                if abs(proj) < MIN_SEGMENT_LENGTH:
+                    self.skipped['DIMENSION (degenerate)'] += 1
+                    return
+                kind = DIM_ALIGNED
+                p2x = d13x + proj * ux
+                p2y = d13y + proj * uy
+        elif dtype == 1:  # Aligned
+            kind = DIM_ALIGNED
+            if math.hypot(p2x - p1x, p2y - p1y) < MIN_SEGMENT_LENGTH:
+                self.skipped['DIMENSION (degenerate)'] += 1
+                return
+        elif dtype == 4:  # Radius
+            kind = DIM_RADIUS
+            p1x, p1y = d10x, d10y
+            p2x, p2y = d15x, d15y
+            dlx, dly = d11x, d11y
+            if math.hypot(p2x - p1x, p2y - p1y) < MIN_SEGMENT_LENGTH:
+                self.skipped['DIMENSION (degenerate)'] += 1
+                return
+        elif dtype == 3:  # Diameter -> best match Aligned across diameter with Ø prefix
+            kind = DIM_ALIGNED
+            p1x, p1y = d10x, d10y
+            p2x, p2y = d15x, d15y
+            dlx, dly = d10x, d10y
+            diam = math.hypot(p2x - p1x, p2y - p1y)
+            if diam < MIN_SEGMENT_LENGTH:
+                self.skipped['DIMENSION (degenerate)'] += 1
+                return
+            if not text_override:
+                text_override = '\u00D8' + format_measurement(e.measurement if e.measurement > 0.0 else diam)
+        elif dtype == 6:  # Ordinate -> best match Linear along ordinate leg
+            kind = DIM_LINEAR_HORIZONTAL if (e.dim_type & 64) else DIM_LINEAR_VERTICAL
+            p1x, p1y, p2x, p2y, dlx, dly = d13x, d13y, d14x, d14y, d14x, d14y
+            if math.hypot(p2x - p1x, p2y - p1y) < MIN_SEGMENT_LENGTH:
+                self.skipped['DIMENSION (degenerate)'] += 1
+                return
+            if not text_override and e.measurement != 0.0:
+                text_override = format_measurement(e.measurement)
+        else:  # Angular (2, 5) -> best match Aligned between defpoints with degree label
+            kind = DIM_ALIGNED
+            if math.hypot(p2x - p1x, p2y - p1y) < MIN_SEGMENT_LENGTH:
+                self.skipped['DIMENSION (degenerate)'] += 1
+                return
+            if not text_override and e.measurement > 0.0:
+                deg = math.degrees(e.measurement) if e.measurement <= 2.0 * math.pi + 1e-6 else e.measurement
+                text_override = format_measurement(deg) + '\u00B0'
+
+        self.sink.dimension(p1x, p1y, p2x, p2y, dlx, dly, text_height, arrow_size,
+                            kind, text_override, st)
+        self.imported['DIMENSION'] += 1
 
     def add_leader(self, e: dxf.Leader):
         clean: List[Tuple[float, float]] = []
@@ -1375,7 +1465,6 @@ def run() -> None:
     fast_max_x = fast_max_y = -math.inf
     _Line = dxf.Line
     _Insert = dxf.Insert
-    _Dimension = dxf.Dimension
     _min_seg_sq = MIN_SEGMENT_LENGTH * MIN_SEGMENT_LENGTH
     _emit_line = channel.emit_line
 
@@ -1415,8 +1504,6 @@ def run() -> None:
             return
         if et is _Insert:
             process_insert(active_doc, entity, allow_defer=True)  # type: ignore[arg-type]
-        elif et is _Dimension and entity.block_name and not active_doc.has_block(entity.block_name):  # type: ignore[union-attr]
-            deferred.append(entity)
         else:
             converter.convert_one(entity)  # type: ignore[union-attr]
 
@@ -1469,7 +1556,7 @@ def run() -> None:
         f"(lines={stream_sink.n_lines}, texts={stream_sink.n_texts}, polygons={stream_sink.n_polygons}, "
         f"polylines={stream_sink.n_polylines}, circles={stream_sink.n_circles}, arcs={stream_sink.n_arcs}, "
         f"ellipses={stream_sink.n_ellipses}, points={stream_sink.n_points}, leaders={stream_sink.n_leaders}, "
-        f"hatches={stream_sink.n_hatches}, nurbs={stream_sink.n_nurbs}), "
+        f"hatches={stream_sink.n_hatches}, nurbs={stream_sink.n_nurbs}, dimensions={stream_sink.n_dimensions}), "
         f"{len(sent_defs)} asset definitions with {total_inserts} instances "
         f"from [{imported_str or 'nothing'}]"
         + (f"; recentered by ({offset_x:.3f}, {offset_y:.3f})"

@@ -57,6 +57,7 @@ constexpr size_t    kMaxImported2DArcs     = 2'000'000;
 constexpr size_t    kMaxImported2DEllipses = 500'000;
 constexpr size_t    kMaxImported2DPoints   = 1'000'000;
 constexpr size_t    kMaxImported2DLeaders  = 500'000;
+constexpr size_t    kMaxImported2DDimensions = 500'000;
 constexpr size_t    kMaxImported2DHatches  = 500'000;
 constexpr size_t    kMaxImported2DHatchLoops = 10'000;
 constexpr size_t    kMaxImported2DNurbs    = 500'000;
@@ -819,6 +820,37 @@ bool DecodeBinaryGeometryFrame(ExtensionBinaryIPC::MsgType type, uint32_t count,
         }
         return off == size;
     }
+    case MsgType::Dimensions: {
+        if (!isAssetMaster && !checkCap(dst.dimensions.size(), count, kMaxImported2DDimensions, "dimension")) return false;
+        ReserveGeometrically(dst.dimensions, count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            WireDimensionHeader h{};
+            if (!ReadPodFromBuffer(data, size, off, h) ||
+                !std::isfinite(h.p1X) || !std::isfinite(h.p1Y) ||
+                !std::isfinite(h.p2X) || !std::isfinite(h.p2Y) ||
+                !std::isfinite(h.dimLineX) || !std::isfinite(h.dimLineY) ||
+                h.kind > 3u || h.textBytes > kMaxImported2DTextBytes ||
+                off + h.textBytes > size) {
+                error = "Worker sent an invalid binary 2D dimension";
+                return false;
+            }
+            ImportedPage2DDimension dim{};
+            dim.p1X = h.p1X; dim.p1Y = h.p1Y;
+            dim.p2X = h.p2X; dim.p2Y = h.p2Y;
+            dim.dimLineX = h.dimLineX; dim.dimLineY = h.dimLineY;
+            dim.textHeightCU = (std::isfinite(h.textHeightCU) && h.textHeightCU > 0.0f) ? h.textHeightCU : 3.5f;
+            dim.arrowSizeCU = (std::isfinite(h.arrowSizeCU) && h.arrowSizeCU > 0.0f) ? h.arrowSizeCU : 2.5f;
+            dim.kind = static_cast<uint8_t>(h.kind);
+            if (h.textBytes > 0) {
+                dim.textOverrideUtf8.assign(reinterpret_cast<const char*>(data + off), h.textBytes);
+                off += h.textBytes;
+            }
+            dim.style = UnpackBinaryStyle(h.style);
+            dst.dimensions.push_back(std::move(dim));
+        }
+        return off == size;
+    }
     default:
         error = "Worker sent an unknown binary 2D geometry frame type";
         return false;
@@ -894,7 +926,7 @@ bool DecodeBinaryAssetInsertsFrame(uint32_t count, const uint8_t* data, size_t s
 size_t CountAssetMasters(const ImportedAsset2DDefinition& def) {
     return def.lines.size() + def.texts.size() + def.polygons.size() + def.polylines.size() +
            def.circles.size() + def.arcs.size() + def.ellipses.size() + def.points.size() +
-           def.leaders.size() + def.hatches.size() + def.nurbs.size();
+           def.leaders.size() + def.hatches.size() + def.nurbs.size() + def.dimensions.size();
 }
 
 } // anonymous namespace
@@ -1189,6 +1221,7 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
         case MsgType::Leaders:
         case MsgType::Hatches:
         case MsgType::Nurbs:
+        case MsgType::Dimensions:
             if (!DecodeBinaryGeometryFrame(msgType, frame.recordCount, payload.data(), payload.size(),
                     false, *content, error)) break;
             continue;
@@ -1295,7 +1328,7 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
                          content->circles.size() + content->arcs.size() +
                          content->ellipses.size() + content->points.size() +
                          content->leaders.size() + content->hatches.size() +
-                         content->nurbs.size();
+                         content->nurbs.size() + content->dimensions.size();
     WriteImportResultMarker(kDxfImporter, "OK: " + std::to_string(content->layers.size()) + " layers, " +
                             std::to_string(content->lines.size()) + " lines, " +
                             std::to_string(content->texts.size()) + " texts, " +
@@ -1308,6 +1341,7 @@ ImportedPage2DContent* RunQueuedDxfImport(uint64_t payloadId, std::string& error
                             std::to_string(content->leaders.size()) + " leaders, " +
                             std::to_string(content->hatches.size()) + " hatches, " +
                             std::to_string(content->nurbs.size()) + " nurbs, " +
+                            std::to_string(content->dimensions.size()) + " dimensions, " +
                             std::to_string(content->assetDefinitions.size()) + " assets (" +
                             std::to_string(content->assetInserts.size()) + " inserts) from " +
                             Utf8FromWide(*path));

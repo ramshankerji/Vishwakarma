@@ -2482,7 +2482,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
               << (content->lines.size() + content->texts.size() + content->polygons.size() +
                   content->polylines.size() + content->circles.size() + content->arcs.size() +
                   content->ellipses.size() + content->points.size() + content->leaders.size() +
-                  content->hatches.size() + content->nurbs.size() +
+                  content->hatches.size() + content->nurbs.size() + content->dimensions.size() +
                   content->assetDefinitions.size() + content->assetInserts.size())
               << " (layers=" << content->layers.size()
               << ", lines=" << content->lines.size() << ", texts=" << content->texts.size()
@@ -2495,6 +2495,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
               << ", leaders=" << content->leaders.size()
               << ", hatches=" << content->hatches.size()
               << ", nurbs=" << content->nurbs.size()
+              << ", dimensions=" << content->dimensions.size()
               << ", assetDefs=" << content->assetDefinitions.size()
               << ", assetInserts=" << content->assetInserts.size()
               << ") -> container " << pageMemoryId << std::endl;
@@ -2512,7 +2513,8 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         content->points.size() * sizeof(Cad2DPointRecordCPU) +
         content->leaders.size() * sizeof(Cad2DLeaderRecordCPU) +
         content->hatches.size() * sizeof(Cad2DHatchRecordCPU) +
-        content->nurbs.size() * sizeof(Cad2DNurbsRecordCPU);
+        content->nurbs.size() * sizeof(Cad2DNurbsRecordCPU) +
+        content->dimensions.size() * sizeof(Cad2DDimensionRecordCPU);
     if (approx2DBytes > 0) {
         cpu.PrecommitPages(myTab->tabNo, ArenaPageType::World2D, approx2DBytes);
     }
@@ -2603,7 +2605,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         content->polygons.size() + content->polylines.size() +
         content->circles.size() + content->arcs.size() + content->ellipses.size() +
         content->points.size() + content->leaders.size() +
-        content->hatches.size() + content->nurbs.size());
+        content->hatches.size() + content->nurbs.size() + content->dimensions.size());
 
     for (const auto& line : content->lines) {
         auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DLineRecordCPU();
@@ -2772,6 +2774,24 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
         importedObjects.push_back({ VishwakarmaStorage::ObjectType::Nurbs2D, record->memoryID, record });
     }
 
+    for (const auto& dim : content->dimensions) {
+        auto* record = new (myTab->tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+        record->memoryIDContainer = pageMemoryId;
+        record->p1X = dim.p1X + dx;
+        record->p1Y = dim.p1Y + dy;
+        record->p2X = dim.p2X + dx;
+        record->p2Y = dim.p2Y + dy;
+        record->dimLineX = dim.dimLineX + dx;
+        record->dimLineY = dim.dimLineY + dy;
+        record->textHeightCU = dim.textHeightCU;
+        record->arrowSizeCU = dim.arrowSizeCU;
+        record->kind = static_cast<Cad2DDimensionKind>(dim.kind <= 3u ? dim.kind : 2u);
+        if (!dim.textOverrideUtf8.empty()) record->setTextOverride(dim.textOverrideUtf8);
+        applyStrokeStyle(record, dim.style);
+        record->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
+        importedObjects.push_back({ VishwakarmaStorage::ObjectType::Dimension2D, record->memoryID, record });
+    }
+
     if (!importedObjects.empty()) {
         {
             std::lock_guard<std::mutex> lock(*myTab->storageObjectsMutex);
@@ -2820,7 +2840,7 @@ static void ImportDxfFileIntoTab(DATASETTAB* myTab, uint64_t payloadId) {
               << content->circles.size() << " circles, " << content->arcs.size() << " arcs, "
               << content->ellipses.size() << " ellipses, " << content->points.size() << " points, "
               << content->leaders.size() << " leaders, " << content->hatches.size() << " hatches, "
-              << content->nurbs.size() << " nurbs, "
+              << content->nurbs.size() << " nurbs, " << content->dimensions.size() << " dimensions, "
               << definitionByKey.size() << " asset definitions and "
               << placedInserts << " inserts in the open Page2D." << std::endl; // Flush: rare event, aids diagnosis.
 

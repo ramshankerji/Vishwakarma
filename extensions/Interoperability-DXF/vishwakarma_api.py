@@ -41,6 +41,7 @@ MSG_ASSET_INSERTS = 14
 MSG_RECENTER_OFFSET = 15
 MSG_LOG = 16
 MSG_RESULT = 17
+MSG_DIMENSIONS = 18
 
 STYLE_FLAG_HAS_COLOR = 1 << 14
 STYLE_FLAG_HAS_STYLE = 1 << 15
@@ -62,6 +63,7 @@ _S_TEXT_HDR = struct.Struct("<2dffIIIIIf")   # 48 B
 _S_LEADER_HDR = struct.Struct("<IIffIIIf")   # 32 B
 _S_HATCH_HDR = struct.Struct("<2dIIffIIIf")  # 48 B
 _S_NURBS_HDR = struct.Struct("<IIIIIIIf")    # 32 B
+_S_DIM_HDR = struct.Struct("<6dffIIIIIf")    # 80 B
 _S_ASSET_DEF = struct.Struct("<II2d")        # 24 B
 _S_ASSET_INS = struct.Struct("<II5d")        # 48 B
 _S_RECENTER = struct.Struct("<2d")           # 16 B
@@ -148,6 +150,8 @@ class HostChannel:
         self._hatch_n = 0
         self._nurbs_buf = bytearray()
         self._nurbs_n = 0
+        self._dim_buf = bytearray()
+        self._dim_n = 0
 
         # Bind hot pack_into functions as attributes for fast CPython dispatch.
         self._pack_line = _S_LINE.pack_into
@@ -350,6 +354,21 @@ class HostChannel:
             self._nurbs_buf.clear()
             self._nurbs_n = 0
 
+    def emit_dimension(self, p1x: float, p1y: float, p2x: float, p2y: float,
+                       dlx: float, dly: float, text_height: float, arrow_size: float,
+                       kind: int, text_override: str, style: Style4) -> None:
+        raw = text_override.encode("utf-8")[:4096] if text_override else b""
+        self._dim_buf += _S_DIM_HDR.pack(
+            p1x, p1y, p2x, p2y, dlx, dly, text_height, arrow_size,
+            kind, len(raw), style[0], style[1], style[2], style[3])
+        if raw:
+            self._dim_buf += raw
+        self._dim_n += 1
+        if self._dim_n >= _VAR_FLUSH_COUNT or len(self._dim_buf) >= _VAR_FLUSH_BYTES:
+            self._write_frame(MSG_DIMENSIONS, self._dim_n, self._dim_buf)
+            self._dim_buf.clear()
+            self._dim_n = 0
+
     def flush_all(self) -> None:
         if self._line_n:
             self._write_frame_slice(MSG_LINES, self._line_n, self._line_buf, self._line_n * 48)
@@ -392,6 +411,10 @@ class HostChannel:
             self._write_frame(MSG_NURBS, self._nurbs_n, self._nurbs_buf)
             self._nurbs_buf.clear()
             self._nurbs_n = 0
+        if self._dim_n:
+            self._write_frame(MSG_DIMENSIONS, self._dim_n, self._dim_buf)
+            self._dim_buf.clear()
+            self._dim_n = 0
         self._out.flush()
 
     # -- Asset2D definition batch sender (reuses the same POD layouts with ASSET_MASTER_FLAG) --
@@ -547,6 +570,23 @@ class HostChannel:
                     cnt = 0
             if cnt:
                 self._write_frame(MSG_NURBS | ASSET_MASTER_FLAG, cnt, buf)
+        if bag.dimensions:
+            buf = bytearray()
+            cnt = 0
+            for p1x, p1y, p2x, p2y, dlx, dly, th, asz, kind, txt, st in bag.dimensions:
+                raw = txt.encode("utf-8")[:4096] if txt else b""
+                buf += _S_DIM_HDR.pack(
+                    p1x, p1y, p2x, p2y, dlx, dly, th, asz,
+                    kind, len(raw), st[0], st[1], st[2], st[3])
+                if raw:
+                    buf += raw
+                cnt += 1
+                if len(buf) >= _VAR_FLUSH_BYTES or cnt >= _VAR_FLUSH_COUNT:
+                    self._write_frame(MSG_DIMENSIONS | ASSET_MASTER_FLAG, cnt, buf)
+                    buf.clear()
+                    cnt = 0
+            if cnt:
+                self._write_frame(MSG_DIMENSIONS | ASSET_MASTER_FLAG, cnt, buf)
 
     # -- Control & metadata frames -----------------------------------------
 

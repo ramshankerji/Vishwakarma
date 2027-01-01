@@ -251,6 +251,7 @@ class Dimension(Entity):
     text_midpoint: Point3 = (0.0, 0.0, 0.0)
     defpoint2: Point3 = (0.0, 0.0, 0.0)
     defpoint3: Point3 = (0.0, 0.0, 0.0)
+    defpoint4: Point3 = (0.0, 0.0, 0.0)
     angle: float = 0.0
 
 
@@ -1377,7 +1378,7 @@ def _parse_mtext(rec: List[Tag]) -> MText:
 def _parse_dimension(rec: List[Tag]) -> Dimension:
     e = Dimension()
     d10x = d10y = d10z = d11x = d11y = d11z = 0.0
-    d13x = d13y = d13z = d14x = d14y = d14z = 0.0
+    d13x = d13y = d13z = d14x = d14y = d14z = d15x = d15y = d15z = 0.0
     for code, value in rec:
         if code == 2:
             e.block_name = value.strip()
@@ -1413,6 +1414,12 @@ def _parse_dimension(rec: List[Tag]) -> Dimension:
             d14y = _f(value)
         elif code == 34:
             d14z = _f(value)
+        elif code == 15:
+            d15x = _f(value)
+        elif code == 25:
+            d15y = _f(value)
+        elif code == 35:
+            d15z = _f(value)
         elif code == 50:
             e.angle = _f(value)
         else:
@@ -1421,6 +1428,7 @@ def _parse_dimension(rec: List[Tag]) -> Dimension:
     e.text_midpoint = (d11x, d11y, d11z)
     e.defpoint2 = (d13x, d13y, d13z)
     e.defpoint3 = (d14x, d14y, d14z)
+    e.defpoint4 = (d15x, d15y, d15z)
     return e
 
 

@@ -39,6 +39,7 @@ enum class MsgType : uint32_t {
     RecenterOffset       = 15,
     Log                  = 16,
     Result               = 17,
+    Dimensions           = 18,
 };
 
 // Host -> Worker stream header (12 B fixed + file_name_utf8[nameBytes] + uint64_t totalFileBytes + raw file bytes).
@@ -195,6 +196,20 @@ struct WireNurbsHeader {
     WireStyle style;
 };
 static_assert(sizeof(WireNurbsHeader) == 32, "WireNurbsHeader must be 32 bytes.");
+
+// Followed by char textOverrideUtf8[textBytes].
+// Python format: '<6dffIIIIIf' (80 B)
+struct WireDimensionHeader {
+    double    p1X, p1Y;
+    double    p2X, p2Y;
+    double    dimLineX, dimLineY;
+    float     textHeightCU;
+    float     arrowSizeCU;
+    uint32_t  kind;       // 0=LinearHorizontal, 1=LinearVertical, 2=Aligned, 3=Radius
+    uint32_t  textBytes;
+    WireStyle style;
+};
+static_assert(sizeof(WireDimensionHeader) == 80, "WireDimensionHeader must be 80 bytes.");
 
 // Asset2DDefinitionBegin payload (24 B). Python format: '<II2d'.
 struct WireAssetDefBegin {

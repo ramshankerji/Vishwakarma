@@ -12592,6 +12592,44 @@ static bool Cad2DInstantiateAssetLocked(DATASETTAB& tab, uint64_t containerMemor
                 member = m;
                 break;
             }
+            case VishwakarmaStorage::ObjectType::Dimension2D: {
+                const auto& r = *static_cast<const Cad2DDimensionRecordCPU*>(src.object);
+                auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+                double lp1x = r.p1X, lp1y = r.p1Y;
+                double lp2x = r.p2X, lp2y = r.p2Y;
+                Cad2DDimensionKind outKind = r.kind;
+                if (r.kind == Cad2DDimensionKind::LinearHorizontal ||
+                    r.kind == Cad2DDimensionKind::LinearVertical) {
+                    const double rotMod = std::fmod(std::abs(rotationDegrees), 180.0);
+                    const bool near0 = (rotMod < 0.01 || std::abs(rotMod - 180.0) < 0.01);
+                    const bool near90 = (std::abs(rotMod - 90.0) < 0.01);
+                    if (near90) {
+                        outKind = (r.kind == Cad2DDimensionKind::LinearHorizontal)
+                            ? Cad2DDimensionKind::LinearVertical
+                            : Cad2DDimensionKind::LinearHorizontal;
+                    } else if (!near0) {
+                        if (r.kind == Cad2DDimensionKind::LinearHorizontal) lp2y = lp1y;
+                        else lp2x = lp1x;
+                        outKind = Cad2DDimensionKind::Aligned;
+                    }
+                }
+                const Cad2DPoint2D p1 = mapPoint(lp1x, lp1y);
+                const Cad2DPoint2D p2 = mapPoint(lp2x, lp2y);
+                const Cad2DPoint2D dl = mapPoint(r.dimLineX, r.dimLineY);
+                m->p1X = p1.x; m->p1Y = p1.y;
+                m->p2X = p2.x; m->p2Y = p2.y;
+                m->dimLineX = dl.x; m->dimLineY = dl.y;
+                m->kind = outKind;
+                m->textHeightCU = (float)((double)r.textHeightCU * absY);
+                m->arrowSizeCU = (float)((double)r.arrowSizeCU * radiusScale);
+                if (!r.textOverride.empty()) m->setTextOverride(r.textOverride.view());
+                m->printThickness = r.printThickness; m->printThicknessMode = r.printThicknessMode;
+                m->lineType = r.lineType; m->layerIndex = r.layerIndex; m->propertyMode = r.propertyMode;
+                m->colorRGBA12 = r.colorRGBA12; m->schemaVersion = r.schemaVersion;
+                needTextRebuild = true;
+                member = m;
+                break;
+            }
             case VishwakarmaStorage::ObjectType::Hatch2D: {
                 const auto& r = *static_cast<const Cad2DHatchRecordCPU*>(src.object);
                 auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DHatchRecordCPU();
@@ -12768,7 +12806,7 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
     if (!tab.cad2d || !tab.storageObjectsMutex) return 0;
     if (src.lines.empty() && src.texts.empty() && src.polygons.empty() && src.polylines.empty() &&
         src.circles.empty() && src.arcs.empty() && src.ellipses.empty() && src.points.empty() &&
-        src.leaders.empty() && src.hatches.empty() && src.nurbs.empty()) {
+        src.leaders.empty() && src.hatches.empty() && src.nurbs.empty() && src.dimensions.empty()) {
         return 0;
     }
 
@@ -12969,6 +13007,21 @@ uint64_t Cad2DCreateAssetDefinitionFromImported(DATASETTAB& tab,
         applyStrokeStyle(m, nurbs.style);
         m->schemaVersion = VishwakarmaStorage::kGeometry2DNurbsSchemaVersion;
         appendLocked(VishwakarmaStorage::ObjectType::Nurbs2D, m);
+    }
+    for (const auto& dim : src.dimensions) {
+        auto* m = new (tab.tabNo, ArenaPageType::World2D) Cad2DDimensionRecordCPU();
+        m->memoryIDGenerator = def->memoryID;
+        m->memoryIDContainer = 0;
+        m->p1X = dim.p1X; m->p1Y = dim.p1Y;
+        m->p2X = dim.p2X; m->p2Y = dim.p2Y;
+        m->dimLineX = dim.dimLineX; m->dimLineY = dim.dimLineY;
+        m->textHeightCU = dim.textHeightCU;
+        m->arrowSizeCU = dim.arrowSizeCU;
+        m->kind = static_cast<Cad2DDimensionKind>(dim.kind <= 3u ? dim.kind : 2u);
+        if (!dim.textOverrideUtf8.empty()) m->setTextOverride(dim.textOverrideUtf8);
+        applyStrokeStyle(m, dim.style);
+        m->schemaVersion = VishwakarmaStorage::kGeometry2DDimensionSchemaVersion;
+        appendLocked(VishwakarmaStorage::ObjectType::Dimension2D, m);
     }
     return def->memoryID;
 }

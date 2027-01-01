@@ -154,6 +154,17 @@ struct ImportedPage2DNurbs {
     ImportedPage2DStyle style;
 };
 
+struct ImportedPage2DDimension {
+    double p1X = 0, p1Y = 0;
+    double p2X = 0, p2Y = 0;
+    double dimLineX = 0, dimLineY = 0;
+    float textHeightCU = 3.5f;
+    float arrowSizeCU = 2.5f;
+    uint8_t kind = 2; // Cad2DDimensionKind: 0=LinearHorizontal, 1=LinearVertical, 2=Aligned, 3=Radius
+    std::string textOverrideUtf8;
+    ImportedPage2DStyle style;
+};
+
 // A 2D asset (DXF "block") definition and its hidden master geometry, in the block's own frame.
 struct ImportedAsset2DDefinition {
     uint32_t key = 0;      // Worker-local id referenced by ImportedAsset2DInsert::key.
@@ -169,6 +180,7 @@ struct ImportedAsset2DDefinition {
     std::vector<ImportedPage2DLeader> leaders;
     std::vector<ImportedPage2DHatch> hatches;
     std::vector<ImportedPage2DNurbs> nurbs;
+    std::vector<ImportedPage2DDimension> dimensions;
 };
 
 struct ImportedAsset2DInsert {
@@ -195,6 +207,7 @@ struct ImportedPage2DContent {
     std::vector<ImportedPage2DLeader> leaders;
     std::vector<ImportedPage2DHatch> hatches;
     std::vector<ImportedPage2DNurbs> nurbs;
+    std::vector<ImportedPage2DDimension> dimensions;
     std::vector<ImportedAsset2DDefinition> assetDefinitions;
     std::vector<ImportedAsset2DInsert> assetInserts;
 };
