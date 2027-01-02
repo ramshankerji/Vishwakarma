@@ -52,26 +52,34 @@ post to `https://mv-server.ramshanker.in/api/logs` (constant `kTelemetryUrl` in
 The origin is never exposed publicly: gunicorn binds to loopback only and the
 Cloudflare tunnel makes outbound-only connections to it. Committed deploy assets
 live in `deploy/` and `gunicorn.conf.py`. Run as a dedicated unprivileged system
-user with the code under `/opt` (read-only) and the database on a writable state
+user with the git checkout at `/home/ram/Desktop/Vishwakarma` (read-only to the
+service under `ProtectHome=read-only`) and the database on a writable state
 directory under `/var/lib`.
 
 ```bash
-sudo apt update && sudo apt install -y python3-venv git
+sudo apt update && sudo apt install -y python3-venv git acl
 
 # Dedicated service account (system user, home on the writable state dir).
 sudo useradd --system --create-home --home-dir /var/lib/mv-telemetry \
     --shell /usr/sbin/nologin mvtelemetry
 
-# Code (stays read-only to the service under ProtectSystem=strict).
-sudo git clone <repo-url> /opt/vishwakarma
-cd /opt/vishwakarma/server
-sudo python3 -m venv venv
-sudo ./venv/bin/pip install -r requirements.txt
+# Code (owned by the desktop user; stays read-only to the service under ProtectHome=read-only).
+git clone https://github.com/ramshankerji/Vishwakarma.git /home/ram/Desktop/Vishwakarma
+cd /home/ram/Desktop/Vishwakarma/server
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
 
 # GPU name table: generated here rather than tracked in git, so it must be written
-# while /opt is still writable - the service itself never can (ProtectSystem=strict).
+# outside the service - the service itself never can (ProtectHome=read-only).
 # Re-run it after a git pull to pick up newly released GPUs.
-sudo python3 api/pci_ids_embedder.py
+python3 api/pci_ids_embedder.py
+
+# Grant mvtelemetry traverse-only access through /home/ram and /home/ram/Desktop
+# (keeping /home/ram at 0700) and read/execute access (plus default ACL for future
+# git pulls) on the repository.
+setfacl -m u:mvtelemetry:--x /home/ram /home/ram/Desktop
+setfacl -R -m u:mvtelemetry:rX /home/ram/Desktop/Vishwakarma
+setfacl -R -d -m u:mvtelemetry:rX /home/ram/Desktop/Vishwakarma
 
 # Root-only env file with the secret and the DB path.
 sudo install -m 600 -o root -g root deploy/mv-telemetry.env.example /etc/mv-telemetry.env
@@ -102,17 +110,17 @@ once the tunnel is up.
 
 ## Upgrading an existing deployment
 
-Pulling new code onto the Pi. Every command runs from `/opt/vishwakarma/server`.
+Pulling new code onto the Pi. Every command runs from `/home/ram/Desktop/Vishwakarma/server`.
 
 ```bash
-sudo git -C /opt/vishwakarma pull
-cd /opt/vishwakarma/server
+git -C /home/ram/Desktop/Vishwakarma pull --ff-only
+cd /home/ram/Desktop/Vishwakarma/server
 
 # Only when requirements.txt changed.
-sudo ./venv/bin/pip install -r requirements.txt
+./venv/bin/pip install -r requirements.txt
 
 # Regenerate the untracked GPU name table (stdlib only, so system python3 is enough).
-sudo python3 api/pci_ids_embedder.py
+python3 api/pci_ids_embedder.py
 
 # Apply migrations. MV_DB_PATH is not optional here: without it Django falls back to
 # BASE_DIR/db.sqlite3 and would migrate a stray empty file instead of the real database.
@@ -155,7 +163,7 @@ cloudflared tunnel route dns mv-server mv-server.ramshanker.in
 
 # Fill in the tunnel id + credentials path, then run cloudflared as a service:
 sudo mkdir -p /etc/cloudflared
-sudo cp /opt/vishwakarma/server/deploy/cloudflared-config.yml.example /etc/cloudflared/config.yml
+sudo cp /home/ram/Desktop/Vishwakarma/server/deploy/cloudflared-config.yml.example /etc/cloudflared/config.yml
 sudo nano /etc/cloudflared/config.yml
 # Paste the JSON file path shown earlier by cloudflare in above file. To save Ctrl+X
 sudo cloudflared service install
