@@ -11,7 +11,7 @@
 struct HINSTANCE__;
 
 constexpr uint32_t VISHWAKARMA_HOST_API_VERSION = 1;
-constexpr uint32_t VW_JANTAR_LAUNCHER_VERSION   = 3;
+constexpr uint32_t VW_JANTAR_LAUNCHER_VERSION   = 4;
 constexpr uint32_t VW_MANTAR_LAUNCHER_VERSION   = 3;
 
 #ifdef VISHWAKARMA_APP_MANTAR
