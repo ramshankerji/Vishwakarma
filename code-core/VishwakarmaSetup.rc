@@ -18,9 +18,10 @@
 #endif
 
 // License texts shown by the installer before installation. Single source of truth is the
-// website content; IDs 203/204 must match SoftwareUpdate.cpp.
+// website content + repository LICENSE.md; IDs 203-205 must match SoftwareUpdate.cpp.
 203 RCDATA "..\\website\\content\\start\\license-privacy.md"
 204 RCDATA "..\\website\\content\\start\\Privacy Policy.md"
+205 RCDATA "..\\LICENSE.md"
 
 // Version resource: exposes version number, git commit hash and build date in
 // Right-click -> Properties -> Details. Macros come from VersionGenerated.h.

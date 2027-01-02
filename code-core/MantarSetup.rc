@@ -19,6 +19,7 @@
 
 203 RCDATA "..\\website\\content\\start\\license-privacy.md"
 204 RCDATA "..\\website\\content\\start\\Privacy Policy.md"
+205 RCDATA "..\\LICENSE.md"
 
 VS_VERSION_INFO VERSIONINFO
   FILEVERSION VW_FILEVERSION

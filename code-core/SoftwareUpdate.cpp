@@ -42,11 +42,8 @@
 #include <wolfssl/wolfcrypt/sha256.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
 
-#ifndef VISHWAKARMA_INSTALLER
 #include <winhttp.h>
 #pragma comment(lib, "Winhttp.lib")
-#endif
-
 #pragma comment(lib, "Advapi32.lib")
 
 namespace fs = std::filesystem;
@@ -131,6 +128,7 @@ static const char* kManifestPublicKeyPem =
 #define IDR_VW_PAYLOAD_ZIP  202
 #define IDR_VW_EULA_MD      203
 #define IDR_VW_PRIVACY_MD   204
+#define IDR_VW_AGPL_MD      205
 
 // ------------------------------------------------------------------ Small helpers
 static std::wstring Utf8ToWide(const std::string& s) {
@@ -159,8 +157,9 @@ static fs::path KnownFolder(REFKNOWNFOLDERID id) {
 
 // Per-app updater state and install dirs under MissionVishwakarma\<App> so Jantar and Mantar
 // stay completely isolated (folder tags, updates, and uninstall never collide), while sharing
-// %LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem.
-static fs::path DataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder / kAppNameW; }
+// %LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem and ImprovementStatistics.db.
+static fs::path SharedDataDir() { return KnownFolder(FOLDERID_LocalAppData) / kCompanyFolder; }
+static fs::path DataDir() { return SharedDataDir() / kAppNameW; }
 static fs::path StagingDir() { return DataDir() / L"Updates"; }
 static fs::path UpdateStatePath() { return DataDir() / L"UpdateState.json"; }
 static fs::path PerUserInstallDir() { return KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder / kAppNameW; }
@@ -175,6 +174,24 @@ static bool SameDirectory(const fs::path& a, const fs::path& b) {
     while (!sa.empty() && (sa.back() == L'\\' || sa.back() == L'/')) sa.pop_back();
     while (!sb.empty() && (sb.back() == L'\\' || sb.back() == L'/')) sb.pop_back();
     return !sa.empty() && _wcsicmp(sa.c_str(), sb.c_str()) == 0;
+}
+
+static bool HasOtherInstalledApps(const fs::path& uninstallingDir) {
+    const fs::path roots[2] = {
+        KnownFolder(FOLDERID_LocalAppData) / L"Programs" / kCompanyFolder,
+        KnownFolder(FOLDERID_ProgramFiles) / kCompanyFolder,
+    };
+    std::error_code ec;
+    for (const fs::path& root : roots) {
+        if (root.empty() || !fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (ec) break;
+            if (!entry.is_directory(ec)) continue;
+            if (SameDirectory(entry.path(), uninstallingDir)) continue;
+            if (!fs::is_empty(entry.path(), ec)) return true;
+        }
+    }
+    return false;
 }
 
 static fs::path CurrentExePath() {
@@ -819,6 +836,423 @@ static void PruneChannelFolders(const fs::path& installDir, const std::string& c
     }
 }
 
+// ------------------------------------------------------------------ Shared HTTPS download & online update
+static std::mutex g_stateMutex;
+
+struct DownloadControl {
+    std::atomic<bool>* cancel = nullptr;
+    void (*onProgress)(uint64_t bytesReadSoFar, void* ctx) = nullptr;
+    void* ctx = nullptr;
+};
+
+struct OnlineUpdateProgress {
+    std::atomic<bool>* cancel = nullptr;
+    void (*onPhase)(const wchar_t* status, const wchar_t* detail, bool indeterminate,
+                    bool showImmediately, bool allowCancel, void* ctx) = nullptr;
+    void (*onDownloadProgress)(uint64_t downloaded, uint64_t total, void* ctx) = nullptr;
+    void* ctx = nullptr;
+};
+
+struct OnlineUpdateResult {
+    bool launcherUpdated = false;
+    bool payloadUpdated = false;
+    bool stageReadyForRestart = false;
+    long long installedVersion = 0;
+};
+
+static bool IsCancelled(const std::atomic<bool>* cancel) {
+    return cancel && cancel->load(std::memory_order_relaxed);
+}
+
+static bool ResolveSystemProxy(HINTERNET session, const std::wstring& url, WINHTTP_PROXY_INFO& info) {
+    ZeroMemory(&info, sizeof(info));
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
+    if (!WinHttpGetIEProxyConfigForCurrentUser(&ie)) return false;
+
+    bool resolved = false;
+    if (ie.fAutoDetect || ie.lpszAutoConfigUrl) {
+        WINHTTP_AUTOPROXY_OPTIONS opt{};
+        opt.dwFlags = (ie.lpszAutoConfigUrl ? WINHTTP_AUTOPROXY_CONFIG_URL : 0) |
+                      (ie.fAutoDetect ? WINHTTP_AUTOPROXY_AUTO_DETECT : 0);
+        opt.dwAutoDetectFlags = ie.fAutoDetect
+            ? (WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A) : 0;
+        opt.lpszAutoConfigUrl = ie.lpszAutoConfigUrl;
+        opt.fAutoLogonIfChallenged = TRUE;
+        if (WinHttpGetProxyForUrl(session, url.c_str(), &opt, &info)) resolved = true;
+    }
+    if (!resolved && ie.lpszProxy) {
+        auto dup = [](LPWSTR s) -> LPWSTR {
+            if (!s) return nullptr;
+            size_t n = (wcslen(s) + 1) * sizeof(wchar_t);
+            LPWSTR d = (LPWSTR)GlobalAlloc(GPTR, n);
+            if (d) memcpy(d, s, n);
+            return d;
+        };
+        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+        info.lpszProxy = dup(ie.lpszProxy);
+        info.lpszProxyBypass = dup(ie.lpszProxyBypass);
+        resolved = info.lpszProxy != nullptr;
+    }
+    if (ie.lpszAutoConfigUrl) GlobalFree(ie.lpszAutoConfigUrl);
+    if (ie.lpszProxy) GlobalFree(ie.lpszProxy);
+    if (ie.lpszProxyBypass) GlobalFree(ie.lpszProxyBypass);
+    return resolved;
+}
+
+static bool HttpGet(const std::wstring& url, std::string& out, const fs::path* toFile,
+                    const DownloadControl* dl = nullptr) {
+    out.clear();
+    if (dl && IsCancelled(dl->cancel)) return false;
+
+    URL_COMPONENTS uc{ sizeof(uc) };
+    wchar_t host[256]{}, path[2048]{};
+    uc.lpszHostName = host; uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 2047;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return false;
+
+    bool ok = false;
+    HINTERNET session = WinHttpOpen(L"VishwakarmaUpdater/2", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (session) {
+        // Short connect timeout so offline / firewalled installs fail fast instead of hanging.
+        if (toFile) WinHttpSetTimeouts(session, 5000, 5000, 15000, 30000);
+        else        WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
+    }
+    HINTERNET connect = session ? WinHttpConnect(session, host, uc.nPort, 0) : nullptr;
+    HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr,
+                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                      (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0)
+                                : nullptr;
+    if (request) {
+        WINHTTP_PROXY_INFO proxyInfo{};
+        if (ResolveSystemProxy(session, url, proxyInfo)) {
+            WinHttpSetOption(request, WINHTTP_OPTION_PROXY, &proxyInfo, sizeof(proxyInfo));
+            if (proxyInfo.lpszProxy) GlobalFree(proxyInfo.lpszProxy);
+            if (proxyInfo.lpszProxyBypass) GlobalFree(proxyInfo.lpszProxyBypass);
+        }
+        DWORD autoLogon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW;
+        WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &autoLogon, sizeof(autoLogon));
+    }
+    if (request && !(dl && IsCancelled(dl->cancel)) &&
+        WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        !(dl && IsCancelled(dl->cancel)) &&
+        WinHttpReceiveResponse(request, nullptr)) {
+        DWORD status = 0, statusSize = sizeof(status);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200) {
+            std::ofstream file;
+            if (toFile) {
+                file.open(*toFile, std::ios::binary | std::ios::trunc);
+                if (!file) status = 0;
+            }
+            std::vector<char> buf(32768);
+            uint64_t totalRead = 0;
+            ok = (status == 200);
+            while (ok) {
+                if (dl && IsCancelled(dl->cancel)) { ok = false; break; }
+                DWORD read = 0;
+                if (!WinHttpReadData(request, buf.data(), (DWORD)buf.size(), &read)) {
+                    ok = false;
+                    break;
+                }
+                if (read == 0) break;
+                if (toFile) {
+                    file.write(buf.data(), read);
+                    ok = file.good();
+                } else {
+                    out.append(buf.data(), read);
+                }
+                totalRead += read;
+                if (ok && dl && dl->onProgress) dl->onProgress(totalRead, dl->ctx);
+            }
+            if (toFile && file.is_open()) {
+                file.flush();
+                if (!file.good()) ok = false;
+                file.close();
+            }
+        }
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connect) WinHttpCloseHandle(connect);
+    if (session) WinHttpCloseHandle(session);
+    return ok;
+}
+
+static bool TrySelfUpdateLauncher(const fs::path& installDir, const ManifestLauncher& ml,
+                                  long long currentLauncherVersion,
+                                  const DownloadControl* dl = nullptr) {
+    if (!ml.present || ml.version <= currentLauncherVersion) return false;
+
+    std::error_code ec;
+    fs::path exe = installDir / kAppExeName;
+    fs::path exeNew = installDir / kAppExeNew;
+    fs::path exeOld = installDir / kAppExeOld;
+
+    // Already swapped onto disk during an earlier background tick of this same running session.
+    if (Sha256HexOfFile(exe) == ml.sha256) return true;
+
+    // Download directly to same volume so MoveFileExW is atomic; fails cleanly if dir is read-only.
+    std::string unused;
+    if (!HttpGet(Utf8ToWide(ml.url), unused, &exeNew, dl)) {
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    if ((long long)fs::file_size(exeNew, ec) != ml.size || Sha256HexOfFile(exeNew) != ml.sha256) {
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    fs::remove(exeOld, ec);
+    if (!MoveFileExW(exe.c_str(), exeOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
+        fs::remove(exeNew, ec);
+        return false;
+    }
+    return true;
+}
+
+static void CheckAndApplyOnlineUpdate(const fs::path& installDir,
+                                      long long currentLauncherVersion,
+                                      long long runningVersion,
+                                      const std::string& runningChannel,
+                                      const std::string& runningFolderTag,
+                                      const OnlineUpdateProgress* progress,
+                                      OnlineUpdateResult* outResult) {
+    if (outResult) *outResult = OnlineUpdateResult{};
+
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, kUpdaterLockName);
+    if (!mutex) return;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return; }
+
+    struct OffsetProgressCtx {
+        const OnlineUpdateProgress* progress = nullptr;
+        uint64_t baseBytes = 0;
+        uint64_t totalBytes = 0;
+    };
+    auto forwardProgress = [](uint64_t bytesRead, void* rawCtx) {
+        auto* c = static_cast<OffsetProgressCtx*>(rawCtx);
+        if (c && c->progress && c->progress->onDownloadProgress) {
+            c->progress->onDownloadProgress(c->baseBytes + bytesRead, c->totalBytes, c->progress->ctx);
+        }
+    };
+
+    auto notifyPhase = [&](const wchar_t* status, const wchar_t* detail, bool indeterminate,
+                           bool showImmediately, bool allowCancel) {
+        if (progress && progress->onPhase) {
+            progress->onPhase(status, detail, indeterminate, showImmediately, allowCancel, progress->ctx);
+        }
+    };
+
+    do {
+        UpdateState state;
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            state = LoadUpdateState();
+        }
+        const std::string channel = IsValidChannel(state.activeChannel) ? state.activeChannel : kChannelStable;
+        const wchar_t* manifestUrl = (channel == kChannelBetaTest) ? kBetaManifestUrl : kStableManifestUrl;
+        const wchar_t* sigUrl      = (channel == kChannelBetaTest) ? kBetaManifestSigUrl : kStableManifestSigUrl;
+
+        notifyPhase(L"Checking for latest update...", L"Connecting to update server...", true, false, true);
+
+        DownloadControl metaDl{};
+        metaDl.cancel = progress ? progress->cancel : nullptr;
+
+        std::string manifestBytes, sigBytes;
+        if (!HttpGet(manifestUrl, manifestBytes, nullptr, &metaDl)) break;
+        if (!HttpGet(sigUrl, sigBytes, nullptr, &metaDl)) break;
+        if (progress && IsCancelled(progress->cancel)) break;
+
+        ParsedManifest parsed;
+        if (!ParseSignedManifest(manifestBytes, sigBytes, channel, true /*requireUnexpired*/,
+                                 true /*requireSignature*/, parsed)) break;
+
+        ChannelState& chState = state.ForChannel(channel);
+        if (parsed.manifestSequence < chState.lastAcceptedManifestSequence) break; // Rollback guard.
+
+        long long highestInstalledForChannel = 0;
+        for (const auto& cand : DiscoverVerifiedFolders(installDir, channel, chState.lastRejectedBadVersion)) {
+            highestInstalledForChannel = (std::max)(highestInstalledForChannel, cand.parsed.release.version);
+        }
+        const long long baselineVersion = (runningChannel == channel)
+            ? (std::max)(runningVersion, highestInstalledForChannel)
+            : highestInstalledForChannel;
+
+        const bool wantLauncherCheck = parsed.launcher.present && parsed.launcher.version > currentLauncherVersion;
+        const bool needLauncherDownload = wantLauncherCheck &&
+            Sha256HexOfFile(installDir / kAppExeName) != parsed.launcher.sha256;
+        const long long potentialLauncherVersion = wantLauncherCheck ? parsed.launcher.version : currentLauncherVersion;
+
+        const long long newVersion = parsed.release.version;
+        const fs::path targetDir = installDir / Utf8ToWide(parsed.release.folderTag);
+
+        std::error_code ec;
+        fs::path zipPath = StagingDir() / Utf8ToWide(parsed.release.fileName);
+        const bool payloadEligible =
+            parsed.release.minLauncherVersion <= potentialLauncherVersion &&
+            newVersion != chState.lastRejectedBadVersion &&
+            !IsVersionBlocked(manifestBytes, newVersion) &&
+            !(runningChannel == channel && runningVersion > 0 && runningVersion < parsed.release.minUpdateFromVersion) &&
+            !(newVersion <= baselineVersion && fs::exists(targetDir, ec)) &&
+            !parsed.release.url.empty() && !parsed.release.fileName.empty() &&
+            parsed.release.size > 0 && IsLowerHex(parsed.release.sha256, 64);
+
+        const bool zipReady = payloadEligible &&
+            fs::exists(zipPath, ec) &&
+            (long long)fs::file_size(zipPath, ec) == parsed.release.size &&
+            Sha256HexOfFile(zipPath) == parsed.release.sha256;
+        const bool needPayloadDownload = payloadEligible && !zipReady;
+
+        const uint64_t totalDownloadBytes =
+            (needLauncherDownload ? (uint64_t)parsed.launcher.size : 0ULL) +
+            (needPayloadDownload ? (uint64_t)parsed.release.size : 0ULL);
+        uint64_t completedDownloadBytes = 0;
+
+        // Persistent launcher self-update (runs before minLauncherVersion gate).
+        long long effectiveLauncherVersion = currentLauncherVersion;
+        bool launcherUpdated = false;
+        if (wantLauncherCheck) {
+            OffsetProgressCtx opCtx{ progress, completedDownloadBytes, totalDownloadBytes };
+            DownloadControl dl{};
+            dl.cancel = progress ? progress->cancel : nullptr;
+            if (needLauncherDownload && progress && totalDownloadBytes > 0) {
+                notifyPhase(L"Downloading latest update...", L"", false, true, true);
+                if (progress->onDownloadProgress)
+                    progress->onDownloadProgress(completedDownloadBytes, totalDownloadBytes, progress->ctx);
+                dl.onProgress = forwardProgress;
+                dl.ctx = &opCtx;
+            }
+            if (TrySelfUpdateLauncher(installDir, parsed.launcher, currentLauncherVersion, &dl)) {
+                effectiveLauncherVersion = parsed.launcher.version;
+                launcherUpdated = true;
+                if (outResult) outResult->launcherUpdated = true;
+                if (needLauncherDownload) completedDownloadBytes += (uint64_t)parsed.launcher.size;
+            }
+            if (progress && IsCancelled(progress->cancel)) break;
+        }
+        if (parsed.release.minLauncherVersion > effectiveLauncherVersion) break;
+
+        if (newVersion == chState.lastRejectedBadVersion) break;
+        if (IsVersionBlocked(manifestBytes, newVersion)) break;
+
+        if (runningChannel == channel && runningVersion > 0 && runningVersion < parsed.release.minUpdateFromVersion)
+            break;
+
+        if (newVersion <= baselineVersion && fs::exists(targetDir, ec)) {
+            if (parsed.manifestSequence > chState.lastAcceptedManifestSequence) {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                UpdateState fresh = LoadUpdateState();
+                fresh.ForChannel(channel).lastAcceptedManifestSequence = parsed.manifestSequence;
+                SaveUpdateState(fresh);
+            }
+            if ((runningChannel == channel && highestInstalledForChannel > runningVersion) ||
+                (runningChannel != channel && highestInstalledForChannel > 0) || launcherUpdated) {
+                if (outResult) outResult->stageReadyForRestart = true;
+            }
+            break;
+        }
+
+        if (parsed.release.url.empty() || parsed.release.fileName.empty() ||
+            parsed.release.size <= 0 || !IsLowerHex(parsed.release.sha256, 64)) break;
+
+        fs::create_directories(StagingDir(), ec);
+
+        if (!zipReady) {
+            OffsetProgressCtx opCtx{ progress, completedDownloadBytes, totalDownloadBytes };
+            DownloadControl dl{};
+            dl.cancel = progress ? progress->cancel : nullptr;
+            if (progress && totalDownloadBytes > 0) {
+                notifyPhase(L"Downloading latest update...", L"", false, true, true);
+                if (progress->onDownloadProgress)
+                    progress->onDownloadProgress(completedDownloadBytes, totalDownloadBytes, progress->ctx);
+                dl.onProgress = forwardProgress;
+                dl.ctx = &opCtx;
+            }
+            std::string unused;
+            if (!HttpGet(Utf8ToWide(parsed.release.url), unused, &zipPath, &dl)) {
+                fs::remove(zipPath, ec);
+                break;
+            }
+            if ((long long)fs::file_size(zipPath, ec) != parsed.release.size ||
+                Sha256HexOfFile(zipPath) != parsed.release.sha256) {
+                fs::remove(zipPath, ec);
+                break;
+            }
+            completedDownloadBytes += (uint64_t)parsed.release.size;
+            if (progress && progress->onDownloadProgress && totalDownloadBytes > 0) {
+                progress->onDownloadProgress(totalDownloadBytes, totalDownloadBytes, progress->ctx);
+            }
+        }
+        if (progress && IsCancelled(progress->cancel)) break;
+
+        notifyPhase(L"Installing latest update...", L"Verifying and extracting files...",
+                    totalDownloadBytes == 0, true, false);
+
+        fs::path stagingDir = installDir / (Utf8ToWide(parsed.release.folderTag) + L".staging");
+        fs::remove_all(stagingDir, ec);
+        std::wstring extractErr;
+        if (!ExtractZipFileToDir(zipPath, stagingDir, extractErr)) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        fs::remove(zipPath, ec);
+
+        if (Sha256HexOfFile(stagingDir / kCoreDllName) != parsed.release.coreDllSha256) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        if (kWorkerExeName && Sha256HexOfFile(stagingDir / kWorkerExeName) != parsed.release.workerExeSha256) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+        if (!WriteFileBytes(stagingDir / kReleaseJsonName, manifestBytes.data(), manifestBytes.size()) ||
+            !WriteFileBytes(stagingDir / kReleaseSigName, sigBytes.data(), sigBytes.size())) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+
+        if (fs::exists(targetDir, ec)) {
+            if (parsed.release.folderTag == runningFolderTag) {
+                fs::remove_all(stagingDir, ec);
+                break;
+            }
+            fs::remove_all(targetDir, ec);
+        }
+        if (!MoveFileExW(stagingDir.c_str(), targetDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            fs::remove_all(stagingDir, ec);
+            break;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            UpdateState fresh = LoadUpdateState();
+            ChannelState& freshCh = fresh.ForChannel(channel);
+            freshCh.lastAcceptedManifestSequence = parsed.manifestSequence;
+            freshCh.lastInstalledVersion = newVersion;
+            SaveUpdateState(fresh);
+        }
+
+        PruneChannelFolders(installDir, channel,
+                            (runningChannel == channel) ? runningFolderTag : parsed.release.folderTag);
+
+        if (outResult) {
+            outResult->payloadUpdated = true;
+            outResult->installedVersion = newVersion;
+            if (runningVersion > 0 || runningChannel != channel) {
+                outResult->stageReadyForRestart = true;
+            }
+        }
+    } while (false);
+
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+}
+
 #ifdef VISHWAKARMA_INSTALLER
 // =================================================================================
 // OFFLINE FAT INSTALLER : compiled into JantarSetup.exe and MantarSetup.exe
@@ -845,21 +1279,360 @@ static std::string StripFrontMatter(const std::string& md) {
     return newline == std::string::npos ? "" : md.substr(newline + 1);
 }
 
+static std::string TrimEdgeNewlines(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == '\r' || s[start] == '\n')) start++;
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == '\r' || s[end - 1] == '\n')) end--;
+    return s.substr(start, end - start);
+}
+
+static std::string NormalizeCrlf(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 256);
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) out += '\r';
+        out += s[i];
+    }
+    return out;
+}
+
 static std::atomic<int> g_licenseDecision = 0; // 0 = undecided, 1 = accept, -1 = reject.
-#define IDC_VW_ACCEPT 301
-#define IDC_VW_REJECT 302
+#define IDC_VW_ACCEPT         301
+#define IDC_VW_REJECT         302
+#define WM_VW_LICENSE_SCROLL  (WM_APP + 10)
+#define IDT_VW_LICENSE_POLL   10
+
+struct LicenseDialogState {
+    HWND hWnd = nullptr;
+    HWND edit = nullptr;
+    HWND acceptBtn = nullptr;
+    HWND rejectBtn = nullptr;
+    WNDPROC origEditProc = nullptr;
+    HFONT uiFont = nullptr;
+    HFONT boldFont = nullptr;
+    HFONT titleFont = nullptr;
+    HFONT monoFont = nullptr;
+    HICON headerIcon = nullptr;
+    int dpiScale = 96;
+
+    int headerH = 0;
+    int margin = 0;
+    int sideW = 0;
+    int bodyTop = 0;
+    int bodyBottom = 0;
+    int footerTop = 0;
+
+    int totalLines = 1;
+    int maxTopLine = 0;
+    int firstVisLine = 0;
+    int sectionLine[3] = { 0, 0, 0 };
+    double sectionFrac[3] = { 0.0, 0.1, 0.8 };
+    RECT sectionHitRect[3]{};
+    double scrollFrac = 0.0;
+    int scrollPct = 0;
+    int activeSection = 0;
+    bool reachedBottom = false;
+};
+
+static void UpdateLicenseScrollState(LicenseDialogState* st) {
+    if (!st || !st->edit) return;
+
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
+    const BOOL hasSi = GetScrollInfo(st->edit, SB_VERT, &si);
+    const int totalLines = (std::max)(1, (int)SendMessageW(st->edit, EM_GETLINECOUNT, 0, 0));
+    const int firstVis = (int)SendMessageW(st->edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+
+    int pageLines = (hasSi && si.nPage > 0) ? (int)si.nPage : 1;
+    int maxTop = totalLines - pageLines;
+    if (hasSi && si.nPage > 0) {
+        int siMaxTop = (si.nMax - si.nMin + 1) - (int)si.nPage;
+        if (siMaxTop >= 0) maxTop = siMaxTop;
+    }
+    if (maxTop < 0) maxTop = 0;
+
+    const int clampedPos = (std::min)((std::max)(firstVis, 0), maxTop);
+    double frac = (maxTop > 0) ? ((double)clampedPos / (double)maxTop) : 1.0;
+    int pct = (maxTop > 0) ? (int)((clampedPos * 100LL) / maxTop) : 100;
+    if (clampedPos >= maxTop) {
+        frac = 1.0;
+        pct = 100;
+    }
+
+    int active = 0;
+    const int probeLine = clampedPos + pageLines / 3;
+    if (clampedPos >= maxTop || probeLine >= st->sectionLine[2]) active = 2;
+    else if (probeLine >= st->sectionLine[1]) active = 1;
+
+    const bool newlyReached = (!st->reachedBottom && clampedPos >= maxTop);
+    const bool changed = (firstVis != st->firstVisLine) || (pct != st->scrollPct) ||
+                         (active != st->activeSection) || newlyReached ||
+                         (totalLines != st->totalLines) || (maxTop != st->maxTopLine);
+
+    st->totalLines = totalLines;
+    st->maxTopLine = maxTop;
+    st->firstVisLine = firstVis;
+    st->scrollFrac = frac;
+    st->scrollPct = pct;
+    st->activeSection = active;
+    if (newlyReached) {
+        st->reachedBottom = true;
+        if (st->acceptBtn) EnableWindow(st->acceptBtn, TRUE);
+    }
+
+    if (changed && st->hWnd) {
+        RECT sideRect{ 0, st->headerH, st->margin + st->sideW + 4, st->footerTop };
+        InvalidateRect(st->hWnd, &sideRect, FALSE);
+        if (newlyReached) {
+            RECT client{};
+            GetClientRect(st->hWnd, &client);
+            RECT footerRect{ 0, st->footerTop, client.right, client.bottom };
+            InvalidateRect(st->hWnd, &footerRect, FALSE);
+        }
+    }
+}
+
+static LRESULT CALLBACK LicenseEditSubclassProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<LicenseDialogState*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+    LRESULT res = (st && st->origEditProc)
+        ? CallWindowProcW(st->origEditProc, hWnd, message, wParam, lParam)
+        : DefWindowProcW(hWnd, message, wParam, lParam);
+    if (st && st->hWnd) {
+        switch (message) {
+        case WM_VSCROLL:
+        case WM_MOUSEWHEEL:
+        case WM_KEYUP:
+        case WM_KEYDOWN:
+        case WM_LBUTTONUP:
+            PostMessageW(st->hWnd, WM_VW_LICENSE_SCROLL, 0, 0);
+            break;
+        }
+    }
+    return res;
+}
 
 static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<LicenseDialogState*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
     switch (message) {
+    case WM_NCCREATE: {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    case WM_CTLCOLORSTATIC:
+        if (st && (HWND)lParam == st->edit) {
+            HDC editDc = reinterpret_cast<HDC>(wParam);
+            SetBkColor(editDc, RGB(255, 255, 255));
+            SetTextColor(editDc, RGB(16, 16, 16));
+            return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
+        }
+        break;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_TIMER:
+        if (wParam == IDT_VW_LICENSE_POLL && st) {
+            UpdateLicenseScrollState(st);
+            return 0;
+        }
+        break;
+    case WM_VW_LICENSE_SCROLL:
+        if (st) UpdateLicenseScrollState(st);
+        return 0;
+    case WM_SETCURSOR:
+        if (st && LOWORD(lParam) == HTCLIENT) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(hWnd, &pt);
+            for (int i = 0; i < 3; ++i) {
+                if (PtInRect(&st->sectionHitRect[i], pt)) {
+                    SetCursor(LoadCursor(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            }
+        }
+        break;
+    case WM_LBUTTONDOWN:
+        if (st && st->edit) {
+            POINT pt{ (short)LOWORD(lParam), (short)HIWORD(lParam) };
+            for (int i = 0; i < 3; ++i) {
+                if (PtInRect(&st->sectionHitRect[i], pt)) {
+                    const int cur = (int)SendMessageW(st->edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+                    SendMessageW(st->edit, EM_LINESCROLL, 0, st->sectionLine[i] - cur);
+                    UpdateLicenseScrollState(st);
+                    SetFocus(st->edit);
+                    return 0;
+                }
+            }
+        }
+        break;
     case WM_COMMAND:
-        if (LOWORD(wParam) == IDC_VW_ACCEPT) { g_licenseDecision = 1; DestroyWindow(hWnd); return 0; }
-        if (LOWORD(wParam) == IDC_VW_REJECT) { g_licenseDecision = -1; DestroyWindow(hWnd); return 0; }
+        if (LOWORD(wParam) == IDC_VW_ACCEPT) {
+            if (st && !st->reachedBottom) return 0;
+            g_licenseDecision = 1;
+            DestroyWindow(hWnd);
+            return 0;
+        }
+        if (LOWORD(wParam) == IDC_VW_REJECT) {
+            g_licenseDecision = -1;
+            DestroyWindow(hWnd);
+            return 0;
+        }
+        if (HIWORD(wParam) == EN_VSCROLL && st) {
+            UpdateLicenseScrollState(st);
+            return 0;
+        }
         break;
     case WM_CLOSE:
         g_licenseDecision = -1;
         DestroyWindow(hWnd);
         return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hWnd, &ps);
+        if (st) {
+            RECT client{};
+            GetClientRect(hWnd, &client);
+            const int cw = client.right - client.left;
+            const int ch = client.bottom - client.top;
+
+            HDC memDC = CreateCompatibleDC(hdc);
+            HBITMAP memBmp = CreateCompatibleBitmap(hdc, cw > 0 ? cw : 1, ch > 0 ? ch : 1);
+            HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
+
+            auto px = [scale = st->dpiScale](int logical) { return logical * scale / 96; };
+
+            // Main dialog surface
+            HBRUSH bodyBrush = CreateSolidBrush(GetSysColor(COLOR_BTNFACE));
+            FillRect(memDC, &client, bodyBrush);
+            DeleteObject(bodyBrush);
+
+            // Top white header banner (matching standard Windows setup header)
+            RECT headerRect{ 0, 0, cw, st->headerH };
+            HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+            FillRect(memDC, &headerRect, whiteBrush);
+            DeleteObject(whiteBrush);
+
+            HBRUSH sepBrush = CreateSolidBrush(RGB(205, 205, 205));
+            RECT headerLine{ 0, st->headerH - 1, cw, st->headerH };
+            FillRect(memDC, &headerLine, sepBrush);
+            RECT footerLine{ 0, st->footerTop, cw, st->footerTop + 1 };
+            FillRect(memDC, &footerLine, sepBrush);
+
+            SetBkMode(memDC, TRANSPARENT);
+            const int iconSz = px(42);
+            const int textRight = cw - px(24) - iconSz;
+
+            HGDIOBJ oldFont = SelectObject(memDC, st->titleFont);
+            SetTextColor(memDC, RGB(16, 16, 16));
+            RECT titleRect{ px(20), px(10), textRight, px(30) };
+            DrawTextW(memDC, L"Information", -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(memDC, st->uiFont);
+            SetTextColor(memDC, RGB(45, 45, 45));
+            RECT subRect{ px(34), px(31), textRight, px(52) };
+            DrawTextW(memDC, L"Please read the information below before continuing.", -1, &subRect,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            if (st->headerIcon) {
+                DrawIconEx(memDC, cw - px(18) - iconSz, (st->headerH - iconSz) / 2,
+                           st->headerIcon, iconSz, iconSz, 0, nullptr, DI_NORMAL);
+            }
+
+            // Left scroll-position sidebar
+            const int trackX = st->margin + px(2);
+            const int trackW = px(9);
+            const int trackTop = st->bodyTop + px(2);
+            const int trackBottom = st->bodyBottom - px(24);
+
+            RECT trackOuter{ trackX, trackTop, trackX + trackW, trackBottom };
+            HBRUSH trackBg = CreateSolidBrush(RGB(224, 224, 224));
+            const COLORREF accentColor = st->reachedBottom ? RGB(16, 124, 16) : RGB(0, 103, 192);
+            HBRUSH fillBrush = CreateSolidBrush(accentColor);
+            FillRect(memDC, &trackOuter, sepBrush);
+            RECT trackInner{ trackOuter.left + 1, trackOuter.top + 1, trackOuter.right - 1, trackOuter.bottom - 1 };
+            FillRect(memDC, &trackInner, trackBg);
+
+            const int innerH = (std::max)(1, (int)(trackInner.bottom - trackInner.top));
+            int fillH = (int)(st->scrollFrac * (double)innerH + 0.5);
+            if (fillH < px(4) && st->scrollFrac >= 0.0) fillH = (std::min)(innerH, px(4));
+            if (fillH > innerH) fillH = innerH;
+            RECT fillRect{ trackInner.left, trackInner.top, trackInner.right, trackInner.top + fillH };
+            FillRect(memDC, &fillRect, fillBrush);
+
+            // Section tick markers + clickable section labels aligned along the scroll track
+            static const wchar_t* kSectionTitles[3] = {
+                L"1. Introduction",
+                L"2. AGPLv3+ License",
+                L"3. Privacy Notice"
+            };
+            const int labelX = trackX + trackW + px(9);
+            const int labelRight = st->margin + st->sideW - px(2);
+            const int labelH = px(20);
+            const int minGap = px(24);
+
+            int labelY[3];
+            for (int i = 0; i < 3; ++i) {
+                int yTick = trackInner.top + (int)(st->sectionFrac[i] * (double)(innerH - 1));
+                if (i > 0) {
+                    RECT tickR{ trackOuter.left - px(2), yTick, trackOuter.right + px(2), yTick + 1 };
+                    FillRect(memDC, &tickR, sepBrush);
+                }
+                labelY[i] = yTick - labelH / 3;
+                if (labelY[i] < trackTop) labelY[i] = trackTop;
+                if (labelY[i] > trackBottom - labelH) labelY[i] = trackBottom - labelH;
+            }
+            for (int i = 1; i < 3; ++i) {
+                if (labelY[i] < labelY[i - 1] + minGap) labelY[i] = labelY[i - 1] + minGap;
+            }
+            for (int i = 2; i >= 0; --i) {
+                int maxY = (i == 2) ? (trackBottom - labelH) : (labelY[i + 1] - minGap);
+                if (labelY[i] > maxY) labelY[i] = maxY;
+            }
+
+            for (int i = 0; i < 3; ++i) {
+                RECT lr{ labelX, labelY[i], labelRight, labelY[i] + labelH };
+                st->sectionHitRect[i] = lr;
+                const bool isActive = (st->activeSection == i);
+                SelectObject(memDC, isActive ? st->boldFont : st->uiFont);
+                SetTextColor(memDC, isActive ? accentColor : RGB(80, 80, 80));
+                DrawTextW(memDC, kSectionTitles[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+
+            // Percentage readout at bottom of sidebar
+            SelectObject(memDC, st->reachedBottom ? st->boldFont : st->uiFont);
+            SetTextColor(memDC, st->reachedBottom ? RGB(16, 124, 16) : RGB(80, 80, 80));
+            std::wstring pctText = st->reachedBottom
+                ? L"100% (Read)"
+                : (L"Scroll: " + std::to_wstring(st->scrollPct) + L"%");
+            RECT pctRect{ trackX, trackBottom + px(5), labelRight, st->bodyBottom };
+            DrawTextW(memDC, pctText.c_str(), -1, &pctRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            // Footer helper text on left of Accept / Reject buttons
+            SelectObject(memDC, st->uiFont);
+            SetTextColor(memDC, st->reachedBottom ? GetSysColor(COLOR_BTNTEXT) : RGB(95, 95, 95));
+            const wchar_t* footerHint = st->reachedBottom
+                ? L"Click Accept to proceed with Setup, or Reject to cancel."
+                : L"Scroll to the bottom to enable Accept.";
+            RECT hintRect{ st->margin, st->footerTop + px(1), cw - st->margin - px(256), ch };
+            DrawTextW(memDC, footerHint, -1, &hintRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            DeleteObject(fillBrush);
+            DeleteObject(trackBg);
+            DeleteObject(sepBrush);
+
+            SelectObject(memDC, oldFont);
+            BitBlt(hdc, 0, 0, cw, ch, memDC, 0, 0, SRCCOPY);
+            SelectObject(memDC, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDC);
+        }
+        EndPaint(hWnd, &ps);
+        return 0;
+    }
     case WM_DESTROY:
+        KillTimer(hWnd, IDT_VW_LICENSE_POLL);
         PostQuitMessage(0);
         return 0;
     }
@@ -867,76 +1640,151 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
 }
 
 static bool ShowLicenseAgreementDialog() {
-    std::string text = "LICENSE & PRIVACY NOTICE\r\n\r\n"
-        + StripFrontMatter(LoadResourceBytes(IDR_VW_EULA_MD))
-        + "\r\n\r\n========================================\r\n\r\nPRIVACY POLICY\r\n\r\n"
-        + StripFrontMatter(LoadResourceBytes(IDR_VW_PRIVACY_MD));
-    std::string normalized;
-    normalized.reserve(text.size() + 256);
-    for (size_t i = 0; i < text.size(); i++) {
-        if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r')) normalized += '\r';
-        normalized += text[i];
-    }
-    std::wstring wide = Utf8ToWide(normalized);
+    const std::wstring sepLine = L"======================================================================\r\n";
+    const std::wstring introBody = Utf8ToWide(NormalizeCrlf(TrimEdgeNewlines(StripFrontMatter(LoadResourceBytes(IDR_VW_EULA_MD)))));
+    const std::wstring agplBody = Utf8ToWide(NormalizeCrlf(TrimEdgeNewlines(LoadResourceBytes(IDR_VW_AGPL_MD))));
+    const std::wstring privacyBody = Utf8ToWide(NormalizeCrlf(TrimEdgeNewlines(StripFrontMatter(LoadResourceBytes(IDR_VW_PRIVACY_MD)))));
+
+    size_t sectionCharPos[3] = { 0, 0, 0 };
+    std::wstring wide;
+    wide.reserve(introBody.size() + agplBody.size() + privacyBody.size() + 512);
+
+    sectionCharPos[0] = 0;
+    wide += sepLine + L"1. INTRODUCTION\r\n" + sepLine + L"\r\n" + introBody + L"\r\n\r\n\r\n";
+
+    sectionCharPos[1] = wide.size();
+    wide += sepLine + L"2. AGPLv3+ LICENSE\r\n" + sepLine + L"\r\n" + agplBody + L"\r\n\r\n\r\n";
+
+    sectionCharPos[2] = wide.size();
+    wide += sepLine + L"3. PRIVACY NOTICE\r\n" + sepLine + L"\r\n" + privacyBody;
 
     WNDCLASSEXW wc{ sizeof(wc) };
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = LicenseWndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = L"VishwakarmaSetupLicense";
     wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
     RegisterClassExW(&wc);
 
+    LicenseDialogState st;
     const int dpi = GetDpiForSystem();
-    const int scale = dpi > 0 ? dpi : 96;
-    auto px = [scale](int logical) { return logical * scale / 96; };
-    const int width = px(720), height = px(640);
+    st.dpiScale = dpi > 0 ? dpi : 96;
+    auto px = [scale = st.dpiScale](int logical) { return logical * scale / 96; };
+
+    NONCLIENTMETRICSW ncm{ sizeof(ncm) };
+    LOGFONTW baseLf{};
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+        baseLf = ncm.lfMessageFont;
+    } else {
+        GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(baseLf), &baseLf);
+    }
+    st.uiFont = CreateFontIndirectW(&baseLf);
+    LOGFONTW boldLf = baseLf;
+    boldLf.lfWeight = FW_SEMIBOLD;
+    st.boldFont = CreateFontIndirectW(&boldLf);
+    LOGFONTW titleLf = baseLf;
+    titleLf.lfWeight = FW_BOLD;
+    titleLf.lfHeight = (LONG)(baseLf.lfHeight * 115 / 100);
+    st.titleFont = CreateFontIndirectW(&titleLf);
+    st.monoFont = CreateFontW(-MulDiv(9, st.dpiScale, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    st.headerIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                      px(42), px(42), LR_DEFAULTCOLOR);
+
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT winRect{ 0, 0, px(800), px(610) };
+    AdjustWindowRectEx(&winRect, style, FALSE, 0);
+    const int width = winRect.right - winRect.left;
+    const int height = winRect.bottom - winRect.top;
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    HWND hWnd = CreateWindowExW(0, wc.lpszClassName,
-        kSetupLicenseTitleW,
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        (work.right - width) / 2, (work.bottom - height) / 2, width, height,
-        nullptr, nullptr, wc.hInstance, nullptr);
-    if (!hWnd) return false;
+
+    st.hWnd = CreateWindowExW(0, wc.lpszClassName, kSetupTitleW, style,
+        work.left + ((work.right - work.left) - width) / 2,
+        work.top + ((work.bottom - work.top) - height) / 2,
+        width, height, nullptr, nullptr, wc.hInstance, &st);
+    if (!st.hWnd) {
+        for (HFONT f : { st.uiFont, st.boldFont, st.titleFont, st.monoFont }) if (f) DeleteObject(f);
+        if (st.headerIcon) DestroyIcon(st.headerIcon);
+        return false;
+    }
 
     RECT client{};
-    GetClientRect(hWnd, &client);
-    const int margin = px(12), buttonWidth = px(120), buttonHeight = px(32);
-    HWND label = CreateWindowExW(0, L"STATIC",
-        L"Please review the License & Privacy Notice below. "
-        L"Click Accept to proceed with the installation, or Reject to abort.",
-        WS_CHILD | WS_VISIBLE, margin, margin, client.right - 2 * margin, px(34),
-        hWnd, nullptr, wc.hInstance, nullptr);
-    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wide.c_str(),
-        WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
-        margin, margin + px(38), client.right - 2 * margin,
-        client.bottom - 3 * margin - px(38) - buttonHeight,
-        hWnd, nullptr, wc.hInstance, nullptr);
-    HWND accept = CreateWindowExW(0, L"BUTTON", L"Accept",
-        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-        client.right - margin - 2 * buttonWidth - px(8), client.bottom - margin - buttonHeight,
-        buttonWidth, buttonHeight, hWnd, (HMENU)IDC_VW_ACCEPT, wc.hInstance, nullptr);
-    HWND reject = CreateWindowExW(0, L"BUTTON", L"Reject",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        client.right - margin - buttonWidth, client.bottom - margin - buttonHeight,
-        buttonWidth, buttonHeight, hWnd, (HMENU)IDC_VW_REJECT, wc.hInstance, nullptr);
+    GetClientRect(st.hWnd, &client);
+    const int buttonWidth = px(108), buttonHeight = px(30), footerH = px(52);
+    st.headerH = px(62);
+    st.margin = px(14);
+    st.sideW = px(144);
+    st.bodyTop = st.headerH + st.margin;
+    st.footerTop = client.bottom - footerH;
+    st.bodyBottom = st.footerTop - st.margin;
 
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    for (HWND child : { label, edit, accept, reject })
-        if (child) SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+    const int editX = st.margin + st.sideW + px(10);
+    const int editW = client.right - editX - st.margin;
+    const int editH = st.bodyBottom - st.bodyTop;
+
+    st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
+        editX, st.bodyTop, editW, editH,
+        st.hWnd, nullptr, wc.hInstance, nullptr);
+
+    const int btnY = st.footerTop + (footerH - buttonHeight) / 2;
+    st.acceptBtn = CreateWindowExW(0, L"BUTTON", L"Accept",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        client.right - st.margin - 2 * buttonWidth - px(8), btnY,
+        buttonWidth, buttonHeight, st.hWnd, (HMENU)IDC_VW_ACCEPT, wc.hInstance, nullptr);
+    st.rejectBtn = CreateWindowExW(0, L"BUTTON", L"Reject",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        client.right - st.margin - buttonWidth, btnY,
+        buttonWidth, buttonHeight, st.hWnd, (HMENU)IDC_VW_REJECT, wc.hInstance, nullptr);
+
+    HFONT fallbackFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HFONT btnFont = st.uiFont ? st.uiFont : fallbackFont;
+    if (st.acceptBtn) {
+        SendMessageW(st.acceptBtn, WM_SETFONT, (WPARAM)btnFont, TRUE);
+        EnableWindow(st.acceptBtn, FALSE);
+    }
+    if (st.rejectBtn) SendMessageW(st.rejectBtn, WM_SETFONT, (WPARAM)btnFont, TRUE);
+
+    if (st.edit) {
+        SendMessageW(st.edit, WM_SETFONT, (WPARAM)(st.monoFont ? st.monoFont : btnFont), TRUE);
+        SendMessageW(st.edit, EM_SETLIMITTEXT, (WPARAM)0x7FFFFFFE, 0);
+        SendMessageW(st.edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(px(10), px(10)));
+        SetWindowTextW(st.edit, wide.c_str());
+        SendMessageW(st.edit, EM_SETSEL, 0, 0);
+
+        const int totalLines = (std::max)(1, (int)SendMessageW(st.edit, EM_GETLINECOUNT, 0, 0));
+        for (int i = 0; i < 3; ++i) {
+            st.sectionLine[i] = (int)SendMessageW(st.edit, EM_LINEFROMCHAR, (WPARAM)sectionCharPos[i], 0);
+            st.sectionFrac[i] = (totalLines > 1) ? ((double)st.sectionLine[i] / (double)(totalLines - 1)) : 0.0;
+        }
+
+        SetWindowLongPtrW(st.edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+        st.origEditProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(st.edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(LicenseEditSubclassProc)));
+    }
+
+    UpdateLicenseScrollState(&st);
+    SetTimer(st.hWnd, IDT_VW_LICENSE_POLL, 60, nullptr);
 
     g_licenseDecision = 0;
-    ShowWindow(hWnd, SW_SHOW);
-    UpdateWindow(hWnd);
+    ShowWindow(st.hWnd, SW_SHOW);
+    UpdateWindow(st.hWnd);
+    if (st.edit) SetFocus(st.edit);
+
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(hWnd, &msg)) {
+        if (!IsDialogMessageW(st.hWnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+
+    for (HFONT f : { st.uiFont, st.boldFont, st.titleFont, st.monoFont }) if (f) DeleteObject(f);
+    if (st.headerIcon) DestroyIcon(st.headerIcon);
     return g_licenseDecision == 1;
 }
 
@@ -1111,6 +1959,358 @@ static void RegisterUninstallEntry(HKEY rootKey, const fs::path& dir, const fs::
     RegCloseKey(key);
 }
 
+// ------------------------------------------------------------------ Post-install online update UI
+#define IDC_VW_SKIP             303
+#define WM_VW_PROGRESS_UPDATE   (WM_APP + 1)
+#define WM_VW_PROGRESS_DONE     (WM_APP + 2)
+#define IDT_VW_SHOW_DELAY       1
+#define IDT_VW_INDET_ANIM       2
+
+static std::wstring FormatDownloadProgressText(uint64_t downloaded, uint64_t total) {
+    if (total == 0) return L"";
+    const uint64_t clamped = (std::min)(downloaded, total);
+    const int pct = (int)((clamped * 100ULL) / total);
+    wchar_t buf[128]{};
+    if (total >= 1024ULL * 1024ULL) {
+        swprintf_s(buf, L"%d%%  (%.1f MB / %.1f MB)", pct,
+                   (double)clamped / (1024.0 * 1024.0),
+                   (double)total / (1024.0 * 1024.0));
+    } else if (total >= 1024ULL) {
+        swprintf_s(buf, L"%d%%  (%.0f KB / %.0f KB)", pct,
+                   (double)clamped / 1024.0,
+                   (double)total / 1024.0);
+    } else {
+        swprintf_s(buf, L"%d%%  (%llu B / %llu B)", pct,
+                   (unsigned long long)clamped,
+                   (unsigned long long)total);
+    }
+    return buf;
+}
+
+struct SetupProgressState {
+    HWND hWnd = nullptr;
+    HWND skipBtn = nullptr;
+    HFONT font = nullptr;
+    bool ownsFont = false;
+    int dpiScale = 96;
+    std::atomic<bool> cancel{ false };
+    std::mutex mu;
+    std::wstring statusText = L"Checking for latest update...";
+    std::wstring detailText = L"Connecting to update server...";
+    uint64_t downloadedBytes = 0;
+    uint64_t totalBytes = 0;
+    bool indeterminate = true;
+    bool allowCancel = true;
+    bool shown = false;
+    int animTick = 0;
+    ULONGLONG lastPostTick = 0;
+};
+
+static LRESULT CALLBACK ProgressWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<SetupProgressState*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+    switch (message) {
+    case WM_NCCREATE: {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_TIMER:
+        if (st) {
+            if (wParam == IDT_VW_SHOW_DELAY) {
+                KillTimer(hWnd, IDT_VW_SHOW_DELAY);
+                if (!st->shown) {
+                    st->shown = true;
+                    ShowWindow(hWnd, SW_SHOW);
+                    UpdateWindow(hWnd);
+                }
+            } else if (wParam == IDT_VW_INDET_ANIM) {
+                bool needRepaint = false;
+                {
+                    std::lock_guard<std::mutex> lock(st->mu);
+                    if (st->indeterminate && st->shown) {
+                        st->animTick = (st->animTick + 1) % 60;
+                        needRepaint = true;
+                    }
+                }
+                if (needRepaint) InvalidateRect(hWnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_VW_PROGRESS_UPDATE:
+        if (st) {
+            bool showNow = (wParam != 0);
+            bool allowCancel = true;
+            {
+                std::lock_guard<std::mutex> lock(st->mu);
+                allowCancel = st->allowCancel;
+            }
+            if (st->skipBtn) EnableWindow(st->skipBtn, allowCancel && !st->cancel.load(std::memory_order_relaxed));
+            if (showNow && !st->shown) {
+                KillTimer(hWnd, IDT_VW_SHOW_DELAY);
+                st->shown = true;
+                ShowWindow(hWnd, SW_SHOW);
+                UpdateWindow(hWnd);
+            }
+            if (st->shown) InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_VW_PROGRESS_DONE:
+        DestroyWindow(hWnd);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDC_VW_SKIP) {
+            SendMessageW(hWnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (st) {
+            bool canCancel = false;
+            {
+                std::lock_guard<std::mutex> lock(st->mu);
+                canCancel = st->allowCancel;
+                if (canCancel) {
+                    st->statusText = L"Skipping online update...";
+                    st->detailText = L"Launching installed version...";
+                    st->indeterminate = true;
+                }
+            }
+            if (canCancel) {
+                st->cancel.store(true, std::memory_order_relaxed);
+                if (st->skipBtn) EnableWindow(st->skipBtn, FALSE);
+                InvalidateRect(hWnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hWnd, &ps);
+        if (st) {
+            RECT client{};
+            GetClientRect(hWnd, &client);
+            const int cw = client.right - client.left;
+            const int ch = client.bottom - client.top;
+
+            HDC memDC = CreateCompatibleDC(hdc);
+            HBITMAP memBmp = CreateCompatibleBitmap(hdc, cw > 0 ? cw : 1, ch > 0 ? ch : 1);
+            HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
+
+            HBRUSH bgBrush = CreateSolidBrush(GetSysColor(COLOR_WINDOW));
+            FillRect(memDC, &client, bgBrush);
+            DeleteObject(bgBrush);
+
+            auto px = [scale = st->dpiScale](int logical) { return logical * scale / 96; };
+            const int margin = px(18);
+            const int btnWidth = px(84);
+
+            std::wstring statusCopy, detailCopy;
+            uint64_t dlBytes = 0, totBytes = 0;
+            bool indet = true;
+            int tick = 0;
+            {
+                std::lock_guard<std::mutex> lock(st->mu);
+                statusCopy = st->statusText;
+                detailCopy = st->detailText;
+                dlBytes = st->downloadedBytes;
+                totBytes = st->totalBytes;
+                indet = st->indeterminate;
+                tick = st->animTick;
+            }
+
+            HGDIOBJ oldFont = SelectObject(memDC, st->font);
+            SetBkMode(memDC, TRANSPARENT);
+            SetTextColor(memDC, GetSysColor(COLOR_WINDOWTEXT));
+
+            RECT statusRect{ margin, margin, cw - margin, margin + px(22) };
+            DrawTextW(memDC, statusCopy.c_str(), -1, &statusRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            // Plain horizontal progress bar
+            RECT barOuter{ margin, margin + px(28), cw - margin, margin + px(44) };
+            HBRUSH borderBrush = CreateSolidBrush(RGB(195, 195, 195));
+            HBRUSH trackBrush = CreateSolidBrush(RGB(234, 234, 234));
+            HBRUSH fillBrush = CreateSolidBrush(RGB(0, 103, 192));
+            FillRect(memDC, &barOuter, borderBrush);
+            RECT barInner{ barOuter.left + 1, barOuter.top + 1, barOuter.right - 1, barOuter.bottom - 1 };
+            FillRect(memDC, &barInner, trackBrush);
+
+            const int innerW = barInner.right - barInner.left;
+            if (innerW > 0) {
+                if (!indet && totBytes > 0) {
+                    const uint64_t clamped = (std::min)(dlBytes, totBytes);
+                    int fillW = (int)((clamped * (uint64_t)innerW) / totBytes);
+                    if (fillW > innerW) fillW = innerW;
+                    if (fillW > 0) {
+                        RECT fillRect{ barInner.left, barInner.top, barInner.left + fillW, barInner.bottom };
+                        FillRect(memDC, &fillRect, fillBrush);
+                    }
+                } else if (indet) {
+                    const int segW = (std::max)(px(40), innerW / 4);
+                    const int travel = innerW + segW;
+                    int x0 = barInner.left + (tick * travel / 60) - segW;
+                    int x1 = x0 + segW;
+                    if (x0 < barInner.left) x0 = barInner.left;
+                    if (x1 > barInner.right) x1 = barInner.right;
+                    if (x1 > x0) {
+                        RECT fillRect{ x0, barInner.top, x1, barInner.bottom };
+                        FillRect(memDC, &fillRect, fillBrush);
+                    }
+                }
+            }
+            DeleteObject(fillBrush);
+            DeleteObject(trackBrush);
+            DeleteObject(borderBrush);
+
+            RECT detailRect{ margin, margin + px(54), cw - margin - btnWidth - px(10), margin + px(82) };
+            DrawTextW(memDC, detailCopy.c_str(), -1, &detailRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            SelectObject(memDC, oldFont);
+            BitBlt(hdc, 0, 0, cw, ch, memDC, 0, 0, SRCCOPY);
+            SelectObject(memDC, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDC);
+        }
+        EndPaint(hWnd, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        KillTimer(hWnd, IDT_VW_SHOW_DELAY);
+        KillTimer(hWnd, IDT_VW_INDET_ANIM);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hWnd, message, wParam, lParam);
+}
+
+static void RunPostInstallOnlineUpdate(const fs::path& installDir, const ParsedManifest& embeddedParsed,
+                                       bool quietMode, long long& outFinalVersion) {
+    outFinalVersion = embeddedParsed.release.version;
+    const long long embeddedLauncherVer = embeddedParsed.launcher.present
+        ? embeddedParsed.launcher.version
+        : (long long)VW_LAUNCHER_VERSION;
+
+    if (quietMode) {
+        OnlineUpdateResult res;
+        CheckAndApplyOnlineUpdate(installDir, embeddedLauncherVer, 0, "", "", nullptr, &res);
+        if (res.payloadUpdated && res.installedVersion > outFinalVersion) {
+            outFinalVersion = res.installedVersion;
+        }
+        return;
+    }
+
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = ProgressWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"VishwakarmaSetupProgress";
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+    RegisterClassExW(&wc);
+
+    SetupProgressState ui;
+    const int dpi = GetDpiForSystem();
+    ui.dpiScale = dpi > 0 ? dpi : 96;
+    auto px = [scale = ui.dpiScale](int logical) { return logical * scale / 96; };
+
+    NONCLIENTMETRICSW ncm{ sizeof(ncm) };
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+        ui.font = CreateFontIndirectW(&ncm.lfMessageFont);
+        ui.ownsFont = (ui.font != nullptr);
+    }
+    if (!ui.font) ui.font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT winRect{ 0, 0, px(440), px(116) };
+    AdjustWindowRectEx(&winRect, style, FALSE, 0);
+    const int width = winRect.right - winRect.left;
+    const int height = winRect.bottom - winRect.top;
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+
+    ui.hWnd = CreateWindowExW(0, wc.lpszClassName, kSetupTitleW, style,
+        work.left + ((work.right - work.left) - width) / 2,
+        work.top + ((work.bottom - work.top) - height) / 2,
+        width, height, nullptr, nullptr, wc.hInstance, &ui);
+    if (!ui.hWnd) {
+        if (ui.ownsFont && ui.font) DeleteObject(ui.font);
+        OnlineUpdateResult res;
+        CheckAndApplyOnlineUpdate(installDir, embeddedLauncherVer, 0, "", "", nullptr, &res);
+        if (res.payloadUpdated && res.installedVersion > outFinalVersion)
+            outFinalVersion = res.installedVersion;
+        return;
+    }
+
+    RECT client{};
+    GetClientRect(ui.hWnd, &client);
+    const int margin = px(18);
+    const int btnW = px(84), btnH = px(28);
+    ui.skipBtn = CreateWindowExW(0, L"BUTTON", L"Skip",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        client.right - margin - btnW, margin + px(54), btnW, btnH,
+        ui.hWnd, (HMENU)IDC_VW_SKIP, wc.hInstance, nullptr);
+    if (ui.skipBtn) SendMessageW(ui.skipBtn, WM_SETFONT, (WPARAM)ui.font, TRUE);
+
+    SetTimer(ui.hWnd, IDT_VW_SHOW_DELAY, 400, nullptr);
+    SetTimer(ui.hWnd, IDT_VW_INDET_ANIM, 50, nullptr);
+
+    OnlineUpdateProgress hooks{};
+    hooks.cancel = &ui.cancel;
+    hooks.ctx = &ui;
+    hooks.onPhase = [](const wchar_t* status, const wchar_t* detail, bool indeterminate,
+                       bool showImmediately, bool allowCancel, void* rawCtx) {
+        auto* s = static_cast<SetupProgressState*>(rawCtx);
+        if (s->cancel.load(std::memory_order_relaxed)) return;
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->statusText = status ? status : L"";
+            if (detail && detail[0]) s->detailText = detail;
+            s->indeterminate = indeterminate;
+            s->allowCancel = allowCancel;
+        }
+        PostMessageW(s->hWnd, WM_VW_PROGRESS_UPDATE, showImmediately ? 1 : 0, 0);
+    };
+    hooks.onDownloadProgress = [](uint64_t downloaded, uint64_t total, void* rawCtx) {
+        auto* s = static_cast<SetupProgressState*>(rawCtx);
+        if (s->cancel.load(std::memory_order_relaxed)) return;
+        bool shouldPost = false;
+        const ULONGLONG now = GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->downloadedBytes = downloaded;
+            s->totalBytes = total;
+            s->indeterminate = (total == 0);
+            s->detailText = FormatDownloadProgressText(downloaded, total);
+            if (downloaded == 0 || downloaded >= total || (now - s->lastPostTick) >= 35) {
+                s->lastPostTick = now;
+                shouldPost = true;
+            }
+        }
+        if (shouldPost) PostMessageW(s->hWnd, WM_VW_PROGRESS_UPDATE, 1, 0);
+    };
+
+    OnlineUpdateResult res;
+    std::thread worker([&]() {
+        CheckAndApplyOnlineUpdate(installDir, embeddedLauncherVer, 0, "", "", &hooks, &res);
+        PostMessageW(ui.hWnd, WM_VW_PROGRESS_DONE, 0, 0);
+    });
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(ui.hWnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    worker.join();
+
+    if (ui.ownsFont && ui.font) DeleteObject(ui.font);
+    if (res.payloadUpdated && res.installedVersion > outFinalVersion) {
+        outFinalVersion = res.installedVersion;
+    }
+}
+
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     bool allUsers = false, quietMode = false, noLaunch = false;
     int argc = 0;
@@ -1188,6 +2388,17 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         } else if (SameDirectory(dir, AllUsersInstallDir())) {
             RegisterUninstallEntry(HKEY_LOCAL_MACHINE, dir, exe, parsed.release.version);
         }
+
+        // Best-effort online update check after offline installation has completed safely.
+        long long finalVersion = parsed.release.version;
+        RunPostInstallOnlineUpdate(dir, parsed, quietMode, finalVersion);
+        if (finalVersion > parsed.release.version) {
+            if (SameDirectory(dir, PerUserInstallDir())) {
+                RegisterUninstallEntry(HKEY_CURRENT_USER, dir, exe, finalVersion);
+            } else if (SameDirectory(dir, AllUsersInstallDir())) {
+                RegisterUninstallEntry(HKEY_LOCAL_MACHINE, dir, exe, finalVersion);
+            }
+        }
     }
 
     if (installed && !noLaunch && fs::exists(exe)) LaunchProcess(exe, L"");
@@ -1202,7 +2413,6 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
 // FROZEN LAUNCHER + UPDATER : compiled into Jantar.exe and Mantar.exe
 // =================================================================================
 
-static std::mutex g_stateMutex;
 static std::atomic<bool> g_updateStagedForRestart{ false };
 static std::atomic<bool> g_immediateCheckRequested{ false };
 static std::atomic<bool> g_stopUpdaterThread{ false };
@@ -1256,278 +2466,16 @@ static const char* __cdecl HostGetActiveChannel() {
     return s_cached.c_str();
 }
 
-// ------------------------------------------------------------------ HTTPS download (WinHTTP)
-static bool ResolveSystemProxy(HINTERNET session, const std::wstring& url, WINHTTP_PROXY_INFO& info) {
-    ZeroMemory(&info, sizeof(info));
-    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
-    if (!WinHttpGetIEProxyConfigForCurrentUser(&ie)) return false;
-
-    bool resolved = false;
-    if (ie.fAutoDetect || ie.lpszAutoConfigUrl) {
-        WINHTTP_AUTOPROXY_OPTIONS opt{};
-        opt.dwFlags = (ie.lpszAutoConfigUrl ? WINHTTP_AUTOPROXY_CONFIG_URL : 0) |
-                      (ie.fAutoDetect ? WINHTTP_AUTOPROXY_AUTO_DETECT : 0);
-        opt.dwAutoDetectFlags = ie.fAutoDetect
-            ? (WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A) : 0;
-        opt.lpszAutoConfigUrl = ie.lpszAutoConfigUrl;
-        opt.fAutoLogonIfChallenged = TRUE;
-        if (WinHttpGetProxyForUrl(session, url.c_str(), &opt, &info)) resolved = true;
-    }
-    if (!resolved && ie.lpszProxy) {
-        auto dup = [](LPWSTR s) -> LPWSTR {
-            if (!s) return nullptr;
-            size_t n = (wcslen(s) + 1) * sizeof(wchar_t);
-            LPWSTR d = (LPWSTR)GlobalAlloc(GPTR, n);
-            if (d) memcpy(d, s, n);
-            return d;
-        };
-        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
-        info.lpszProxy = dup(ie.lpszProxy);
-        info.lpszProxyBypass = dup(ie.lpszProxyBypass);
-        resolved = info.lpszProxy != nullptr;
-    }
-    if (ie.lpszAutoConfigUrl) GlobalFree(ie.lpszAutoConfigUrl);
-    if (ie.lpszProxy) GlobalFree(ie.lpszProxy);
-    if (ie.lpszProxyBypass) GlobalFree(ie.lpszProxyBypass);
-    return resolved;
-}
-
-static bool HttpGet(const std::wstring& url, std::string& out, const fs::path* toFile) {
-    out.clear();
-    URL_COMPONENTS uc{ sizeof(uc) };
-    wchar_t host[256]{}, path[2048]{};
-    uc.lpszHostName = host; uc.dwHostNameLength = 255;
-    uc.lpszUrlPath = path; uc.dwUrlPathLength = 2047;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return false;
-
-    bool ok = false;
-    HINTERNET session = WinHttpOpen(L"VishwakarmaUpdater/2", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    HINTERNET connect = session ? WinHttpConnect(session, host, uc.nPort, 0) : nullptr;
-    HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr,
-                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                      (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0)
-                                : nullptr;
-    if (request) {
-        WINHTTP_PROXY_INFO proxyInfo{};
-        if (ResolveSystemProxy(session, url, proxyInfo)) {
-            WinHttpSetOption(request, WINHTTP_OPTION_PROXY, &proxyInfo, sizeof(proxyInfo));
-            if (proxyInfo.lpszProxy) GlobalFree(proxyInfo.lpszProxy);
-            if (proxyInfo.lpszProxyBypass) GlobalFree(proxyInfo.lpszProxyBypass);
-        }
-        DWORD autoLogon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW;
-        WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &autoLogon, sizeof(autoLogon));
-    }
-    if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                      WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
-                && WinHttpReceiveResponse(request, nullptr)) {
-        DWORD status = 0, statusSize = sizeof(status);
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
-        if (status == 200) {
-            std::ofstream file;
-            if (toFile) {
-                file.open(*toFile, std::ios::binary | std::ios::trunc);
-                if (!file) status = 0;
-            }
-            std::vector<char> buf(65536);
-            DWORD read = 0;
-            ok = (status == 200);
-            while (ok && WinHttpReadData(request, buf.data(), (DWORD)buf.size(), &read) && read > 0) {
-                if (toFile) { file.write(buf.data(), read); ok = file.good(); }
-                else out.append(buf.data(), read);
-            }
-        }
-    }
-    if (request) WinHttpCloseHandle(request);
-    if (connect) WinHttpCloseHandle(connect);
-    if (session) WinHttpCloseHandle(session);
-    return ok;
-}
-
-// ------------------------------------------------------------------ Launcher self-update (rare)
-static bool TrySelfUpdateLauncher(const fs::path& installDir, const ManifestLauncher& ml) {
-    if (!ml.present || ml.version <= (long long)VW_LAUNCHER_VERSION) return false;
-
-    std::error_code ec;
-    fs::path exe = installDir / kAppExeName;
-    fs::path exeNew = installDir / kAppExeNew;
-    fs::path exeOld = installDir / kAppExeOld;
-
-    // Already swapped onto disk during an earlier background tick of this same running session.
-    if (Sha256HexOfFile(exe) == ml.sha256) return true;
-
-    // Download directly to same volume so MoveFileExW is atomic; fails cleanly if dir is read-only.
-    std::string unused;
-    if (!HttpGet(Utf8ToWide(ml.url), unused, &exeNew)) {
-        fs::remove(exeNew, ec);
-        return false;
-    }
-    if ((long long)fs::file_size(exeNew, ec) != ml.size || Sha256HexOfFile(exeNew) != ml.sha256) {
-        fs::remove(exeNew, ec);
-        return false;
-    }
-    fs::remove(exeOld, ec);
-    if (!MoveFileExW(exe.c_str(), exeOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        fs::remove(exeNew, ec);
-        return false;
-    }
-    if (!MoveFileExW(exeNew.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        MoveFileExW(exeOld.c_str(), exe.c_str(), 0);
-        fs::remove(exeNew, ec);
-        return false;
-    }
-    return true;
-}
-
 // ------------------------------------------------------------------ Update check + payload install
 static void RunUpdateCheckOnce(long long runningVersion, const std::string& runningChannel,
                                const std::string& runningFolderTag) {
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, kUpdaterLockName);
-    if (!mutex) return;
-    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return; }
-
-    do {
-        UpdateState state;
-        {
-            std::lock_guard<std::mutex> lock(g_stateMutex);
-            state = LoadUpdateState();
-        }
-        const std::string channel = IsValidChannel(state.activeChannel) ? state.activeChannel : kChannelStable;
-        const wchar_t* manifestUrl = (channel == kChannelBetaTest) ? kBetaManifestUrl : kStableManifestUrl;
-        const wchar_t* sigUrl      = (channel == kChannelBetaTest) ? kBetaManifestSigUrl : kStableManifestSigUrl;
-
-        std::string manifestBytes, sigBytes;
-        if (!HttpGet(manifestUrl, manifestBytes, nullptr)) break;
-        if (!HttpGet(sigUrl, sigBytes, nullptr)) break;
-
-        ParsedManifest parsed;
-        if (!ParseSignedManifest(manifestBytes, sigBytes, channel, true /*requireUnexpired*/,
-                                 true /*requireSignature*/, parsed)) break;
-
-        ChannelState& chState = state.ForChannel(channel);
-        if (parsed.manifestSequence < chState.lastAcceptedManifestSequence) break; // Rollback guard.
-
-        fs::path installDir = CurrentExeDir();
-
-        // Persistent launcher self-update (runs before minLauncherVersion gate).
-        long long effectiveLauncherVersion = VW_LAUNCHER_VERSION;
-        bool launcherUpdated = false;
-        if (parsed.launcher.present && parsed.launcher.version > (long long)VW_LAUNCHER_VERSION) {
-            if (TrySelfUpdateLauncher(installDir, parsed.launcher)) {
-                effectiveLauncherVersion = parsed.launcher.version;
-                launcherUpdated = true;
-            }
-        }
-        if (parsed.release.minLauncherVersion > effectiveLauncherVersion) break;
-
-        const long long newVersion = parsed.release.version;
-        if (newVersion == chState.lastRejectedBadVersion) break;
-        if (IsVersionBlocked(manifestBytes, newVersion)) break;
-
-        long long highestInstalledForChannel = 0;
-        for (const auto& cand : DiscoverVerifiedFolders(installDir, channel, chState.lastRejectedBadVersion)) {
-            highestInstalledForChannel = (std::max)(highestInstalledForChannel, cand.parsed.release.version);
-        }
-        const long long baselineVersion = (runningChannel == channel)
-            ? (std::max)(runningVersion, highestInstalledForChannel)
-            : highestInstalledForChannel;
-
-        if (runningChannel == channel && runningVersion > 0 && runningVersion < parsed.release.minUpdateFromVersion)
-            break;
-
-        const fs::path targetDir = installDir / Utf8ToWide(parsed.release.folderTag);
-        if (newVersion <= baselineVersion && fs::exists(targetDir)) {
-            if (parsed.manifestSequence > chState.lastAcceptedManifestSequence) {
-                std::lock_guard<std::mutex> lock(g_stateMutex);
-                UpdateState fresh = LoadUpdateState();
-                fresh.ForChannel(channel).lastAcceptedManifestSequence = parsed.manifestSequence;
-                SaveUpdateState(fresh);
-            }
-            if ((runningChannel == channel && highestInstalledForChannel > runningVersion) ||
-                (runningChannel != channel && highestInstalledForChannel > 0) || launcherUpdated) {
-                g_updateStagedForRestart.store(true, std::memory_order_relaxed);
-            }
-            break;
-        }
-
-        if (parsed.release.url.empty() || parsed.release.fileName.empty() ||
-            parsed.release.size <= 0 || !IsLowerHex(parsed.release.sha256, 64)) break;
-
-        std::error_code ec;
-        fs::create_directories(StagingDir(), ec);
-        fs::path zipPath = StagingDir() / Utf8ToWide(parsed.release.fileName);
-
-        bool zipReady = fs::exists(zipPath, ec) &&
-                        (long long)fs::file_size(zipPath, ec) == parsed.release.size &&
-                        Sha256HexOfFile(zipPath) == parsed.release.sha256;
-        if (!zipReady) {
-            std::string unused;
-            if (!HttpGet(Utf8ToWide(parsed.release.url), unused, &zipPath)) {
-                fs::remove(zipPath, ec);
-                break;
-            }
-            if ((long long)fs::file_size(zipPath, ec) != parsed.release.size ||
-                Sha256HexOfFile(zipPath) != parsed.release.sha256) {
-                fs::remove(zipPath, ec);
-                break;
-            }
-        }
-
-        fs::path stagingDir = installDir / (Utf8ToWide(parsed.release.folderTag) + L".staging");
-        fs::remove_all(stagingDir, ec);
-        std::wstring extractErr;
-        if (!ExtractZipFileToDir(zipPath, stagingDir, extractErr)) {
-            fs::remove_all(stagingDir, ec);
-            break;
-        }
-        fs::remove(zipPath, ec);
-
-        if (Sha256HexOfFile(stagingDir / kCoreDllName) != parsed.release.coreDllSha256) {
-            fs::remove_all(stagingDir, ec);
-            break;
-        }
-        if (kWorkerExeName && Sha256HexOfFile(stagingDir / kWorkerExeName) != parsed.release.workerExeSha256) {
-            fs::remove_all(stagingDir, ec);
-            break;
-        }
-        if (!WriteFileBytes(stagingDir / kReleaseJsonName, manifestBytes.data(), manifestBytes.size()) ||
-            !WriteFileBytes(stagingDir / kReleaseSigName, sigBytes.data(), sigBytes.size())) {
-            fs::remove_all(stagingDir, ec);
-            break;
-        }
-
-        if (fs::exists(targetDir, ec)) {
-            if (parsed.release.folderTag == runningFolderTag) {
-                fs::remove_all(stagingDir, ec);
-                break;
-            }
-            fs::remove_all(targetDir, ec);
-        }
-        if (!MoveFileExW(stagingDir.c_str(), targetDir.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            fs::remove_all(stagingDir, ec);
-            break;
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(g_stateMutex);
-            UpdateState fresh = LoadUpdateState();
-            ChannelState& freshCh = fresh.ForChannel(channel);
-            freshCh.lastAcceptedManifestSequence = parsed.manifestSequence;
-            freshCh.lastInstalledVersion = newVersion;
-            SaveUpdateState(fresh);
-        }
-
-        PruneChannelFolders(installDir, channel,
-                            (runningChannel == channel) ? runningFolderTag : parsed.release.folderTag);
-
-        if (runningVersion > 0 || runningChannel != channel) {
-            g_updateStagedForRestart.store(true, std::memory_order_relaxed);
-        }
-    } while (false);
-
-    ReleaseMutex(mutex);
-    CloseHandle(mutex);
+    OnlineUpdateResult res;
+    CheckAndApplyOnlineUpdate(CurrentExeDir(), VW_LAUNCHER_VERSION,
+                              runningVersion, runningChannel, runningFolderTag,
+                              nullptr, &res);
+    if (res.stageReadyForRestart) {
+        g_updateStagedForRestart.store(true, std::memory_order_relaxed);
+    }
 }
 
 // ------------------------------------------------------------------ Background-update / uninstall
@@ -1586,8 +2534,21 @@ static void RunUninstall() {
 
     RegDeleteTreeW(isAllUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, kUninstallRegSubKey);
 
-    // Deletes only this app's updater state/staging; preserves sibling apps and shared Credentials\.
+    // Deletes this app's updater state/staging; when no other Mission Vishwakarma app remains
+    // installed on this system, also deletes the shared telemetry database and installation keys.
     fs::remove_all(DataDir(), ec);
+    if (!HasOtherInstalledApps(exeDir)) {
+        const fs::path shared = SharedDataDir();
+        if (!shared.empty()) {
+            fs::remove(shared / L"ImprovementStatistics.db", ec);
+            fs::remove(shared / L"ImprovementStatistics.db-wal", ec);
+            fs::remove(shared / L"ImprovementStatistics.db-shm", ec);
+            fs::remove_all(shared / L"Credentials", ec);
+            if (fs::exists(shared, ec) && fs::is_empty(shared, ec)) {
+                fs::remove(shared, ec);
+            }
+        }
+    }
 
     MessageBoxW(nullptr,
                 (std::wstring(kAppDisplayNameW) + L" has been removed.").c_str(),

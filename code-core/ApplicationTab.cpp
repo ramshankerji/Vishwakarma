@@ -322,11 +322,21 @@ float UpdateScrollAndDrawScrollbar(UIDrawContext& ctx, DX12ResourcesUI& uiRes, c
     return scrollPx;
 }
 
-// Loads the embedded LICENSE.md RCDATA resource once into printable ASCII lines.
+// Loads Appropriate Legal Notices (GNU AGPLv3+ §5(d)) followed by the embedded LICENSE.md
+// RCDATA resource once into printable ASCII lines.
 const std::vector<std::string>& LicenseLines() {
     static std::vector<std::string> lines;
     static std::once_flag once;
     std::call_once(once, []() {
+        lines.emplace_back("Jantar by Mission Vishwakarma");
+        lines.emplace_back("Copyright (C) 2024-2027 Ram Shanker & contributors.");
+        lines.emplace_back("Licensed under the GNU Affero General Public License v3 or later (GNU AGPLv3+).");
+        lines.emplace_back("This program comes with ABSOLUTELY NO WARRANTY; see Sections 15 and 16 below.");
+        lines.emplace_back("Source code: https://github.com/ramshankerji/Vishwakarma");
+        lines.emplace_back("Third-party notices: see the OpenSourceLicenses folder in the installation directory.");
+        lines.emplace_back("----------------------------------------------------------------------");
+        lines.emplace_back("");
+
         HMODULE coreMod = CoreModuleHandle();
         HRSRC res = FindResourceW(coreMod, MAKEINTRESOURCEW(IDR_LICENSE_MD), RT_RCDATA);
         HGLOBAL loaded = res ? LoadResource(coreMod, res) : nullptr;

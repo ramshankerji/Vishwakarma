@@ -10,14 +10,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
     <link rel="manifest" href="/site.webmanifest">
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-4BHXRJ3P18"></script>
-    <script>
-        window.dataLayer = window.dataLayer || [];
-        function gtag(){dataLayer.push(arguments);}
-        gtag('js', new Date());
-        gtag('config', 'G-4BHXRJ3P18');
-    </script>
+    <!-- Google Analytics (gtag.js) is loaded only after explicit user consent via the footer/banner controls below -->
     
     <!-- SEO and Meta Tags -->
     {{ $title := cond .IsHome .Site.Title (printf "%s | %s" .Title .Site.Title) }}
@@ -330,6 +323,63 @@
         .toggle-btn:hover {
             font-weight: bold;
         }
+        #mv-cookie-banner {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 1000;
+            background: #f8f9fa;
+            color: #333;
+            border-top: 1px solid #d0d7de;
+            padding: 12px 20px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            font-size: 0.9rem;
+            box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+        }
+        #mv-cookie-banner[hidden] {
+            display: none;
+        }
+        #mv-cookie-banner .mv-cookie-actions {
+            display: flex;
+            gap: 8px;
+        }
+        #mv-cookie-banner button {
+            padding: 6px 14px;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid #b0b8c0;
+            background: #ffffff;
+            color: #222;
+        }
+        #mv-cookie-banner button#mv-cookie-accept {
+            background: #128807;
+            border-color: #128807;
+            color: #ffffff;
+        }
+        @media (prefers-color-scheme: dark) {
+            #mv-cookie-banner {
+                background: #1e1e1e;
+                color: #e0e0e0;
+                border-top-color: #3a3a3a;
+            }
+            #mv-cookie-banner button {
+                background: #2b2b2b;
+                color: #e0e0e0;
+                border-color: #555;
+            }
+            #mv-cookie-banner button#mv-cookie-accept {
+                background: #1b8a1b;
+                border-color: #1b8a1b;
+                color: #ffffff;
+            }
+        }
     </style>
 </head>
 <body>
@@ -368,7 +418,83 @@
         <a href="https://whatsapp.com/channel/0029Va7uzYB1iUxQKdWeof3V" target="_blank"> WhatsApp </a>
         | Source Code:
         <a href="https://github.com/ramshankerji/Vishwakarma" target="_blank"> GitHub </a>
+        | <a href="/start/privacy-policy/">Privacy Policy</a>
+        | <a href="/start/legal/">Legal &amp; License</a>
+        | <a href="#" id="mv-cookie-prefs">Cookie Preferences</a>
     </footer>
+    <div id="mv-cookie-banner" role="dialog" aria-label="Analytics cookie preferences" hidden>
+        <span>We use Google Analytics cookies to understand website traffic. No analytics cookies are loaded unless you accept. <a href="/start/privacy-policy/">Privacy Policy</a></span>
+        <span class="mv-cookie-actions">
+            <button type="button" id="mv-cookie-accept">Accept</button>
+            <button type="button" id="mv-cookie-decline">Decline</button>
+        </span>
+    </div>
+    <script>
+        (function() {
+            var GA_ID = 'G-4BHXRJ3P18';
+            var STORAGE_KEY = 'mv_ga_consent';
+            var gaLoaded = false;
+
+            function loadAnalytics() {
+                if (gaLoaded) return;
+                gaLoaded = true;
+                window['ga-disable-' + GA_ID] = false;
+                window.dataLayer = window.dataLayer || [];
+                window.gtag = function(){ window.dataLayer.push(arguments); };
+                window.gtag('js', new Date());
+                window.gtag('config', GA_ID);
+                var s = document.createElement('script');
+                s.async = true;
+                s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
+                document.head.appendChild(s);
+            }
+
+            function clearGaCookies() {
+                var hostParts = location.hostname.split('.');
+                var domains = [''];
+                for (var i = 0; i < hostParts.length - 1; i++) {
+                    domains.push('.' + hostParts.slice(i).join('.'));
+                }
+                document.cookie.split(';').forEach(function(pair) {
+                    var name = pair.split('=')[0].trim();
+                    if (name === '_ga' || name.indexOf('_ga_') === 0 || name === '_gid' || name === '_gat') {
+                        domains.forEach(function(dom) {
+                            var domAttr = dom ? '; domain=' + dom : '';
+                            document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/' + domAttr;
+                        });
+                    }
+                });
+            }
+
+            var banner = document.getElementById('mv-cookie-banner');
+            var saved = null;
+            try { saved = localStorage.getItem(STORAGE_KEY); } catch (e) {}
+
+            if (saved === 'granted') {
+                loadAnalytics();
+            } else if (saved !== 'denied') {
+                banner.hidden = false;
+            }
+
+            document.getElementById('mv-cookie-accept').addEventListener('click', function() {
+                try { localStorage.setItem(STORAGE_KEY, 'granted'); } catch (e) {}
+                banner.hidden = true;
+                loadAnalytics();
+            });
+
+            document.getElementById('mv-cookie-decline').addEventListener('click', function() {
+                try { localStorage.setItem(STORAGE_KEY, 'denied'); } catch (e) {}
+                window['ga-disable-' + GA_ID] = true;
+                clearGaCookies();
+                banner.hidden = true;
+            });
+
+            document.getElementById('mv-cookie-prefs').addEventListener('click', function(e) {
+                e.preventDefault();
+                banner.hidden = false;
+            });
+        })();
+    </script>
     <script>
         document.getElementById('menu-toggle').addEventListener('click', function() {
             document.body.classList.toggle('show-sidebar');

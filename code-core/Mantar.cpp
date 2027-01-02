@@ -11,6 +11,11 @@ namespace {
 constexpr const wchar_t* kWindowClass = L"MantarPlaceholderWindow";
 constexpr const wchar_t* kWindowTitle = L"Mantar by Mission Vishwakarma";
 constexpr const wchar_t* kMessageText = L"Under Construction. Coming by H2 2027.";
+constexpr const wchar_t* kLegalNoticeText =
+    L"Copyright (C) 2026-2027 Ram Shanker & contributors.\r\n"
+    L"Licensed under GNU AGPLv3+ with ABSOLUTELY NO WARRANTY.\r\n"
+    L"Source: https://github.com/ramshankerji/Vishwakarma\r\n"
+    L"Third-party notices: OpenSourceLicenses\\";
 constexpr int kOkButtonId = 1;
 
 HFONT g_font = nullptr;
@@ -27,15 +32,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         HWND label = CreateWindowExW(
             0, L"STATIC", kMessageText,
             WS_CHILD | WS_VISIBLE | SS_CENTER,
-            24, 48, 392, 32, hWnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+            24, 24, 432, 28, hWnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        HWND legalLabel = CreateWindowExW(
+            0, L"STATIC", kLegalNoticeText,
+            WS_CHILD | WS_VISIBLE | SS_CENTER,
+            24, 62, 432, 76, hWnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         HWND button = CreateWindowExW(
             0, L"BUTTON", L"OK",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-            175, 100, 90, 30, hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kOkButtonId)),
+            195, 156, 90, 30, hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kOkButtonId)),
             GetModuleHandleW(nullptr), nullptr);
 
         if (g_font) {
             SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
+            SendMessageW(legalLabel, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
             SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
         }
         return 0;
@@ -85,8 +95,8 @@ extern "C" __declspec(dllexport) int __cdecl VishwakarmaMain(
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    constexpr int kClientW = 440;
-    constexpr int kClientH = 156;
+    constexpr int kClientW = 480;
+    constexpr int kClientH = 208;
     RECT rc{ 0, 0, kClientW, kClientH };
     constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&rc, kStyle, FALSE);
