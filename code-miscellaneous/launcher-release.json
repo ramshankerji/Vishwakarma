@@ -2,20 +2,20 @@
     "schemaVersion":  1,
     "launchers":  {
                       "Jantar":  {
-                                     "version":  3,
-                                     "minLauncherVersion":  3,
-                                     "fileName":  "Jantar_launcher_v3_win_x64.exe",
-                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v3_win_x64.exe",
-                                     "size":  632632,
-                                     "sha256":  "a0eae45125a34c1b1407ed8ca3b1ce4fc642dd85b817ddb0213f53d09d430823"
+                                     "version":  4,
+                                     "minLauncherVersion":  4,
+                                     "fileName":  "Jantar_launcher_v4_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Jantar_launcher_v4_win_x64.exe",
+                                     "size":  637240,
+                                     "sha256":  "369a799426bd9b6dc0a0ed7e14c6ccc5f299ed530b70da8fe403b9b370d91a6f"
                                  },
                       "Mantar":  {
-                                     "version":  2,
-                                     "minLauncherVersion":  2,
-                                     "fileName":  "Mantar_launcher_v2_win_x64.exe",
-                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_launcher_v2_win_x64.exe",
-                                     "size":  632632,
-                                     "sha256":  "edfe41ed588b2f319abdd5ac284a54143e6529b72e48d91b084fccf89b966830"
+                                     "version":  3,
+                                     "minLauncherVersion":  3,
+                                     "fileName":  "Mantar_launcher_v3_win_x64.exe",
+                                     "url":  "https://github.com/ramshankerji/Vishwakarma/releases/download/stable/Mantar_launcher_v3_win_x64.exe",
+                                     "size":  637240,
+                                     "sha256":  "3d41c77b43e3a13c20898289ec2c0f9245d9cd3a15680023dd52c605567500a3"
                                  }
                   }
 }
