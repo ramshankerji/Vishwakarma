@@ -1,12 +1,16 @@
 # Copyright (c) 2026 Ram Shanker; licensed under GNU AGPL-3.0-or-later (with contributors from 2026)
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import hashlib
 import json
 import logging
+import secrets
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import Count, Sum
 from django.http import HttpResponse, JsonResponse
@@ -14,12 +18,19 @@ from django.shortcuts import render
 from django.utils import timezone as django_timezone
 from django.views.decorators.cache import cache_page
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from .commands import COMMAND_NAMES
 from .crypto import verify_request
 from .gpu_names import gpu_label
-from .models import HardwareReport, Installation, ReportGpu, ReportMonitor, UsageRecord
+from .models import (
+    HardwareReport,
+    Installation,
+    NewsLetterSubscription,
+    ReportGpu,
+    ReportMonitor,
+    UsageRecord,
+)
 
 logger = logging.getLogger("api")
 
@@ -297,3 +308,105 @@ def stats(request):
 @require_GET
 def health(request):
     return HttpResponse("ok", content_type="text/plain")
+
+
+NEWSLETTER_RATE_LIMIT_PER_HOUR = 15
+_NEWSLETTER_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
+def _newsletter_rate_limited(request) -> bool:
+    raw_ip = (
+        request.headers.get("CF-Connecting-IP")
+        or (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        or request.META.get("REMOTE_ADDR", "")
+    )
+    key = "nl:" + hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()[:32]
+    count = cache.get_or_set(key, 0, timeout=3600)
+    if count >= NEWSLETTER_RATE_LIMIT_PER_HOUR:
+        return True
+    try:
+        cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, timeout=3600)
+    return False
+
+
+def _render_newsletter(request, message: str, unsubscribe_url: str = "", status: int = 200):
+    response = render(
+        request,
+        "api/newsletter.html",
+        {"message": message, "unsubscribe_url": unsubscribe_url},
+        status=status,
+    )
+    response.headers["Content-Security-Policy"] = _NEWSLETTER_CSP
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+@require_POST
+def newsletter_subscribe(request):
+    """Self-hosted newsletter signup submitted from https://mv.ramshanker.in."""
+    if _newsletter_rate_limited(request):
+        return _render_newsletter(
+            request,
+            "Too many requests. Please try again later.",
+            status=429,
+        )
+
+    # Honeypot field for automated bots: pretend success without storing anything.
+    if request.POST.get("website", "").strip():
+        return _render_newsletter(request, "Thank you for subscribing to our newsletter.")
+
+    email = request.POST.get("email", "").strip().lower()
+    if not email or len(email) > 254:
+        return _render_newsletter(request, "Please enter a valid email address.", status=400)
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _render_newsletter(request, "Please enter a valid email address.", status=400)
+
+    sub, _ = NewsLetterSubscription.objects.get_or_create(
+        email=email,
+        defaults={"unsubscribe_token": secrets.token_urlsafe(32)},
+    )
+    return _render_newsletter(
+        request,
+        "Thank you for subscribing to our newsletter.",
+        unsubscribe_url=f"/api/newsletter/unsubscribe/{sub.unsubscribe_token}",
+    )
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def newsletter_unsubscribe(request, token: str):
+    """Deletes the matching row in NewsLetterSubscriptions."""
+    token = (token or "").strip()
+    if not token or len(token) > 64:
+        return _render_newsletter(request, "Invalid unsubscribe link.", status=400)
+
+    if request.method == "GET":
+        if not NewsLetterSubscription.objects.filter(unsubscribe_token=token).exists():
+            return _render_newsletter(
+                request,
+                "This email address is already unsubscribed or the link is invalid.",
+            )
+        return _render_newsletter(
+            request,
+            "Confirm below to unsubscribe from the Mission Vishwakarma newsletter.",
+            unsubscribe_url=f"/api/newsletter/unsubscribe/{token}",
+        )
+
+    deleted, _ = NewsLetterSubscription.objects.filter(unsubscribe_token=token).delete()
+    if deleted:
+        return _render_newsletter(
+            request,
+            "You have been unsubscribed from the Mission Vishwakarma newsletter.",
+        )
+    return _render_newsletter(
+        request,
+        "This email address is already unsubscribed or the link is invalid.",
+    )

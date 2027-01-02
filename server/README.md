@@ -12,6 +12,8 @@ a Cloudflare tunnel as **https://mv-server.ramshanker.in**.
 | `/api/login`  | POST   | Reserved for future AccountManager based login. CORS allowed **only** from `https://mv.ramshanker.in` (future website telemetry). Returns 501 for now. |
 | `/api/stats`  | GET    | Public dashboard of global, aggregated usage statistics (cached 10 minutes). |
 | `/api/health` | GET    | Plain `ok` for tunnel / uptime monitoring. |
+| `/api/newsletter/subscribe` | POST | Self-hosted newsletter signup (`NewsLetterSubscriptions` table). |
+| `/api/newsletter/unsubscribe/<token>` | GET/POST | One-click newsletter unsubscribe (deletes the row). |
 
 ## Authentication of /api/logs
 

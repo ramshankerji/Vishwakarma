@@ -65,7 +65,7 @@ Pick the document matching the next track you commit to:
 - **UI theming, distribution & security hardening**:
   - `website/content/software/theme.md` — Light/Dark palettes, background overrides, luminance-keyed 2D shader remap, and `Settings.txt`.
   - `website/content/software/release.md` — Microsoft Store (MSIX) packaging & packaged-mode updater gating (note: self-updater now lives in the v2 `Jantar.exe`/`Mantar.exe` launchers, not `Main.cpp`).
-  - `website/content/software/extensions.md` and `website/content/software/security.md` — AppContainer + Job Object sandboxing and signed extension manifests (note: those docs still mention `VishwakarmaExtension.exe`/`Ed25519`; current code uses `JantarExtension.exe` and `Ed448`/wolfSSL).
+  - `website/content/software/extensions.md` and `website/content/software/security.md` — AppContainer + Job Object sandboxing and signed extension manifests (note: those docs still mention `Ed25519` in a few historical places; current code uses `JantarExtension.exe` and `Ed448`/wolfSSL).
 - **Collaboration, server & cross-platform**:
   - `website/content/software/undo-redo.md` (Phase 7 & OPEN §8.1, §8.3, §13), `website/content/software/server.md`, and `website/content/software/storage.md` (§3, §5, §10, §15) — `outboxQueue`, FlatBuffers sync, `.in` project authority, and headless `VishwakarmaServer`.
   - `website/content/software/apple.md` — macOS & iOS Metal 3 port and engineering/rendering header decoupling.
@@ -104,7 +104,8 @@ Pick the document matching the next track you commit to:
 6. **Extension Worker Hardening (AppContainer & Job Objects)** (`extensions.md`, `security.md`)
    - Sandbox `JantarExtension.exe` (source `code-core/VishwakarmaExtension.cpp`, launched via plain `CreateProcessW` at `code-core/ExtensionCommunications.cpp:283`) inside a Windows AppContainer with an enclosing Job Object (`KILL_ON_JOB_CLOSE`) and block child-process spawning at the OS level.
    - Add Ed448 signed-manifest verification and capability enforcement (using the existing wolfSSL Ed448 setup from commit `092bf5e`).
-   - Security follow-ups (P3a/P3b): DPAPI wrapping for `InstallationKey.pem`, `staged.json` re-verification, and a Telemetry Opt-Out UI.
+   - Security follow-ups (P3a/P3b): DPAPI wrapping for `InstallationKey.pem` and `staged.json` re-verification. (Opt-in telemetry checkbox in Setup + live ON/OFF toggle in Tab 0 -> Settings is now shipped.)
+   - **TODO (Export Control — US EAR TSU / India SCOMET):** Before broad formal launch, send the one-time US BIS/NSA publicly-available open-source encryption notification email (`crypt@bis.doc.gov` and `enc@nsa.gov`) citing the public GitHub repository URL (`https://github.com/ramshankerji/Vishwakarma`) because binaries statically link `wolfSSL` and are distributed via GitHub Releases (US servers). (India DGFT SCOMET Category 5 Part 2 exempts publicly available / public-domain open-source software.)
 
 7. **Direct Support Chat in Application Tab (View 4)** (`support.md`, `tabs.md`)
    - Build `SupportRequests.h/.cpp` with a 60-second polling thread against `https://mv-server.ramshanker.in/api/support/sync` authenticated via the existing **Ed448** installation keypair (`code-core/AccountManager.h:7–35`).

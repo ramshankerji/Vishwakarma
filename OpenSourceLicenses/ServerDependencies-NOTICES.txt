@@ -2,7 +2,8 @@ Server Dependencies & Data Notices (server/)
 ============================================
 
 The backend telemetry server (`server/`) is not bundled into the Windows
-desktop installer (`VishwakarmaSetup.exe`). For completeness, its Python
+desktop installers (`Jantar_UserSetup_win10_win11_x64.exe` /
+`Mantar_UserSetup_win10_win11_x64.exe`). For completeness, its Python
 dependencies (`server/requirements.txt`) and embedded data notices are:
 
 - Django (>=5.2,<6.0): BSD-3-Clause (https://www.djangoproject.com/)

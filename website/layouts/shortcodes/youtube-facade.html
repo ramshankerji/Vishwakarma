@@ -1,0 +1,52 @@
+{{- $id := .Get "id" -}}
+{{- $title := .Get "title" | default "YouTube Video" -}}
+<div class="mv-yt-facade" data-yt-id="{{ $id }}" data-yt-title="{{ $title }}">
+  <style>
+    .mv-yt-facade {
+      max-width: 640px;
+      margin: 20px auto;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid #d0d7de;
+      background: #141816;
+      color: #f0f4f2;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 20px;
+      box-sizing: border-box;
+      text-align: center;
+    }
+    .mv-yt-facade iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    .mv-yt-play-btn {
+      padding: 10px 22px;
+      border-radius: 8px;
+      border: none;
+      background: #FF671F;
+      color: #ffffff;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mv-yt-play-btn:hover { background: #e55814; }
+    .mv-yt-note {
+      font-size: 0.82rem;
+      color: #b7c2bc;
+      max-width: 440px;
+      line-height: 1.4;
+    }
+    .mv-yt-note a { color: #81C784; }
+  </style>
+  <button type="button" class="mv-yt-play-btn" onclick="(function(btn){var box=btn.closest('.mv-yt-facade');var id=box.getAttribute('data-yt-id');var t=box.getAttribute('data-yt-title');box.style.padding='0';box.innerHTML='<iframe src=\'https://www.youtube-nocookie.com/embed/'+encodeURIComponent(id)+'?autoplay=1\' title=\''+t.replace(/'/g,'')+'\' allow=\'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture\' allowfullscreen></iframe>';})(this)">&#9654; Play Video: {{ $title }}</button>
+  <div class="mv-yt-note">
+    No connection is made to YouTube until you click Play (uses <code>youtube-nocookie.com</code>).
+    <a href="https://www.youtube.com/watch?v={{ $id }}" target="_blank" rel="noopener noreferrer">Watch on YouTube</a>
+  </div>
+</div>

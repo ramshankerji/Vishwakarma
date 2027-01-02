@@ -42,7 +42,7 @@ BEGIN
             VALUE "FileDescription", "Jantar Setup / Installer"
             VALUE "FileVersion", VW_FILEVERSION_STR
             VALUE "InternalName", "JantarSetup.exe"
-            VALUE "LegalCopyright", "Copyright (C) 2024-2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
+            VALUE "LegalCopyright", "Copyright (C) 2024-2027 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
             VALUE "OriginalFilename", "Jantar_UserSetup_win10_win11_x64.exe"
             VALUE "ProductName", "Jantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR

@@ -29,6 +29,14 @@ namespace ImprovementData {
 // Called by the UI thread whenever a top ribbon action button dispatches a command.
 void RecordRibbonAction(uint32_t commandId);
 
+// Current opt-in telemetry consent (Meta key "CurrentTelemetryConsent" in ImprovementStatistics.db).
+// Defaults to false (OFF) until explicitly enabled by the user in Setup or Tab 0 -> Settings.
+bool IsTelemetryEnabled();
+
+// Persists CurrentTelemetryConsent ("1" or "0") to ImprovementStatistics.db and notifies the
+// statistics thread immediately. Safe to call from the UI thread.
+void SetTelemetryEnabled(bool enabled);
+
 } // namespace ImprovementData
 
 // Dedicated statistics thread entry point. Started from wWinMain alongside the other

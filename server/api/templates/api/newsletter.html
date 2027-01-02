@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission Vishwakarma - Newsletter</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ink: #1c2321;
+    --paper: #f6f8f7;
+    --card: #ffffff;
+    --muted: #6b7671;
+    --accent: #138808;
+    --border: #dce3df;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #e6ebe8;
+      --paper: #141816;
+      --card: #1d2320;
+      --muted: #93a09a;
+      --accent: #35c24a;
+      --border: #2e3733;
+    }
+  }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    margin: 0;
+    padding: 48px 16px;
+    display: flex;
+    justify-content: center;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    max-width: 520px;
+    width: 100%;
+    padding: 28px 24px;
+    text-align: center;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 12px 0; }
+  p { margin: 0 0 16px 0; line-height: 1.5; }
+  .unsub-form { margin: 12px 0 16px 0; }
+  .unsub-link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--accent);
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+  }
+  .back { font-size: 0.88rem; color: var(--muted); }
+  .back a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Mission Vishwakarma Newsletter</h1>
+  <p>{{ message }}</p>
+  {% if unsubscribe_url %}
+  <form class="unsub-form" method="post" action="{{ unsubscribe_url }}">
+    <button type="submit" class="unsub-link">Click here to unsubscribe.</button>
+  </form>
+  {% endif %}
+  <p class="back"><a href="https://mv.ramshanker.in">Return to mv.ramshanker.in</a></p>
+</div>
+</body>
+</html>

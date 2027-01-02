@@ -15,8 +15,8 @@ By installing or using the Software, you acknowledge that you have read, underst
 
 1. Information We Collect:
 
-1.1 Automatically Collected Technical Data (Desktop Software):  
-When you install or use the Software (currently active in Jantar; intended for other Mission Vishwakarma applications such as Mantar once implemented), we automatically collect (or intend to collect in future releases, where marked "(Planned for future)") the following technical information:
+1.1 Opt-In Technical Data (Desktop Software):  
+Telemetry in the desktop Software (currently implemented in Jantar; intended for other Mission Vishwakarma applications such as Mantar once implemented) is **strictly opt-in and OFF by default**. No telemetry data is stored on disk or transmitted unless you explicitly enable it by ticking "Help improve this software by sending telemetry" during Setup or switching it ON in Application Tab -> Settings. When enabled, we collect (or intend to collect in future releases, where marked "(Planned for future)") the following technical information:
 
 1.1.1 Hardware Information:  
 (a) CPU model, architecture, core counts, base clock speed, instruction sets, and performance capabilities.  
@@ -52,8 +52,10 @@ When you install or use the Software (currently active in Jantar; intended for o
 (e) Detailed user interface interactions and workflow patterns (Planned for future).  
 (f) Session duration and frequency of use (open duration and focused duration recorded in 5-minute intervals).
 
-1.2 Website and Documentation Analytics:  
-When you visit our official website and documentation (https://mv.ramshanker.in), Google Analytics (gtag.js, Measurement ID G-4BHXRJ3P18) is loaded only if you explicitly accept analytics cookies via our website consent banner. If accepted, Google Analytics may set cookies and collect standard browser and device telemetry (such as pages visited, approximate region, referrer, and browser or operating system type) in accordance with Google's Privacy Policy. If you decline, no Google Analytics script or cookies are loaded. You may change or withdraw your consent at any time using the "Cookie Preferences" link in the website footer, or via browser privacy settings, cookie blockers, or the Google Analytics Opt-out Browser Add-on.
+1.2 Website Analytics, Video Embeds, and Newsletter Subscriptions:  
+(a) Analytics: When you visit our official website and documentation (https://mv.ramshanker.in), Google Analytics (gtag.js, Measurement ID G-4BHXRJ3P18) is loaded only if you explicitly accept analytics cookies via our website consent banner. If accepted, Google Analytics may set cookies and collect standard browser and device telemetry (such as pages visited, approximate region, referrer, and browser or operating system type) in accordance with Google's Privacy Policy. If you decline, no Google Analytics script or cookies are loaded. You may change or withdraw your consent at any time using the "Cookie Preferences" link in the website footer, or via browser privacy settings, cookie blockers, or the Google Analytics Opt-out Browser Add-on.  
+(b) Video Embeds: Embedded introduction videos on our website use a click-to-load facade. No request is sent to YouTube until you explicitly click Play (which loads the video from youtube-nocookie.com).  
+(c) Newsletter Subscriptions: If you enter your email address in the subscription box on https://mv.ramshanker.in, your email address and a random unsubscribe token are stored directly on our self-hosted server (https://mv-server.ramshanker.in, table NewsLetterSubscriptions) solely to send periodic Mission Vishwakarma project updates. We do not use third-party form or mailing-list providers for this signup. Clicking "Click here to unsubscribe." permanently deletes your row from NewsLetterSubscriptions immediately. You may also request removal at any time by emailing mv@ramshanker.in.
 
 1.3 Voluntarily Submitted Support Files:  
 If you voluntarily submit project files, logs, or other materials as part of a support request or bug report, we may use and anonymize them to diagnose issues and improve the Software, unless you specify otherwise at the time of submission.
@@ -69,10 +71,9 @@ We explicitly do not automatically collect:
 
 2. Legal Basis and Purpose for Data Collection:
 
-2.1 Legal Basis (GDPR/Data Protection Laws):  
-(a) Legitimate Interest: Software improvement, debugging, and performance optimization.  
-(b) Consent: Where explicitly provided for optional data collection features.  
-(c) Contract Performance: Providing software updates and support services.
+2.1 Legal Basis (GDPR / India DPDP Act 2023 / Data Protection Laws):  
+(a) Consent: Desktop telemetry (opt-in checkbox during Setup and live ON/OFF toggle in Application Tab -> Settings), website Google Analytics cookies (opt-in cookie banner), and newsletter subscriptions (voluntary email submission) are processed strictly on the basis of your freely given, specific, opt-in consent, which you may withdraw at any time.  
+(b) Functional / Update Delivery: Software update checks against GitHub Releases and security/abuse protection for our self-hosted server endpoints.
 
 2.2 Specific Purposes:  
 (a) Development and Optimization: Identifying performance bottlenecks and compatibility issues.  
@@ -132,11 +133,12 @@ In the unlikely event of a data breach involving your personal or system informa
 
 5. User Rights and Controls:
 
-5.1 Opt-Out and Control Options:  
-(a) Telemetry Settings: You can disable data collection through the application settings (Planned for future; not yet available in the current pre-alpha user interface).  
-(b) Limited Collection Mode: Minimal data collection option for essential functionality only (Planned for future; not yet available in the current pre-alpha user interface).  
-(c) Current Pre-Alpha Alternatives: Until in-app telemetry settings are implemented, users who do not wish to transmit telemetry from this official binary distribution may decline installation, block outbound network connections to the telemetry server (currently mv-server.ramshanker.in; URL may change in future), or inspect, modify, and rebuild the Software from source code under GNU AGPLv3+.  
-(d) Uninstallation: Uninstalling a Mission Vishwakarma application removes the application and deletes its per-application data folder (%LOCALAPPDATA%\MissionVishwakarma\<App>). When the last Mission Vishwakarma application on the system is uninstalled, the uninstaller also deletes the shared local statistics database (%LOCALAPPDATA%\MissionVishwakarma\ImprovementStatistics.db) and installation keys (%LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem and InstallationKey.pub), which stops all future data collection. Previously uploaded server records remain governed by Section 4.2 unless erased under Section 5.2.
+5.1 Opt-In, Opt-Out, and Control Options:  
+(a) Installer Opt-In: Telemetry is OFF by default. During Setup, you may choose whether to tick "Help improve this software by sending telemetry". Your choice is stored locally in %LOCALAPPDATA%\MissionVishwakarma\ImprovementStatistics.db (Meta key CurrentTelemetryConsent = 1 or 0). Silent (`--quiet`) fresh installs default to OFF (0).  
+(b) In-App Settings Toggle: You can switch telemetry ON or OFF at any time inside Jantar under Application Tab (Tab 0) -> Settings. When OFF, the background telemetry thread discards all counters in memory and neither writes telemetry data to disk nor transmits anything to mv-server.ramshanker.in.  
+(c) Limited Collection Mode: Finer-grained collection tiers (Planned for future).  
+(d) Newsletter Unsubscribe: Clicking "Click here to unsubscribe." on the confirmation page (or your unsubscribe link) immediately deletes your email row from NewsLetterSubscriptions on our server.  
+(e) Uninstallation: Uninstalling a Mission Vishwakarma application removes the application and deletes its per-application data folder (%LOCALAPPDATA%\MissionVishwakarma\<App>). When the last Mission Vishwakarma application on the system is uninstalled, the uninstaller also deletes the shared local statistics database (%LOCALAPPDATA%\MissionVishwakarma\ImprovementStatistics.db) and installation keys (%LOCALAPPDATA%\MissionVishwakarma\Credentials\InstallationKey.pem and InstallationKey.pub), which stops all future data collection. Previously uploaded server records remain governed by Section 4.2 unless erased under Section 5.2.
 
 5.2 Data Subject Rights (GDPR and Similar Laws):  
 Where applicable by law, you have the right to:  

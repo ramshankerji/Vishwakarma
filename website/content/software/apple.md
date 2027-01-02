@@ -451,7 +451,7 @@ Currently, `FontManager.cpp` loads the primary UI font from a Win32 `.rc` resour
 
 ### 8.5 Extensions & the iOS Process-Spawning Restriction (`ExtensionCommunications.cpp`)
 
-Currently, `ExtensionCommunications.cpp` runs `.std` (STAAD.Pro) and `.dxf` importers out-of-process using a Win32 Restricted Token + Job Object (`JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1`, `512 MB` memory cap, `JOB_OBJECT_UILIMIT_ALL`) + anonymous pipes (`CreatePipe`) + `CreateProcessW` running embedded Python (`code-external/python-embed`) or `VishwakarmaExtension.exe`.
+Currently, `ExtensionCommunications.cpp` runs `.std` (STAAD.Pro) and `.dxf` importers out-of-process using a Win32 Restricted Token + Job Object (`JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1`, `512 MB` memory cap, `JOB_OBJECT_UILIMIT_ALL`) + anonymous pipes (`CreatePipe`) + `CreateProcessW` running embedded Python (`code-external/python-embed`) or `JantarExtension.exe`.
 
 **Platform Difference Between macOS and iOS**:
 1. **macOS (`TARGET_OS_OSX`) — Out-of-Process Sandboxed Subprocess (Identical Architecture to Windows)**:
@@ -484,7 +484,7 @@ Currently, `code-external/VishwakarmaExternal.vcxproj` compiles the stable third
 | **wolfSSL** (`wolfssl/`) | Ed448 manifest signing & TLS | Build via CMake (`-DBUILD_SHARED_LIBS=OFF -DWOLFSSL_ED448=yes -DWOLFSSL_ASM=no`, same flags as `BuildWolfSSL.ps1`), or use Apple Security/CryptoKit on Apple platforms. |
 | **Protobuf + Abseil** (`protobuf/`) | `.bha` payloads & extension IPC | Build via CMake (`-Dprotobuf_BUILD_TESTS=OFF -DCMAKE_CXX_STANDARD=20`). Abseil & Protobuf natively support Darwin (`__APPLE__`). |
 | **PocketPy** (`pocketpy/pocketpy.c`) | Sandboxed in-process scripting (`PK_ENABLE_OS=0`, `PK_ENABLE_THREADS=0`) | Single-file C17 amalgamation; compiles cleanly on Clang (`arm64` & `x86_64`), ideal for iOS in-process worker. |
-| **CPython** (`cpython/`) | Static extension worker (`VishwakarmaExtension.exe`) | macOS subprocess helper (`Contents/Helpers/`); replaced by PocketPy or native C++ on iOS due to `posix_spawn` ban. |
+| **CPython** (`cpython/`) | Static extension worker (`JantarExtension.exe`) | macOS subprocess helper (`Contents/Helpers/`); replaced by PocketPy or native C++ on iOS due to `posix_spawn` ban. |
 
 ### 9.2 Cross-Platform Pre-Build Scripts
 

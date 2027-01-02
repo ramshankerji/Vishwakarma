@@ -1259,6 +1259,36 @@ static void CheckAndApplyOnlineUpdate(const fs::path& installDir,
 // =================================================================================
 
 #include "AccountManager.h"
+#include <sqlite3.h>
+
+static void SaveTelemetryConsentToDb(bool consent, bool onlyIfMissing) {
+    const fs::path dir = SharedDataDir();
+    if (dir.empty()) return;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string dbPath = WideToUtf8((dir / L"ImprovementStatistics.db").wstring());
+    sqlite3* db = nullptr;
+    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return;
+    }
+    sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;", nullptr, nullptr, nullptr);
+    if (sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS Meta (key TEXT PRIMARY KEY, value TEXT);",
+                     nullptr, nullptr, nullptr) == SQLITE_OK) {
+        const char* sql = onlyIfMissing
+            ? "INSERT OR IGNORE INTO Meta(key,value) VALUES('CurrentTelemetryConsent', ?1);"
+            : "INSERT INTO Meta(key,value) VALUES('CurrentTelemetryConsent', ?1)"
+              " ON CONFLICT(key) DO UPDATE SET value=?1;";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            const char* val = consent ? "1" : "0";
+            sqlite3_bind_text(stmt, 1, val, -1, SQLITE_STATIC);
+            sqlite3_step(stmt);
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+}
 
 static std::string LoadResourceBytes(int id) {
     HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -1298,14 +1328,17 @@ static std::string NormalizeCrlf(const std::string& s) {
 }
 
 static std::atomic<int> g_licenseDecision = 0; // 0 = undecided, 1 = accept, -1 = reject.
+static bool g_telemetryConsentChoice = false;
 #define IDC_VW_ACCEPT         301
 #define IDC_VW_REJECT         302
+#define IDC_VW_TELEMETRY      304
 #define WM_VW_LICENSE_SCROLL  (WM_APP + 10)
 #define IDT_VW_LICENSE_POLL   10
 
 struct LicenseDialogState {
     HWND hWnd = nullptr;
     HWND edit = nullptr;
+    HWND telemetryCheck = nullptr;
     HWND acceptBtn = nullptr;
     HWND rejectBtn = nullptr;
     WNDPROC origEditProc = nullptr;
@@ -1470,6 +1503,8 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
     case WM_COMMAND:
         if (LOWORD(wParam) == IDC_VW_ACCEPT) {
             if (st && !st->reachedBottom) return 0;
+            g_telemetryConsentChoice = (st && st->telemetryCheck &&
+                SendMessageW(st->telemetryCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
             g_licenseDecision = 1;
             DestroyWindow(hWnd);
             return 0;
@@ -1609,13 +1644,13 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
             RECT pctRect{ trackX, trackBottom + px(5), labelRight, st->bodyBottom };
             DrawTextW(memDC, pctText.c_str(), -1, &pctRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            // Footer helper text on left of Accept / Reject buttons
+            // Footer helper text on left of Accept / Reject buttons (below telemetry checkbox row)
             SelectObject(memDC, st->uiFont);
             SetTextColor(memDC, st->reachedBottom ? GetSysColor(COLOR_BTNTEXT) : RGB(95, 95, 95));
             const wchar_t* footerHint = st->reachedBottom
                 ? L"Click Accept to proceed with Setup, or Reject to cancel."
                 : L"Scroll to the bottom to enable Accept.";
-            RECT hintRect{ st->margin, st->footerTop + px(1), cw - st->margin - px(256), ch };
+            RECT hintRect{ st->margin, st->footerTop + px(36), cw - st->margin - px(256), ch };
             DrawTextW(memDC, footerHint, -1, &hintRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             DeleteObject(fillBrush);
@@ -1639,7 +1674,9 @@ static LRESULT CALLBACK LicenseWndProc(HWND hWnd, UINT message, WPARAM wParam, L
     return DefWindowProcW(hWnd, message, wParam, lParam);
 }
 
-static bool ShowLicenseAgreementDialog() {
+static bool ShowLicenseAgreementDialog(bool& outTelemetryConsent) {
+    outTelemetryConsent = false;
+    g_telemetryConsentChoice = false;
     const std::wstring sepLine = L"======================================================================\r\n";
     const std::wstring introBody = Utf8ToWide(NormalizeCrlf(TrimEdgeNewlines(StripFrontMatter(LoadResourceBytes(IDR_VW_EULA_MD)))));
     const std::wstring agplBody = Utf8ToWide(NormalizeCrlf(TrimEdgeNewlines(LoadResourceBytes(IDR_VW_AGPL_MD))));
@@ -1714,7 +1751,7 @@ static bool ShowLicenseAgreementDialog() {
 
     RECT client{};
     GetClientRect(st.hWnd, &client);
-    const int buttonWidth = px(108), buttonHeight = px(30), footerH = px(52);
+    const int buttonWidth = px(108), buttonHeight = px(30), footerH = px(82);
     st.headerH = px(62);
     st.margin = px(14);
     st.sideW = px(144);
@@ -1731,7 +1768,15 @@ static bool ShowLicenseAgreementDialog() {
         editX, st.bodyTop, editW, editH,
         st.hWnd, nullptr, wc.hInstance, nullptr);
 
-    const int btnY = st.footerTop + (footerH - buttonHeight) / 2;
+    const int checkY = st.footerTop + px(9);
+    const int checkH = px(22);
+    st.telemetryCheck = CreateWindowExW(0, L"BUTTON",
+        L"Help improve this software by sending telemetry",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        st.margin, checkY, client.right - 2 * st.margin, checkH,
+        st.hWnd, (HMENU)IDC_VW_TELEMETRY, wc.hInstance, nullptr);
+
+    const int btnY = st.footerTop + px(40);
     st.acceptBtn = CreateWindowExW(0, L"BUTTON", L"Accept",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
         client.right - st.margin - 2 * buttonWidth - px(8), btnY,
@@ -1743,6 +1788,10 @@ static bool ShowLicenseAgreementDialog() {
 
     HFONT fallbackFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HFONT btnFont = st.uiFont ? st.uiFont : fallbackFont;
+    if (st.telemetryCheck) {
+        SendMessageW(st.telemetryCheck, WM_SETFONT, (WPARAM)btnFont, TRUE);
+        SendMessageW(st.telemetryCheck, BM_SETCHECK, BST_UNCHECKED, 0);
+    }
     if (st.acceptBtn) {
         SendMessageW(st.acceptBtn, WM_SETFONT, (WPARAM)btnFont, TRUE);
         EnableWindow(st.acceptBtn, FALSE);
@@ -1785,6 +1834,7 @@ static bool ShowLicenseAgreementDialog() {
 
     for (HFONT f : { st.uiFont, st.boldFont, st.titleFont, st.monoFont }) if (f) DeleteObject(f);
     if (st.headerIcon) DestroyIcon(st.headerIcon);
+    outTelemetryConsent = g_telemetryConsentChoice;
     return g_licenseDecision == 1;
 }
 
@@ -2345,7 +2395,8 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         return 1;
     }
 
-    if (!quietMode && !ShowLicenseAgreementDialog()) {
+    bool telemetryConsent = false;
+    if (!quietMode && !ShowLicenseAgreementDialog(telemetryConsent)) {
         if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
         CoUninitialize();
         return 1;
@@ -2379,6 +2430,11 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
 
         // Preserve existing shared local Ed448 installation identity keypair (creates only if missing).
         AccountManager::EnsureInstallationKey();
+
+        // Persist opt-in telemetry preference in ImprovementStatistics.db (Meta table).
+        // Interactive Setup writes the user's tickbox choice (0 or 1); silent/update installs
+        // preserve any existing preference and default to 0 (OFF) on fresh install.
+        SaveTelemetryConsentToDb(telemetryConsent, quietMode /*onlyIfMissing*/);
 
         PruneChannelFolders(dir, parsed.release.channel, parsed.release.folderTag);
 

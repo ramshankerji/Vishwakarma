@@ -1,6 +1,6 @@
 ---
 name: cpython-static-worker
-description: "VishwakarmaExtension.exe (frozen static CPython worker) IMPLEMENTED 2026-07-06 — build pipeline, hardening tricks, gotchas"
+description: "JantarExtension.exe (frozen static CPython worker) IMPLEMENTED 2026-07-06 — build pipeline, hardening tricks, gotchas"
 metadata: 
   node_type: memory
   type: project

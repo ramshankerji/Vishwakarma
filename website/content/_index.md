@@ -7,13 +7,13 @@ draft = false
 **We are on a mission to make India आत्मनिर्भर in engineering softwares by 2035.**  
 स्वागत, স্বাগতম, સ્વાગત, ಸ್ವಾಗತ, خوش آمدید, സ്വാഗതം, ꯈꯨꯔꯨꯝꯖꯔꯤ, ସ୍ୱାଗତ, ਸਵਾਗਤ, ᱥᱣᱟᱜᱟᱛ, ڀلي ڪري آيا, வரவேற்பு, స్వాగతం, Welcome.
 
-{{< youtube DD0ydWxHhM4 >}}
+{{< youtube-facade id="DD0ydWxHhM4" title="Mission Vishwakarma Introduction" >}}
 
 Picking up pace for fast and continuous improvement.
 
 Join us to improve the module useful for your field of expertise. This website is our home page. All the documentations and user manuals shall be added here. This website is developed like a book, where you can read chapter by chapter. In future we will have dedicated tutorial section as well. All the coding (software development) related design documents are also published here. It is free open source  Made-In-India software.  
 
-Signup to our Monthly/Weekly updates E-mail / Messages using this link. [Join Mission Vishwakarma](https://forms.gle/uFFDMuXBShLXhZYH6)
+{{< newsletter >}}
 
 Various modules of different disciplines are alphabetically listed below.
 

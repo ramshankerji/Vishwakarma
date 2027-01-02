@@ -38,7 +38,7 @@
 ## Extensions, server, writing
 - [Login design](login-design.md) — DESIGNED ONLY (login.md doc): account = immutable Ed448 keypair + salt, disable-only credential slots, no merger ever, pepper-vs-salt hash split
 - [Extension system](extension-system-mvp.md) — protobuf-over-pipes IPC, STD + DXF importers, PocketPy vendored; deploy path and setup-bundle path must BOTH be wired; AppContainer next; store↔login design in extensions.md §6 (PLANNED)
-- [CPython static worker](cpython-static-worker.md) — VishwakarmaExtension.exe frozen CPython 3.13.14; BuildCPython.ps1 pipeline, freeze gotchas, nt-scrub via Py_mod_exec slot
+- [CPython static worker](cpython-static-worker.md) — JantarExtension.exe frozen CPython 3.13.14; BuildCPython.ps1 pipeline, freeze gotchas, nt-scrub via Py_mod_exec slot
 - [DXF import diagnostics](dxf-import-diagnostics.md) — %TEMP% marker forensics, standalone worker drive script, auto-import env hooks, Page2D float32 coordinate limits
 - [Telemetry system](telemetry-system.md) — AccountManager Ed448 chain (wolfSSL) + ImprovementData SQLite + Django ./server, live on a Pi behind Cloudflare; canonical host mv-server.ramshanker.in
 - [User edits design](useredits-design.md) — DESIGNED ONLY (useredits.md): wiki [edit] links, Hugo RawMd output, Django /api/edits → bot PRs; single-branch premise pushed back to per-proposal branches

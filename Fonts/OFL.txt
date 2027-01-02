@@ -1,4 +1,22 @@
-Copyright 2022 The Noto Project Authors (https://github.com/notofonts/math)
+Copyright Notices for Bundled Noto Sans Font Software (SIL OFL-1.1):
+- NotoSans / NotoSans-Italic: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+  (Note: Both the embedded NotoSans TTF resource and its compiled MSDF glyph atlas remain licensed under SIL OFL 1.1.)
+- NotoSansArabic: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
+- NotoSansBengali: Copyright 2025 The Noto Project Authors (https://github.com/notofonts/bengali)
+- NotoSansDevanagari: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
+- NotoSansGujarati: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/gujarati)
+- NotoSansGurmukhi: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/gurmukhi)
+- NotoSansKannada: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/kannada)
+- NotoSansMalayalam: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/malayalam)
+- NotoSansMath: Copyright 2022 Google LLC. All Rights Reserved. (https://github.com/notofonts/math)
+- NotoSansMeeteiMayek: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/meetei-mayek)
+- NotoSansOlChiki: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/ol-chiki)
+- NotoSansOriya: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/oriya)
+- NotoSansSymbols / NotoSansSymbols2: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+- NotoSansTamil: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/tamil)
+- NotoSansTelugu: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/telugu)
+- NotoSansThai: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai)
+- NotoSansJP / NotoSansKR / NotoSansSC / NotoSansTC: (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

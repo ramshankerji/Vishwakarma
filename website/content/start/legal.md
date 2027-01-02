@@ -1,7 +1,7 @@
 ---
 title: "Legal Aspects"
 weight: 11200
--------------
+---
 This page provides a brief overview of the legal position of Mission Vishwakarma.  
 This page is not a substitute for the actual Software License (AGPLv3+), Developer Certificate of Origin, Privacy Policy, or legal advice from a qualified professional.
 
@@ -35,11 +35,16 @@ References to standards, clauses, methods, notation, load cases, material proper
 We do not knowingly include material that infringes third-party patents, copyrights, trademarks, trade secrets, or other rights.  
 However, we cannot guarantee that every algorithm, workflow, feature, dependency, file format, process, or contribution is free from third-party claims in every jurisdiction.  
 To safeguard users, developers, and organizations, contributors may be required to accept a Contributor License Agreement, Developer Certificate of Origin, or similar contribution process.  
-Current Contributor License Agreement: https://mv.ramshanker.in/start/contributor-license-agreement/
+Current Developer Certificate of Origin: https://mv.ramshanker.in/start/developer-certificate-of-origin/
 
-## EULA
+## License & Privacy Notice
 Current License & Privacy Notice: https://mv.ramshanker.in/start/license-privacy/  
-The EULA contains detailed terms relating to software use, disclaimers, limitations, support, liability, and engineering responsibility.  
+The License & Privacy Notice contains detailed terms relating to software use, disclaimers, limitations, support, liability, telemetry consent, and engineering responsibility.
+
+## Trademarks & Non-Affiliation
+"Mission Vishwakarma", "Jantar", "Mantar", and the logo artwork are trademarks of Ram Shanker and are not licensed under GNU AGPLv3+ for endorsing or branding forks.
+
+AutoCAD® and DXF™ are trademarks or registered trademarks of Autodesk, Inc. STAAD® and STAAD.Pro® are registered trademarks of Bentley Systems, Incorporated. Windows® and DirectX® are registered trademarks of Microsoft Corporation. All other product names, logos, and brands are property of their respective owners. Use of these names is solely for identification and interoperability and does not imply endorsement or affiliation.  
 
 ## Privacy
 Privacy of users is important to Mission Vishwakarma.  
@@ -56,7 +61,7 @@ Mission Vishwakarma is provided as-is. It does not replace sound engineering pri
 Users must independently verify all software outputs before using them for design, construction, manufacturing, fabrication, procurement, safety-critical work, commercial decisions, statutory submissions, or professional certification.
 
 ## Current Status
-Mission Vishwakarma is being developed initially by Ram Shanker in personal time and mostly on personal hardware. We are yet to formalize our Self-Signed Developer Certificate of Origin, Name verified by UPI Payment of Rs. 1 code contribution workflow. Until then:
+Mission Vishwakarma is being developed initially by Ram Shanker in personal time and mostly on personal hardware. We are yet to formalize our Developer Certificate of Origin contribution workflow (developers will verify the original names independently before accepting contributions). Until then:
 * Source-code contributions and pull requests are not accepted.
 * No external contributor should submit code, documentation, design files, or other copyrightable material.
 * Third-party dependencies remain governed by their own licences.
@@ -70,22 +75,30 @@ All engineering models, drawings, files, calculations, project data, and outputs
 ## Third-Party Dependencies
 Mission Vishwakarma uses third-party open-source libraries. These dependencies are governed by their own licences.
 
+Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.
+
 | Library Name | License | Homepage | Upstream |
 | :--- | :--- | :--- | :--- |
 | zlib | Zlib | [https://zlib.net/](https://zlib.net/) | [Link](https://github.com/madler/zlib) |
 | libpng | libpng License | [https://www.libpng.org/](http://www.libpng.org/pub/png/libpng.html) | [Link](https://github.com/pnggroup/libpng.git) |
-| FreeType | FTL / GPLv2 | [https://freetype.org/](https://freetype.org/) | [Link](https://gitlab.freedesktop.org/freetype/freetype.git) |
+| FreeType | FTL / GPLv2+ (FTL used with PlutoVG) | [https://freetype.org/](https://freetype.org/) | [Link](https://gitlab.freedesktop.org/freetype/freetype.git) |
 | msdf-atlas-gen | MIT | [https://github.com/Chlumsky/msdf-atlas-gen](https://github.com/Chlumsky/msdf-atlas-gen) | [Link](https://github.com/Chlumsky/msdf-atlas-gen.git) |
 | DirectX-Headers | MIT | [https://github.com/microsoft/DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | [Link](https://github.com/microsoft/DirectX-Headers) |
 | LunaSVG | MIT | [https://github.com/sammycage/lunasvg](https://github.com/sammycage/lunasvg) | [Link](https://github.com/sammycage/lunasvg) |
 | fast_float | Apache-2.0 / MIT / BSL-1.0 | [https://github.com/fastfloat/fast_float](https://github.com/fastfloat/fast_float) | [Link](https://github.com/fastfloat/fast_float) |
 | wolfSSL | GPLv3 | [https://www.wolfssl.com/](https://www.wolfssl.com/) | [Link](https://github.com/wolfSSL/wolfssl) |
 | CPython | PSF-2.0 | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython) |
+| CPython bundled: `dtoa.c` (David M. Gay / Lucent) | Lucent / David M. Gay Notice | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython/blob/main/Python/dtoa.c) |
+| CPython bundled: `mimalloc` | MIT | [https://github.com/microsoft/mimalloc](https://github.com/microsoft/mimalloc) | [Link](https://github.com/microsoft/mimalloc) |
+| CPython bundled: Mersenne Twister | BSD-3-Clause | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython/blob/main/Modules/_randommodule.c) |
+| CPython bundled: SipHash24 | MIT | [https://github.com/majek/csiphash](https://github.com/majek/csiphash) | [Link](https://github.com/python/cpython/blob/main/Python/pyhash.c) |
+| CPython bundled: cfuhash | BSD-3-Clause | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython/blob/main/Modules/_tracemalloc.c) |
+| CPython bundled: GUS (`qsbr.c`) | BSD-2-Clause | [https://www.python.org/](https://www.python.org/) | [Link](https://github.com/python/cpython/blob/main/Python/qsbr.c) |
 | Protobuf | BSD-3-Clause | [https://protobuf.dev/](https://protobuf.dev/) | [Link](https://github.com/protocolbuffers/protobuf) |
-| PocketPy | MIT | [https://pocketpy.dev/](https://pocketpy.dev/) | [Link](https://github.com/pocketpy/pocketpy) |
-| PlutoVG | MIT | [https://github.com/sammycage/plutovg](https://github.com/sammycage/plutovg) | [Link](https://github.com/sammycage/plutovg) |
+| PocketPy (incl. Axel Kohlmeyer `_log_spline_tbl.h`) | MIT + BSD-3-Clause | [https://pocketpy.dev/](https://pocketpy.dev/) | [Link](https://github.com/pocketpy/pocketpy) |
+| PlutoVG | MIT (+ FTL + Unlicense/MIT) | [https://github.com/sammycage/plutovg](https://github.com/sammycage/plutovg) | [Link](https://github.com/sammycage/plutovg) |
 | SQLite | Public Domain | [https://sqlite.org/](https://sqlite.org/) | [Link](https://github.com/sqlite/sqlite) |
-| Noto Sans (Fonts) | SIL OFL-1.1 | [https://fonts.google.com/noto](https://fonts.google.com/noto) | [Link](https://github.com/notofonts) |
+| Noto Sans Fonts (Noto Project, Google LLC, Adobe w/ RFN 'Source') | SIL OFL-1.1 | [https://fonts.google.com/noto](https://fonts.google.com/noto) | [Link](https://github.com/notofonts) |
 | Abseil C++ | Apache-2.0 | [https://abseil.io/](https://abseil.io/) | [Link](https://github.com/abseil/abseil-cpp) |
 | utf8_range | MIT | [https://protobuf.dev/](https://protobuf.dev/) | [Link](https://github.com/protocolbuffers/protobuf/tree/main/third_party/utf8_range) |
 | HACL* (via CPython) | MIT | [https://hacl-star.github.io/](https://hacl-star.github.io/) | [Link](https://github.com/hacl-star/hacl-star) |

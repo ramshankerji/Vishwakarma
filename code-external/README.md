@@ -4,7 +4,7 @@ TO-DO: Auto-build and test latest upstream release commit and check-in in our so
 
 **Build integration**
 
-The Visual Studio solution includes `VishwakarmaExternal.vcxproj`, a static-library project for source-based dependencies that are stable between normal app edits: SQLite, PocketPy, LunaSVG/PlutoVG, libpng, zlib, and OpenSSL.
+The Visual Studio solution includes `VishwakarmaExternal.vcxproj`, a static-library project for source-based dependencies that are stable between normal app edits: SQLite, PocketPy, LunaSVG/PlutoVG, libpng, zlib, and wolfSSL.
 
 The main app links `build\<Configuration>\External\VishwakarmaExternal.lib` instead of compiling those source files inside `code-core\Vishwakarma.vcxproj`.
 
@@ -71,5 +71,5 @@ cmake --build build\protobuf-x64-release --config Release --target libprotobuf-l
 cmake -S code-external\protobuf -B build\protobuf-x64-debug -A x64 -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_MSVC_STATIC_RUNTIME=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebug  
 cmake --build build\protobuf-x64-debug --config Debug --target libprotobuf-lite  
 
-**OpenSSL**
-OpenSSL is built automatically by `VishwakarmaExternal.vcxproj` into `build\openssl-x64-debug` or `build\openssl-x64-release`, then `libssl.lib` and `libcrypto.lib` are merged into `VishwakarmaExternal.lib`. The OpenSSL build uses `no-shared`, `no-pinshared`, `no-asm`, and `build_libs`, so it creates static libraries without requiring NASM. Perl is required locally for OpenSSL configuration; GitHub Actions `windows-latest` runners include Perl by default.
+**wolfSSL**
+wolfSSL is built automatically by `VishwakarmaExternal.vcxproj` via `code-miscellaneous\BuildWolfSSL.ps1` (CMake + MSVC, zero Perl dependency) into `build\wolfssl-x64-debug` or `build\wolfssl-x64-release`, then `wolfssl.lib` is merged into `VishwakarmaExternal.lib` and linked by the launchers, installers, and `ManifestSignTool`. The build uses static libraries (`BUILD_SHARED_LIBS=OFF`, `WOLFSSL_ASM=no`) with Ed448, SHA-256/SHA-512/SHA-3, PKCS#8, and TLS enabled.

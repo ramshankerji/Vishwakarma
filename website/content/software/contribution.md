@@ -4,9 +4,9 @@ weight: 100209
 ---
 
 This page is the design document for accepting external pull requests. It covers (a) the legal
-instrument every code contributor executes — a **Self-Signed Developer Certificate of Origin, Name
-verified by UPI Payment of Rs. 1** brokered by our Django server — and (b) **vishwakarma-bot**,
-the GitHub App that enforces the policy automatically on the repository.
+instrument every code contributor executes — a **Self-Signed Developer Certificate of Origin**
+(developers will verify the original names independently before accepting contributions) — and
+(b) **vishwakarma-bot**, the GitHub App that enforces the policy automatically on the repository.
 
 ---
 
@@ -15,7 +15,7 @@ the GitHub App that enforces the policy automatically on the repository.
 | Pull request touches | Requirement |
 |----------------------|-------------|
 | Only files under `website/` | None. Documentation fixes are welcome from anyone. |
-| Anything outside `website/` | A verified Self-Signed Developer Certificate of Origin (name verified by UPI payment of Rs. 1) must already be on file for the PR author's GitHub account. Otherwise the bot closes the PR with an explanation. |
+| Anything outside `website/` | A verified Self-Signed Developer Certificate of Origin must already be on file for the PR author's GitHub account (developers will verify the original names independently before accepting contributions). Otherwise the bot closes the PR with an explanation. |
 
 The signed document itself is **private**: it is stored on our server (the same hardened Raspberry Pi
 that runs the telemetry server, see `server/README.md`) and is never exposed publicly. The only thing
@@ -56,42 +56,38 @@ valid for past contributions but the bot can be flipped to require the new versi
 
 ---
 
-## Self-Signed DCO with Rs. 1 UPI Name Verification
+## Self-Signed DCO and Independent Name Verification
 
-To keep contributor verification lightweight, low-cost, and privacy-minimal without requiring any
-government ID numbers:
+To keep contributor verification lightweight, zero-payment, and privacy-minimal without requiring any
+government ID numbers or payment handling:
 
 *   The contributor logs in via GitHub OAuth, reviews the generated DCO document, and accepts/self-signs it.
-*   Identity name verification is performed via a nominal **Rs. 1 UPI payment**, whose banking
-    settlement record carries the verified account-holder name and transaction reference.
-*   No sensitive government ID numbers or bank credentials are ever collected or stored by our server.
-*   *Open point:* Foreign contributors without UPI can use a manual fallback (self-signed PDF
-    exchanged over email at the maintainer's discretion, recorded in the same table with
-    `method = "manual"`) without any schema change.
+*   Developers will verify the original names independently before accepting contributions.
+*   No sensitive government ID numbers, bank credentials, or payments are ever collected or stored by our server.
 
 ---
 
 ## Signing Flow (Brokered by Our Server)
 
 ```text
-Contributor                 mv-server.ramshanker.in            UPI Verification
-    |                                |                                   |
-    | 1. open /cla/                  |                                   |
-    |------------------------------->|                                   |
-    | 2. redirect to GitHub OAuth    |                                   |
-    |<------------------------------>|   (proves control of account,     |
-    |                                |    yields numeric id + login)     |
-    | 3. shown generated DCO PDF     |                                   |
-    |<-------------------------------|                                   |
-    | 4. accept DCO & pay Rs. 1 UPI  |                                   |
-    |------------------------------->| 5. verify Rs. 1 UPI payment       |
-    |                                |---------------------------------->|
-    |                                | 6. verified payer name + UTR ref  |
-    |                                |<----------------------------------|
-    |                                | 7. record signed DCO PDF,         |
-    |                                |    store privately, insert DB row |
-    | 8. confirmation page           |                                   |
-    |<-------------------------------|                                   |
+Contributor                 mv-server.ramshanker.in            Maintainers
+    |                                |                              |
+    | 1. open /cla/                  |                              |
+    |------------------------------->|                              |
+    | 2. redirect to GitHub OAuth    |                              |
+    |<------------------------------>|  (proves control of account, |
+    |                                |   yields numeric id + login) |
+    | 3. shown generated DCO PDF     |                              |
+    |<-------------------------------|                              |
+    | 4. accept & submit self-signed |                              |
+    |------------------------------->| 5. independent name check    |
+    |                                |----------------------------->|
+    |                                | 6. verified approval         |
+    |                                |<-----------------------------|
+    |                                | 7. record signed DCO PDF,    |
+    |                                |    store privately, insert   |
+    | 8. confirmation page           |    verified DB row           |
+    |<-------------------------------|                              |
 ```
 
 Step details:
@@ -101,9 +97,8 @@ Step details:
     No separate OAuth App is needed and no GitHub password ever touches our server.
 2.  **PDF generation.** Server fills the versioned agreement template with the identity block and
     computes its SHA-256. The DCO is shown to the signer for review and self-signed acceptance.
-3.  **UPI Rs. 1 name verification.** Contributor completes a Rs. 1 UPI payment tied to their
-    submission reference. The server verifies the transaction and records the verified legal name
-    and transaction reference.
+3.  **Independent name verification.** Developers will verify the original names independently
+    before accepting contributions and marking the contributor record verified.
 4.  **Record.** One row per GitHub numeric ID (re-signing a newer agreement version updates it).
 
 ---
@@ -117,8 +112,7 @@ A new Django app `cla/` beside the existing `api/` app, same project, same harde
 |----------------------|--------|---------|
 | `/cla/`              | GET    | Entry page: policy explanation + "Sign in with GitHub". |
 | `/cla/callback/github` | GET  | OAuth redirect; establishes numeric ID, shows the DCO for review. |
-| `/cla/sign`          | POST   | Records self-signed DCO acceptance and initiates Rs. 1 UPI verification. |
-| `/cla/callback/upi`  | POST   | Payment verification callback: verify, store, confirm. |
+| `/cla/sign`          | POST   | Records self-signed DCO acceptance pending independent name verification. |
 | `/api/github/webhook`| POST   | vishwakarma-bot webhook receiver (below). |
 
 There is deliberately **no public "is signed?" endpoint**: the webhook handler and the signature
@@ -129,16 +123,15 @@ nothing extra to authenticate.
 
 ```text
 cla_signature
-  github_user_id   INTEGER PRIMARY KEY  -- immutable numeric GitHub ID
-  github_login     TEXT                 -- snapshot at signing time, display only
-  signer_name      TEXT                 -- legal name verified via Rs. 1 UPI payment
-  email            TEXT
+  github_user_id    INTEGER PRIMARY KEY  -- immutable numeric GitHub ID
+  github_login      TEXT                 -- snapshot at signing time, display only
+  signer_name       TEXT                 -- legal name independently verified by developers
+  email             TEXT
   agreement_version TEXT
-  document_sha256  TEXT
-  upi_txn_ref      TEXT                 -- Rs. 1 UPI transaction reference
-  method           TEXT                 -- "self-signed-upi" | "manual"
-  signed_at_utc    TEXT
-  pdf_path         TEXT                 -- private path, see below
+  document_sha256   TEXT
+  method            TEXT                 -- "self-signed-verified" | "manual"
+  signed_at_utc     TEXT
+  pdf_path          TEXT                 -- private path, see below
 ```
 
 **Privacy and storage.** Signed PDFs go to a directory under the service's writable state dir
@@ -217,22 +210,18 @@ passes.
 
 ## Implementation Order
 
-1.  UPI Rs. 1 verification setup (payment gateway / webhook integration).
-2.  `cla/` Django app: GitHub OAuth identification + PDF generation, with a stub verification step;
-    schema + private storage in place. → verify: full flow locally with the stub.
-3.  Real UPI verification adapter behind the stub interface. → verify: one real verification end-to-end (self).
-4.  GitHub App registration + webhook endpoint + decision logic. → verify: on a scratch repository,
+1.  `cla/` Django app: GitHub OAuth identification + PDF generation + independent developer verification
+    workflow; schema + private storage in place. → verify: full flow locally.
+2.  GitHub App registration + webhook endpoint + decision logic. → verify: on a scratch repository,
     all four cases of the decision table.
-5.  Check-run publication + branch protection on the real repository. → verify: unsigned test
-    account's PR is closed and unmergeable; after signing and reopening it passes.
-6.  Public announcement: short contributor-facing page on the website linking to `/cla/`.
+3.  Check-run publication + branch protection on the real repository. → verify: unsigned test
+    account's PR is closed and unmergeable; after signing, verification, and reopening it passes.
+4.  Public announcement: short contributor-facing page on the website linking to `/cla/`.
 
 ---
 
 ## Open Questions
 
-*   Non-UPI (foreign) contributors — manual fallback exists on paper; formalise only when the
-    first such contributor actually appears.
 *   Agreement version bumps — current design keeps old signatures valid; whether a re-sign is ever
     forced is a policy decision deferred until the text actually changes.
 *   Whether `website/`-only PRs should also get a gentle nudge comment about the DCO for future

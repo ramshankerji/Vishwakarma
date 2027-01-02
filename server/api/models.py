@@ -86,3 +86,16 @@ class UsageRecord(models.Model):
                                     name="unique_installation_client_row"),
         ]
         indexes = [models.Index(fields=["interval_start_utc"])]
+
+
+class NewsLetterSubscription(models.Model):
+    """Email newsletter subscription submitted from https://mv.ramshanker.in."""
+    email = models.EmailField(max_length=254, unique=True)
+    unsubscribe_token = models.CharField(max_length=64, unique=True)
+    subscribed_utc = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "NewsLetterSubscriptions"
+
+    def __str__(self):
+        return self.email

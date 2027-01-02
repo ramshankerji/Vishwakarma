@@ -83,7 +83,7 @@ regressing them. The review found the codebase already does the following well, 
   with `WINHTTP_FLAG_SECURE`; no `SECURITY_FLAG_IGNORE_*` or cert-bypass flags exist anywhere
   in the tree. A network attacker cannot inject an update even without pinning, because the
   payload is independently Ed25519-signed.
-* **A network-stripped extension worker.** `VishwakarmaExtension.exe` is a frozen, statically
+* **A network-stripped extension worker.** `JantarExtension.exe` is a frozen, statically
   linked CPython with `socket`/`ssl` never compiled in, `subprocess`/`multiprocessing` not
   frozen, and the `nt` module scrubbed at import — solid defense-in-depth *ahead of* the
   sandbox (documented in `extensions.md`).
@@ -97,9 +97,8 @@ regressing them. The review found the codebase already does the following well, 
   chain on ingestion (`api/crypto.py`), rate-limits per installation key, and exposes **no**
   admin / auth / session surface. The `systemd` unit adds `NoNewPrivileges`,
   `ProtectSystem=strict`, a read-only filesystem, `PrivateTmp`, and kernel-protection knobs.
-* **Signing keys are at least encrypted.** The private keys committed to the repo are
-  `ENCRYPTED PRIVATE KEY` PKCS#8 PEMs, not plaintext (this is still a finding — see P0).
-* **`SDLCheck` is on** for all four `.vcxproj` projects.
+* **No private signing keys in git.** Signing keys (`ManifestSigner-02`, `MV-CodeSigner-02`, `RootCA-MV-02`) are stored offline and provided only as CI secrets; only public certificates/keys (`.crt` / `.pub`) are tracked in the repository.
+* **`SDLCheck` is on** for all `.vcxproj` projects.
 
 The server subsystem in particular is the strongest part of the codebase and needs only minor
 edge-DoS hardening (P4).
@@ -115,7 +114,6 @@ Each item states the **finding**, the **risk**, the **evidence**, a **design dir
 
 | # | Priority | Item | Subsystem | Blast radius |
 |---|----------|------|-----------|--------------|
-| P0 | Critical | Signing-key material lives in the public repo | `code-miscellaneous` | All installations |
 | P1 | High | Extension worker has no OS-level sandbox | `code-core` | User's machine |
 | P2a | High | File parsers are unfuzzed / untested for memory safety | `code-core` | User's machine |
 | P2b | Medium | Binary exploit-mitigation flags not fully enabled | `code-core` build | User's machine |
@@ -123,60 +121,14 @@ Each item states the **finding**, the **risk**, the **evidence**, a **design dir
 | P3b | Medium | No Authenticode gate before executing staged installer | `code-core` | Defense-in-depth |
 | P3c | Medium | No dependency-CVE / SBOM process | all | Supply chain |
 | P4a | Low | Server DoS relies on per-worker in-memory rate limit | `server` | Availability |
-| P4b | Low | No `SECURITY.md` / disclosure policy | repo | Process |
 | P4c | Low | Static-site security headers undocumented | `website` | Distribution |
 | P4d | Future | User-edits & login pipelines need their own threat model | `server`/`website` | TBD |
 
 ---
 
-### P0 — Signing-key material is committed to a public repository
-
-**Finding.** `git ls-files` lists `MV-CodeSigner-01.key`, `ManifestSigner-01.key`, and
-`RootCA-MV-01.key` (plus the `.crt` public certs) under `code-miscellaneous/`. The `.pfx` is
-`.gitignore`d and arrives on CI as the `RELEASE_SIGN_PFX_B64` secret, but the encrypted
-**private** `.key` PEMs are tracked in the repository and its history.
-
-**Risk.** These three keys *are* the update trust chain from §1.1(1):
-
-* `ManifestSigner-01.key` signs the release manifest that `VerifyManifestSignature` trusts.
-  Whoever holds it can sign a manifest pointing at a malicious setup and every installation
-  will accept it — remote code execution on the entire user base.
-* `MV-CodeSigner-01.key` is the Authenticode identity users see as the publisher.
-* `RootCA-MV-01.key` is the root that signs the code-signer; if that root is ever added to any
-  trust store, its compromise forges arbitrary trusted certificates.
-
-The only thing standing between a repo scraper and this capability is the **passphrase** on the
-encrypted PEMs. The same passphrase (`RELEASE_SIGN_PASSWORD`) protects all of them and is reused
-as the manifest-key password (`VW_MANIFEST_PW` in `GenerateRelease.ps1`). Encryption buys time,
-not safety: the ciphertext is permanently public, so the keys are only as strong as one shared
-password against an *offline* attack with unlimited attempts.
-
-> This also corrects a stale internal assumption that "the signing key is a CI secret, not in
-> git." The `.pfx` is; the encrypted `.key` PEMs are not.
-
-**Design direction.**
-1. Treat all three keys as **compromised** and plan a rotation: generate new Root CA,
-   code-signer, and manifest-signer key pairs offline; ship the new manifest public key in a
-   source update; keep an overlap window where the client accepts either the old or the new
-   manifest key so in-flight installs can migrate.
-2. Purge the `.key` files from the working tree **and** from git history (history rewrite;
-   coordinate because it changes commit hashes). Publish only the `.crt`/`.pub` files.
-3. Store the new private keys **only** offline (hardware token / HSM / an air-gapped machine)
-   and as CI secrets, never as repo files. Encrypted-in-git is not an acceptable resting place
-   for the root of the update chain.
-4. Give the manifest-signing key its own passphrase, distinct from the PFX password.
-5. Document the rotation runbook in `release.md`.
-
-**Acceptance criteria.** `git log --all -- '**/*.key'` shows the keys were removed and history
-rewritten; a fresh clone contains no private key; a release built from CI secrets still verifies
-end-to-end on a clean install; the client accepts manifests signed by the new key and rejects
-the old one after the overlap window.
-
----
-
 ### P1 — The extension worker runs without an OS sandbox
 
-**Finding.** `VishwakarmaExtension.exe` parses untrusted `.std`/`.dxf` files but runs as a
+**Finding.** `JantarExtension.exe` parses untrusted `.std`/`.dxf` files but runs as a
 plain child process with the user's full token. `ExtensionCommunications.cpp` launches it with
 `CreateProcessW` and `CREATE_NO_WINDOW` only — no AppContainer, no Job Object, no child-process
 ban. The code and `extensions.md` both explicitly flag this as the acknowledged next step.
@@ -252,8 +204,8 @@ linker defaults, but they are not pinned, so a toolchain or setting change can s
 execution. These flags are close to free and raise exploitation cost substantially.
 
 **Design direction.** Enable and **pin** `/guard:cf`, `/CETCOMPAT`, `/DYNAMICBASE`,
-`/HIGHENTROPYVA`, `/NXCOMPAT`, and `/DEPENDENTLOADFLAG` across `Vishwakarma`,
-`VishwakarmaExtension`, and `VishwakarmaSetup`. Add a release-gate check (e.g. `dumpbin
+`/HIGHENTROPYVA`, `/NXCOMPAT`, and `/DEPENDENTLOADFLAG` across `JantarCore`,
+`JantarExtension`, `JantarLauncher`, `JantarSetup`, `MantarCore`, `MantarLauncher`, and `MantarSetup`. Add a release-gate check (e.g. `dumpbin
 /headers` / BinSkim) that fails if any mitigation is missing from a shipped binary.
 
 **Acceptance criteria.** BinSkim (or equivalent) reports all mitigations present on every
@@ -288,8 +240,8 @@ SHA-256 against the signed manifest, but does **not** call `WinVerifyTrust` to c
 binary carries a valid Authenticode signature from the MV code-signer. No `WinVerifyTrust` call
 exists in the tree.
 
-**Risk.** Cryptographically the hash-from-signed-manifest chain is already sound *provided the
-manifest key is safe* — which is exactly the P0 dependency. An Authenticode check is
+**Risk.** Cryptographically the hash-from-signed-manifest chain is already sound provided the
+manifest key stays offline. An Authenticode check is
 **defense-in-depth**: it means an attacker needs to break both the manifest key *and* the
 code-signing key, and it catches a locally tampered staging file before it runs.
 
@@ -321,14 +273,11 @@ dependency set; a documented owner and SLA exist.
 ### P4 — Lower-priority and future items
 
 * **P4a — Server edge DoS.** Rate limiting is per-gunicorn-worker `LocMemCache` (acknowledged
-  as coarse in `settings.py`), and every request pays two Ed25519 verifications *before* the
+  as coarse in `settings.py`), and every request pays two Ed448 verifications *before* the
   limiter. An unauthenticated flood of bad-signature requests still burns CPU on the Pi.
   *Direction:* add a Cloudflare edge rate-limit rule and an IP-based pre-auth throttle so
   bad-signature traffic is dropped before signature math. Low priority — Cloudflare already
   fronts the origin and body size is capped at 1 MB.
-* **P4b — No `SECURITY.md` / disclosure policy.** An open-source app that parses untrusted
-  files needs a stated way to report vulnerabilities. *Direction:* add `SECURITY.md` with a
-  contact and a coordinated-disclosure window.
 * **P4c — Static-site headers undocumented.** `hugo.toml` does not enable goldmark `unsafe`
   HTML (good — raw HTML is escaped), but the security headers for `mv.ramshanker.in` (CSP,
   HSTS, `X-Content-Type-Options`) are set at the Cloudflare/host layer and are not captured in
@@ -413,9 +362,8 @@ Valgrind and a fuzzer *can* reach. That is why this is worth building despite th
 
 ### 4.5 Sequencing
 
-The server underpins **P2a**, so it is built alongside it, after **P0** (never expose signing
-keys to a fuzzing box) and can proceed in parallel with **P1**. Order: rotate keys (P0) →
-stand up the Linux harness + seed corpus → wire regression-corpus CI → enable continuous
+The server underpins **P2a**, so it is built alongside it and can proceed in parallel with **P1**.
+Order: stand up the Linux harness + seed corpus → wire regression-corpus CI → enable continuous
 fuzzing + nightly Valgrind → add the Windows sanitizer counterpart.
 
 ---
@@ -425,18 +373,13 @@ fuzzing + nightly Valgrind → add the Windows sanitizer counterpart.
 * **Not** a penetration-test report or a compliance certification (SOC 2, etc.). This is an
   engineering roadmap.
 * **Not** DRM or anti-tamper. The software is open-source by design.
-* **Not** confidentiality of telemetry content — it is aggregate and non-PII by design
+* **Not** confidentiality of telemetry content — it is aggregate and opt-in by design
   (`login.md`, `telemetry`).
 * **Not** a rewrite in a memory-safe language. Mitigation here is sandboxing + fuzzing +
   exploit mitigations, not rewriting the DX12 engine.
 
 ## 6. Open Questions (OPEN)
 
-* **OPEN:** Does the Root CA (`RootCA-MV-01`) get installed into any user or OS trust store, or
-  is it used purely as an internal signing anchor? The answer changes P0 from "rotate a signing
-  key" to "rotate a trusted root," which is far more urgent.
 * **OPEN:** Should the extension worker sandbox target AppContainer specifically, or the newer
   Win32 app-isolation / process-mitigation policies? Decide before P1 implementation.
 * **OPEN:** Where does the fuzzing box live physically, and who owns crash triage?
-* **OPEN:** Timeline for the P0 key rotation overlap window — how long must clients accept both
-  the old and new manifest keys before the old one is retired?

@@ -1,7 +1,7 @@
 Summary of Modifications to CPython 3.13 (PSF License Version 2, Section 3)
 ===========================================================================
 
-VishwakarmaExtension.exe statically embeds CPython 3.13 built from the
+JantarExtension.exe statically embeds CPython 3.13 built from the
 pinned `code-external/cpython` submodule without distributing a shared
 `python313.dll` or external standard-library directory. The build and
 embedding customizations are maintained in:
@@ -9,7 +9,7 @@ embedding customizations are maintained in:
 1. `code-miscellaneous/CPythonStatic.props` & `CPythonStaticForceInclude.h`
    - Forces `Py_NO_ENABLE_SHARED` and static `/MT` CRT (`MultiThreaded`) on
      `PCbuild/pythoncore.vcxproj` so `python313.lib` links statically into
-     `VishwakarmaExtension.exe`.
+     `JantarExtension.exe`.
 
 2. `code-miscellaneous/BuildCPython.ps1`
    - Links `zlib` from `code-external/zlib`.

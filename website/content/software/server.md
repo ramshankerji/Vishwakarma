@@ -177,7 +177,7 @@ The server reuses `SoftwareUpdate.cpp` (manifest fetch, Ed25519 + SHA-256 verifi
 
 * Built by the same pipeline: `GenerateVersionHeader.ps1` pre-build (VS_VERSION_INFO with git-count version, commit hash, build date), `GenerateRelease.ps1` packaging, nightly CI.
 * Authenticode-signed with the same certificate as Vishwakarma.exe (MV-CodeSigner-01) and RFC 3161 timestamped. Covered by the same Ed25519-signed release manifest; the setup exe's sha256 in the manifest covers the embedded server binary too.
-* **One setup file installs both.** `Vishwakarma_UserSetup_win10_win11_x64.exe` carries Vishwakarma.exe, VishwakarmaExtension.exe and VishwakarmaServer.exe, and writes all three side by side into the install directory.
+* **One setup file installs both.** `Vishwakarma_UserSetup_win10_win11_x64.exe` carries Vishwakarma.exe, JantarExtension.exe and VishwakarmaServer.exe, and writes all three side by side into the install directory.
 * The server is **installed dormant**: no desktop shortcut, no start-menu entry, no service registration, no firewall rule, no scheduled task, no process launch. A file on disk, nothing more. Regular users never notice it exists.
 
 8. Activation (explicit, administrator-only)

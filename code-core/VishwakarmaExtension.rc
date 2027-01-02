@@ -26,7 +26,7 @@ BEGIN
             VALUE "FileDescription", "Jantar Extension Worker (Embedded Python)"
             VALUE "FileVersion", VW_FILEVERSION_STR
             VALUE "InternalName", "JantarExtension.exe"
-            VALUE "LegalCopyright", "Copyright (C) 2024-2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
+            VALUE "LegalCopyright", "Copyright (C) 2024-2027 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
             VALUE "OriginalFilename", "JantarExtension.exe"
             VALUE "ProductName", "Jantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR

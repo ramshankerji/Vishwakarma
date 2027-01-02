@@ -16,7 +16,7 @@ Diagnosing in-app imports without driving the GUI:
   `vishwakarma_std_import_{result,stderr}.log`.
 - The worker executes the **deployed** scripts at `build\<cfg>\extensions\<name>\main.py`, not the
   repo copies. Release deploy can be stale vs Debug.
-- Standalone drive: spawn `VishwakarmaExtension.exe main.py` (cwd = deployed ext dir), write
+- Standalone drive: spawn `JantarExtension.exe main.py` (cwd = deployed ext dir), write
   4-byte-LE-length-prefixed `HostToWorker` to stdin, parse `WorkerToHost` frames from stdout (oneof
   field: 2=log 3=result 4=page2d 5=asset2d). System python has protobuf and can import the deployed
   `ExtensionIPC_pb2`; hand-encoded protobuf also works fine.

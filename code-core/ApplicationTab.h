@@ -17,9 +17,10 @@ namespace ApplicationTab {
 
 constexpr uint64_t kApplicationTabId = 0;
 
-// Launcher quick-action UI action IDs (handled on the main UI thread in Main.cpp).
-constexpr uint32_t kLauncherImportDxfUIAction = 0xE0000040u; // p1 = hostWindowSlot
-constexpr uint32_t kLauncherImportStdUIAction = 0xE0000041u; // p1 = hostWindowSlot
+// Launcher quick-action & Settings UI action IDs (handled on the main UI thread in Main.cpp).
+constexpr uint32_t kLauncherImportDxfUIAction       = 0xE0000040u; // p1 = hostWindowSlot
+constexpr uint32_t kLauncherImportStdUIAction       = 0xE0000041u; // p1 = hostWindowSlot
+constexpr uint32_t kSettingsToggleTelemetryUIAction = 0xE0000042u; // p1 = 1 (ON) or 0 (OFF)
 
 inline bool IsApplicationTab(uint64_t tabID) { return tabID == kApplicationTabId; }
 

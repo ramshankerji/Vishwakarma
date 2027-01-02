@@ -23,7 +23,7 @@ BEGIN
             VALUE "FileDescription", "Mantar by Mission Vishwakarma (Under Construction)"
             VALUE "FileVersion", VW_FILEVERSION_STR
             VALUE "InternalName", "Mantar.exe"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
+            VALUE "LegalCopyright", "Copyright (C) 2026-2027 Ram Shanker & contributors; GNU AGPL-3.0-or-later"
             VALUE "OriginalFilename", "Mantar.exe"
             VALUE "ProductName", "Mantar"
             VALUE "ProductVersion", VW_PRODUCTVERSION_STR

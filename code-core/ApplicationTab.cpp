@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ApplicationTab.h"
+#include "ImprovementData.h"
 #include "SoftwareUpdate.h"
 #include "विश्वकर्मा.h"
 #include "UserInterface.h"
@@ -38,7 +39,7 @@ struct AppViewDescriptor {
 constexpr AppViewDescriptor kAppViews[kAppViewCount] = {
     { "Launcher",  "Launcher",        "Recent local files and online servers will be listed here." },
     { "Profile",   "Profile",         "Login details, badges and achievements will be shown here." },
-    { "Settings",  "Settings",        "Application level settings will be edited here." },
+    { "Settings",  "Settings",        "" }, // Draws interactive application settings (e.g. telemetry consent).
     { "Support",   "Support",         "Direct chat with the support team will run here." },
     { "Peer Chat", "Peer Chat",       "LAN chat with the local office will run here." },
     { "Docs",      "Documentation",   "A local copy of the online documentation will be read here." },
@@ -333,6 +334,7 @@ const std::vector<std::string>& LicenseLines() {
         lines.emplace_back("Licensed under the GNU Affero General Public License v3 or later (GNU AGPLv3+).");
         lines.emplace_back("This program comes with ABSOLUTELY NO WARRANTY; see Sections 15 and 16 below.");
         lines.emplace_back("Source code: https://github.com/ramshankerji/Vishwakarma");
+        lines.emplace_back("Portions of this software are copyright (C) 2026 The FreeType Project (www.freetype.org). All rights reserved.");
         lines.emplace_back("Third-party notices: see the OpenSourceLicenses folder in the installation directory.");
         lines.emplace_back("----------------------------------------------------------------------");
         lines.emplace_back("");
@@ -455,6 +457,97 @@ void BuildApplicationTabOverlay(UIDrawContext& ctx, DX12ResourcesUI& uiRes, cons
 
         PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
             view.placeholder, textWidth, kUIDisabledTextGray, textScale);
+        return;
+    }
+
+    if (kind == AppViewKind::Settings) {
+        const bool telemetryOn = ImprovementData::IsTelemetryEnabled();
+
+        PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
+            "PRIVACY & TELEMETRY", textWidth, uiActiveColors.tabBackgroundText, textScale);
+        rowY += rowHeightPx * 1.4f;
+
+        const char* toggleLabel = "Help improve this software by sending telemetry";
+        const char* stateLabel = telemetryOn ? "ON" : "OFF";
+        float labelW = 0.0f;
+        for (const char* p = toggleLabel; *p; ++p) {
+            labelW += CharAdvancePx(static_cast<unsigned char>(*p), textScale);
+        }
+        float stateW = 0.0f;
+        for (const char* p = stateLabel; *p; ++p) {
+            stateW += CharAdvancePx(static_cast<unsigned char>(*p), textScale);
+        }
+
+        const float btnH = rowHeightPx * 1.7f;
+        const float boxSz = rowHeightPx * 0.85f;
+        const float padX = rowHeightPx * 0.7f;
+        const float gap = rowHeightPx * 0.6f;
+        const float badgePadX = rowHeightPx * 0.55f;
+        const float badgeW = stateW + 2.0f * badgePadX;
+        const float btnW = (std::min)(textWidth,
+            padX + boxSz + gap + labelW + gap * 1.5f + badgeW + padX);
+
+        const bool hovered = input.mouseX >= marginX && input.mouseX < marginX + btnW &&
+            input.mouseY >= rowY && input.mouseY < rowY + btnH;
+        const bool pressed = hovered && input.leftButtonDown;
+
+        uint32_t borderCol = telemetryOn
+            ? uiActiveColors.actionLatchedPillBorder
+            : uiActiveColors.actionGroupSeperator;
+        uint32_t fillCol = uiActiveColors.internalTabBackground;
+        if (pressed) {
+            fillCol = uiActiveColors.tabBackgroundHover;
+        } else if (hovered) {
+            fillCol = uiActiveColors.internalTabHover;
+            borderCol = uiActiveColors.actionLatchedPillBorder;
+        }
+
+        PushWidgetRect(ctx, uiRes, marginX, rowY, btnW, btnH, borderCol);
+        if (btnW > 2.0f && btnH > 2.0f) {
+            PushWidgetRect(ctx, uiRes, marginX + 1.0f, rowY + 1.0f, btnW - 2.0f, btnH - 2.0f, fillCol);
+        }
+
+        // Checkbox square on the left.
+        const float boxX = marginX + padX;
+        const float boxY = rowY + (btnH - boxSz) * 0.5f;
+        PushWidgetRect(ctx, uiRes, boxX, boxY, boxSz, boxSz,
+            telemetryOn ? uiActiveColors.actionLatchedPillBorder : uiActiveColors.actionText);
+        if (boxSz > 4.0f) {
+            PushWidgetRect(ctx, uiRes, boxX + 2.0f, boxY + 2.0f, boxSz - 4.0f, boxSz - 4.0f,
+                telemetryOn ? uiActiveColors.actionLatchedPillBackground : fillCol);
+        }
+        if (telemetryOn && boxSz > 8.0f) {
+            PushWidgetRect(ctx, uiRes, boxX + 4.0f, boxY + 4.0f, boxSz - 8.0f, boxSz - 8.0f,
+                0xFFFFFFFFu);
+        }
+
+        // Setting text label.
+        const float labelX = boxX + boxSz + gap;
+        const float labelMaxW = (std::max)(0.0f, btnW - (labelX - marginX) - badgeW - gap - padX);
+        PushWidgetText(ctx, uiRes, labelX, WidgetTextBaselineY(rowY, btnH, textScale),
+            toggleLabel, labelMaxW, uiActiveColors.actionText, textScale);
+
+        // Status pill ("ON" / "OFF") on the right.
+        const float badgeH = rowHeightPx * 1.1f;
+        const float badgeX = marginX + btnW - padX - badgeW;
+        const float badgeY = rowY + (btnH - badgeH) * 0.5f;
+        PushWidgetRect(ctx, uiRes, badgeX, badgeY, badgeW, badgeH,
+            telemetryOn ? 0xFF138808u : uiActiveColors.actionGroupSeperator);
+        PushWidgetText(ctx, uiRes, badgeX + badgePadX, WidgetTextBaselineY(badgeY, badgeH, textScale),
+            stateLabel, badgeW, telemetryOn ? 0xFFFFFFFFu : kUIDisabledTextGray, textScale);
+
+        if (hovered && input.leftButtonPressedThisFrame) {
+            PushUIAction(kSettingsToggleTelemetryUIAction, telemetryOn ? 0u : 1u, 0);
+        }
+
+        rowY += btnH + rowHeightPx * 0.8f;
+        PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
+            "When ON, anonymous hardware specs and aggregate usage counts are sent to mv-server.ramshanker.in.",
+            textWidth, kUIDisabledTextGray, textScale);
+        rowY += rowHeightPx * 1.1f;
+        PushWidgetText(ctx, uiRes, marginX, WidgetTextBaselineY(rowY, rowHeightPx, textScale),
+            "When OFF, no telemetry data is stored on disk or transmitted (key: CurrentTelemetryConsent).",
+            textWidth, kUIDisabledTextGray, textScale);
         return;
     }
 

@@ -23,7 +23,7 @@ To let the website installer and main `Vishwakarma.exe` accumulate long-term Win
    - Keeps a permanent single-process identity in Task Manager, Windows Firewall, GPU driver profiles, shortcuts, and taskbar pins.
 3. **Versioned App Payload (`Vishwakarma_payload_<FolderTag>_win_x64.zip`) — updated weekly (`Stable`) or per-commit (`BetaTest`):**
    - Plain `.zip` extracted side-by-side into its own flat folder beside `Vishwakarma.exe`.
-   - Contains `VishwakarmaCore.dll` (the full CAD/DirectX 12 application), `VishwakarmaExtension.exe` (embedded CPython worker), `extensions\`, `OpenSourceLicenses\`, and the release's own server-signed `Vishwakarma_release_details.json` + `Vishwakarma_release_details.json.sig`.
+   - Contains `VishwakarmaCore.dll` (the full CAD/DirectX 12 application), `JantarExtension.exe` (embedded CPython worker), `extensions\`, `OpenSourceLicenses\`, and the release's own server-signed `Vishwakarma_release_details.json` + `Vishwakarma_release_details.json.sig`.
    - Using versioned payload filenames eliminates the `--clobber` upload race during GitHub Release updates and allows HTTP/LAN caches to cache payloads immutably by URL and SHA-256.
 
 In future (not now), additional platform builds will follow the same naming convention:
@@ -53,7 +53,7 @@ Version folders sit directly beside `Vishwakarma.exe` (no intermediate `versions
     Vishwakarma_release_details.json             <-- Ed448-signed manifest for this build
     Vishwakarma_release_details.json.sig         <-- 114-byte Ed448 signature
     VishwakarmaCore.dll
-    VishwakarmaExtension.exe
+    JantarExtension.exe
     extensions\
     OpenSourceLicenses\
   20261222.Stable.e5f60718\                      <-- active Stable build
@@ -85,7 +85,7 @@ There is no locally-trusted `active.json` pointer file. Every version folder car
    - Persist `pendingLaunchVersion = version` and increment `pendingLaunchAttempts` in `UpdateState.json` for this channel.
    - Call `LoadLibraryExW(fullDllPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`, then close the read-lock handle.
    - Resolve `VishwakarmaMain` and invoke it, passing a plain-C `VishwakarmaHostApi` struct (no C++ STL types across the `/MT` DLL boundary).
-   - Similarly, before spawning `<folder>\VishwakarmaExtension.exe`, verify its SHA-256 against `workerExeSha256` from the signed manifest.
+   - Similarly, before spawning `<folder>\JantarExtension.exe`, verify its SHA-256 against `workerExeSha256` from the signed manifest.
 5. **Release vs. Debug invariant:**
    - **`Release` builds:** **Never** fall back to loading an unsigned or unverified DLL. If no verified version folder exists, show an error dialog and exit.
    - **`Debug` builds (`#ifdef _DEBUG`):** For developer F5 convenience, if no version folders exist in `build\Debug\`, `Vishwakarma.exe` loads sibling `build\Debug\VishwakarmaCore.dll` directly with the updater disabled (`installedVersion == 0`).
@@ -105,7 +105,7 @@ struct VishwakarmaHostApi {
     const char*    activeChannel;         // "Stable" or "BetaTest"
     const wchar_t* versionDir;            // e.g. "...\MissionVishwakarma\20261222.Stable.e5f60718"
     const wchar_t* launcherDir;           // e.g. "...\MissionVishwakarma"
-    const char*    workerExeSha256;       // Verified SHA-256 of VishwakarmaExtension.exe (or "")
+    const char*    workerExeSha256;       // Verified SHA-256 of JantarExtension.exe (or "")
 
     void (*MarkLaunchHealthy)(void);
     bool (*IsUpdateStagedForRestart)(void);
@@ -149,8 +149,8 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
       "sha256": "<sha256-of-payload-zip>",
       "coreDll": "VishwakarmaCore.dll",
       "coreDllSha256": "<sha256-of-VishwakarmaCore.dll>",
-      "workerExe": "VishwakarmaExtension.exe",
-      "workerExeSha256": "<sha256-of-VishwakarmaExtension.exe>",
+      "workerExe": "JantarExtension.exe",
+      "workerExeSha256": "<sha256-of-JantarExtension.exe>",
       "authenticodeRequired": false
     }
   ],
@@ -200,8 +200,8 @@ Published as `Vishwakarma_release_details.json` + `Vishwakarma_release_details.j
 
 1. **Automated Per-Commit `BetaTest` Channel (`.github/workflows/nightly.yml`):**
    - Triggers on `push` to `main` (with `cancel-in-progress: true`).
-   - Builds `Release` `VishwakarmaCore.dll` and `VishwakarmaExtension.exe`, runs validation checks, updates the LOC badge on the `ci` branch.
-   - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing `VishwakarmaCore.dll`, `VishwakarmaExtension.exe`, `extensions\`, and `OpenSourceLicenses\`).
+   - Builds `Release` `VishwakarmaCore.dll` and `JantarExtension.exe`, runs validation checks, updates the LOC badge on the `ci` branch.
+   - Packages `Vishwakarma_payload_<YYYYMMDD.BetaTest.hash8>_win_x64.zip` (containing `VishwakarmaCore.dll`, `JantarExtension.exe`, `extensions\`, and `OpenSourceLicenses\`).
    - Signs `Vishwakarma_release_details.json` with Ed448 via `ManifestSignTool.exe` (`MANIFEST_SIGN_KEY_B64`). **No CA Authenticode signing** in CI.
    - Publishes the versioned zip + `.sig` + `.json` to the `nightly` GitHub Release (retaining the latest 3 versioned zips so in-flight client downloads never hit 404). Never touches `Stable` users.
 2. **Weekly Tuesday `Stable` Release, Quarterly Offline Installer & Rare Launcher Update (Local PowerShell Commands — Flow 1):**
@@ -273,7 +273,7 @@ Every time an app launches, it will launch an update service thread. Update thre
 -Download versioned payload zip from server or peers
 -Verify Ed448 manifest signature + payload SHA-256 (and Authenticode when required)
 -Extract into flat `<YYYYMMDD>.<Channel>.<8charHash>\` folder alongside `Vishwakarma.exe` (zero file locks)
--Verify `VishwakarmaCore.dll` + `VishwakarmaExtension.exe` hashes against the signed manifest
+-Verify `VishwakarmaCore.dll` + `JantarExtension.exe` hashes against the signed manifest
 -Switch active version on restart (and roll back automatically after 2 consecutive startup failures)
 -Abort if update fails
 
@@ -430,7 +430,7 @@ Distributing Vishwakarma through the Microsoft Store as an **MSIX** package prov
 4. **Package and validate:**
    * Add an MSIX packaging step in `code-miscellaneous/GenerateRelease.ps1` (using Windows SDK `makeappx.exe pack`) to produce `Vishwakarma_x64.msix` (or `.msixupload`), and add `*.msix` / `*.msixupload` to `.gitignore`.
    * For local sideload testing, sign with a self-signed certificate matching the manifest `Publisher`; for Store upload, submit the `.msix` / `.msixupload` to Partner Center so Microsoft signs it.
-   * Run the **Windows App Certification Kit (WACK)** locally before submitting to verify launch, `VishwakarmaExtension.exe` import workflows, and Store compliance.
+   * Run the **Windows App Certification Kit (WACK)** locally before submitting to verify launch, `JantarExtension.exe` import workflows, and Store compliance.
 
 ## Code Signing Certificate Options (Individual Developer, India)
 

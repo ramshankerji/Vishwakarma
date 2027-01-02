@@ -51,13 +51,13 @@
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\SetupIntermediate\</IntDir>
     <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-debug</WolfSSLBuildDir>
-    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(VishwakarmaRoot)code-external\sqlite;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(VishwakarmaRoot)build\$(Configuration)\</OutDir>
     <IntDir>$(VishwakarmaRoot)build\$(Configuration)\SetupIntermediate\</IntDir>
     <WolfSSLBuildDir>$(VishwakarmaRoot)build\wolfssl-x64-release</WolfSSLBuildDir>
-    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(ExternalIncludePath)</ExternalIncludePath>
+    <ExternalIncludePath>$(WolfSSLBuildDir);$(VishwakarmaRoot)code-external\wolfssl;$(VishwakarmaRoot)code-external\sqlite;$(ExternalIncludePath)</ExternalIncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -119,6 +119,11 @@
   <ItemGroup>
     <ClCompile Include="AccountManager.cpp" />
     <ClCompile Include="SoftwareUpdate.cpp" />
+    <ClCompile Include="..\code-external\sqlite\sqlite3.c">
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="AccountManager.h" />

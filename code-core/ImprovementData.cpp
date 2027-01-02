@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -138,16 +139,105 @@ static long long InstalledAppVersion() {
     return _strtoi64(json.c_str() + colon + 1, nullptr, 10);
 }
 
-// ------------------------------------------------------------------ Ribbon action recording
+// ------------------------------------------------------------------ Ribbon action recording & consent
 namespace {
 std::mutex g_ribbonMutex;
 std::map<uint32_t, uint32_t> g_ribbonActionCounts; // commandId -> clicks in current interval.
+std::mutex g_consentDbMutex;
+std::atomic<bool> g_telemetryConsent{ false };
+std::once_flag g_telemetryConsentInitOnce;
+
+static const char* kTelemetryConsentKey = "CurrentTelemetryConsent";
+
+fs::path StatisticsDbPath() {
+    return DataDir() / L"ImprovementStatistics.db";
+}
+
+bool ReadTelemetryConsentFromDbLocked() {
+    std::error_code ec;
+    const fs::path dbPath = StatisticsDbPath();
+    if (!fs::exists(dbPath, ec) || ec) return false;
+
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(WideToUtf8(dbPath.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    bool enabled = false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM Meta WHERE key=?1;", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, kTelemetryConsentKey, -1, SQLITE_STATIC);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* text = sqlite3_column_text(stmt, 0);
+            if (text && strcmp(reinterpret_cast<const char*>(text), "1") == 0) {
+                enabled = true;
+            }
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return enabled;
+}
+
+void EnsureTelemetryConsentInitialized() {
+    std::call_once(g_telemetryConsentInitOnce, []() {
+        std::lock_guard<std::mutex> lock(g_consentDbMutex);
+        g_telemetryConsent.store(ReadTelemetryConsentFromDbLocked(), std::memory_order_release);
+    });
+}
+
+void DiscardPendingCounters() {
+    g_statLeftClicks.exchange(0, std::memory_order_relaxed);
+    g_statMiddleClicks.exchange(0, std::memory_order_relaxed);
+    g_statRightClicks.exchange(0, std::memory_order_relaxed);
+    g_statKeyPresses.exchange(0, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_ribbonMutex);
+    g_ribbonActionCounts.clear();
+}
 }
 
 namespace ImprovementData {
 void RecordRibbonAction(uint32_t commandId) {
     std::lock_guard<std::mutex> lock(g_ribbonMutex);
     g_ribbonActionCounts[commandId]++;
+}
+
+bool IsTelemetryEnabled() {
+    EnsureTelemetryConsentInitialized();
+    return g_telemetryConsent.load(std::memory_order_acquire);
+}
+
+void SetTelemetryEnabled(bool enabled) {
+    EnsureTelemetryConsentInitialized();
+    g_telemetryConsent.store(enabled, std::memory_order_release);
+    if (!enabled) {
+        DiscardPendingCounters();
+    }
+    std::lock_guard<std::mutex> lock(g_consentDbMutex);
+    std::error_code ec;
+    fs::create_directories(DataDir(), ec);
+    sqlite3* db = nullptr;
+    if (sqlite3_open(WideToUtf8(StatisticsDbPath().wstring()).c_str(), &db) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return;
+    }
+    sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;", nullptr, nullptr, nullptr);
+    if (sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS Meta (key TEXT PRIMARY KEY, value TEXT);",
+                     nullptr, nullptr, nullptr) == SQLITE_OK) {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db,
+                "INSERT INTO Meta(key,value) VALUES(?1,?2)"
+                " ON CONFLICT(key) DO UPDATE SET value=?2;",
+                -1, &stmt, nullptr) == SQLITE_OK) {
+            const char* val = enabled ? "1" : "0";
+            sqlite3_bind_text(stmt, 1, kTelemetryConsentKey, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 2, val, -1, SQLITE_STATIC);
+            sqlite3_step(stmt);
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
 }
 } // namespace ImprovementData
 
@@ -560,7 +650,7 @@ static sqlite3* OpenStatisticsDb() {
         if (db) sqlite3_close(db);
         return nullptr;
     }
-    ExecSql(db, "PRAGMA journal_mode=WAL;");
+    ExecSql(db, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
     bool ok =
         ExecSql(db,
             "CREATE TABLE IF NOT EXISTS Meta ("
@@ -823,23 +913,58 @@ static bool ApplicationHasFocus() {
 }
 
 void ImprovementDataThread() {
-    sqlite3* db = OpenStatisticsDb();
-    if (!db) return; // Statistics are strictly best-effort: never disturb the application.
+    EnsureTelemetryConsentInitialized();
 
-    // System metrics at startup; new row only when something actually changed.
-    std::string hardwareJson, fingerprint;
-    CollectHardwareStatistics(hardwareJson, fingerprint);
-    StoreHardwareIfChanged(db, hardwareJson, fingerprint);
-
-    std::string lastUploadStr = MetaGet(db, "lastUsageUploadEpoch");
-    long long lastUsageUploadEpoch = lastUploadStr.empty() ? 0 : atoll(lastUploadStr.c_str());
+    sqlite3* db = nullptr;
+    long long lastUsageUploadEpoch = 0;
     long long lastAttemptEpoch = 0;
-
     UsageDelta interval{};
-    interval.intervalStartEpoch = _time64(nullptr);
+
+    auto closeDb = [&]() {
+        if (db) {
+            sqlite3_close(db);
+            db = nullptr;
+        }
+        lastUsageUploadEpoch = 0;
+        lastAttemptEpoch = 0;
+        interval = UsageDelta{};
+    };
 
     while (!shutdownSignal.load(std::memory_order_relaxed)) {
+        if (!g_telemetryConsent.load(std::memory_order_acquire)) {
+            if (db) closeDb();
+            DiscardPendingCounters();
+            Sleep(1000);
+            continue;
+        }
+
+        if (!db) {
+            db = OpenStatisticsDb();
+            if (!db) {
+                DiscardPendingCounters();
+                Sleep(1000);
+                continue;
+            }
+            // System metrics once on activation; new row only when something actually changed.
+            std::string hardwareJson, fingerprint;
+            CollectHardwareStatistics(hardwareJson, fingerprint);
+            StoreHardwareIfChanged(db, hardwareJson, fingerprint);
+
+            std::string lastUploadStr = MetaGet(db, "lastUsageUploadEpoch");
+            lastUsageUploadEpoch = lastUploadStr.empty() ? 0 : atoll(lastUploadStr.c_str());
+            lastAttemptEpoch = 0;
+            DiscardPendingCounters();
+            interval = UsageDelta{};
+            interval.intervalStartEpoch = _time64(nullptr);
+        }
+
         Sleep(1000);
+        if (!g_telemetryConsent.load(std::memory_order_acquire)) {
+            closeDb();
+            DiscardPendingCounters();
+            continue;
+        }
+
         interval.openSeconds++;
         if (ApplicationHasFocus()) interval.focusSeconds++;
 
@@ -877,16 +1002,18 @@ void ImprovementDataThread() {
         }
     }
 
-    // Final partial interval so the last few minutes of a session are not lost.
-    long long now = _time64(nullptr);
-    interval.intervalSeconds = (int)(now - interval.intervalStartEpoch);
-    if (interval.intervalSeconds > 0) {
-        interval.leftClicks = g_statLeftClicks.exchange(0);
-        interval.middleClicks = g_statMiddleClicks.exchange(0);
-        interval.rightClicks = g_statRightClicks.exchange(0);
-        interval.keyPresses = g_statKeyPresses.exchange(0);
-        interval.ribbonActionsJson = DrainRibbonActionsJson();
-        StoreUsageRow(db, interval);
+    // Final partial interval only when telemetry is currently enabled.
+    if (db && g_telemetryConsent.load(std::memory_order_acquire)) {
+        long long now = _time64(nullptr);
+        interval.intervalSeconds = (int)(now - interval.intervalStartEpoch);
+        if (interval.intervalSeconds > 0) {
+            interval.leftClicks = g_statLeftClicks.exchange(0);
+            interval.middleClicks = g_statMiddleClicks.exchange(0);
+            interval.rightClicks = g_statRightClicks.exchange(0);
+            interval.keyPresses = g_statKeyPresses.exchange(0);
+            interval.ribbonActionsJson = DrainRibbonActionsJson();
+            StoreUsageRow(db, interval);
+        }
     }
-    sqlite3_close(db);
+    closeDb();
 }

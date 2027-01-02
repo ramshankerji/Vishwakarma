@@ -31,5 +31,8 @@ If you are a user of our software, you should refer to our homepage. If you are 
 
 * Read https://mv.ramshanker.in/software/ for more details.
 
+## Trademarks
+"Mission Vishwakarma", "Jantar", "Mantar", and the logo artwork are trademarks of Ram Shanker and are not licensed under AGPLv3 for endorsing/branding forks.
+
 ## About Developer 
 I am Ram Shanker, a civil-engineering graduate from IIT Guwahati, working in Refinery & Petrochemical industry since 2010.

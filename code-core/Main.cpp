@@ -569,6 +569,8 @@ void ProcessPendingUIActions() {
                     ExtensionCommunications::QueueImportDxfFile(newTab, path);
                 }
             }
+        } else if (action.id == ApplicationTab::kSettingsToggleTelemetryUIAction) {
+            ImprovementData::SetTelemetryEnabled(action.p1 != 0);
         } else if (action.id == static_cast<uint32_t>(Commands::PROJECT_SAVE)) {
             SaveActiveTabToStorage();
         } else if (action.id == static_cast<uint32_t>(Commands::PROJECT_OPEN)) {

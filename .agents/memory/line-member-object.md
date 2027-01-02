@@ -66,7 +66,7 @@ materialization); member tuples (id,a,b,designation,p1,p2). DeployExtensions.ps1
 Future shapes (custom I, Z): new CSV rows + series branches + user_parameter3/4… (fields 9,10…).
 
 Testing recipe that works: drive the deployed worker exactly like the host —
-`VishwakarmaExtension.exe main.py`, cwd=build/Debug/extensions/Interoperability-STD,
+`JantarExtension.exe main.py`, cwd=build/Debug/extensions/Interoperability-STD,
 length-prefixed protobuf on stdin/stdout (scratchpad drive_std_worker.py pattern; system python
 has protobuf and can import the deployed ExtensionIPC_pb2). Full-app e2e: set
 `VISHWAKARMA_AUTO_IMPORT_STD=<file.std>` env var + PowerShell Start-Process

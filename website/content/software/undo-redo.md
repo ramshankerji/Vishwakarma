@@ -93,7 +93,7 @@ still has two edges:
   dead in the page until future `DynamicBlob` compaction or tab close — the same accepted cost
   as soft-deleted objects (§6.4).
 
-**1.5 Bulk imports are synchronous on the engineering thread.** `VishwakarmaExtension.exe` runs
+**1.5 Bulk imports are synchronous on the engineering thread.** `JantarExtension.exe` runs
 out-of-process, but `RunQueuedStdImport` / `RunQueuedDxfImport` block until the parsed model is
 returned, and `ImportSYNCFileIntoTab` (`विश्वकर्मा.cpp:1890`) / `ImportDxfFileIntoTab`
 (`विश्वकर्मा.cpp:1990`) materialise every object in one loop on the engineering thread. An import

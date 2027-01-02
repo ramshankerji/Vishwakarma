@@ -1,0 +1,73 @@
+<div class="mv-newsletter-box">
+  <style>
+    .mv-newsletter-box {
+      margin: 20px 0;
+      padding: 16px 18px;
+      border-radius: 10px;
+      border: 1px solid #d0d7de;
+      background: #f8f9fa;
+      text-align: left;
+    }
+    .mv-newsletter-box label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .mv-newsletter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .mv-newsletter-row input[type="email"] {
+      flex: 1 1 240px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid #b0b8c0;
+      font-size: 0.95rem;
+      background: #ffffff;
+      color: #222222;
+    }
+    .mv-newsletter-row button {
+      padding: 8px 18px;
+      border-radius: 6px;
+      border: 1px solid #128807;
+      background: #128807;
+      color: #ffffff;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mv-newsletter-row button:hover { background: #0f7006; }
+    .mv-newsletter-hp { display: none !important; }
+    .mv-newsletter-hint {
+      margin-top: 6px;
+      font-size: 0.82rem;
+      color: #666666;
+    }
+    @media (prefers-color-scheme: dark) {
+      .mv-newsletter-box {
+        background: #1d2320;
+        border-color: #36403b;
+      }
+      .mv-newsletter-row input[type="email"] {
+        background: #121614;
+        border-color: #4a5750;
+        color: #e6ebe8;
+      }
+      .mv-newsletter-hint { color: #a8b5ae; }
+    }
+  </style>
+  <form action="https://mv-server.ramshanker.in/api/newsletter/subscribe" method="post" target="_blank">
+    <label for="mv-newsletter-email">Subscribe for Monthly / Weekly Mission Vishwakarma Updates</label>
+    <div class="mv-newsletter-row">
+      <input id="mv-newsletter-email" type="email" name="email" required maxlength="254"
+             placeholder="Enter your email address" autocomplete="email">
+      <input class="mv-newsletter-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <button type="submit">Subscribe</button>
+    </div>
+    <div class="mv-newsletter-hint">
+      Self-hosted on mv-server.ramshanker.in. Unsubscribe anytime with one click. See our <a href="/start/privacy-policy/">Privacy Policy</a>.
+    </div>
+  </form>
+</div>
